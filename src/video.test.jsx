@@ -1,0 +1,250 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
+import { describe, test, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
+
+const sockets = []
+vi.mock('socket.io-client', () => {
+  const handlers = {}
+  const socket = {
+    handlers,
+    on: (name, fn) => { handlers[name] = fn },
+    off: (name) => { delete handlers[name] },
+    disconnect: () => {}
+  }
+  sockets.push(socket)
+  return { default: () => socket }
+})
+
+const Video = (await import('./video.jsx')).default
+
+beforeAll(() => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+})
+
+const caps = [
+  { value: '1280x720ximage/jpeg', width: 1280, height: 720, format: 'image/jpeg', fpsmax: 0, fps: [{ value: '30', label: '30 fps' }, { value: '15', label: '15 fps' }] },
+  { value: '640x480xx-raw', width: 640, height: 480, format: 'video/x-raw', fpsmax: 25, fps: [] }
+]
+const rtspCap = { value: '1x1xx-h264', width: 1, height: 1, format: 'video/x-h264', fpsmax: 0, fps: [{ label: 'N/A', value: 1 }] }
+
+function videoData(over = {}) {
+  const devices = [
+    { value: '/dev/video0', label: 'USB cam', caps },
+    { value: 'rtspsourceh264', label: 'RTSP Source (H.264)', caps: [rtspCap] }
+  ]
+  return {
+    devices, networkInterfaces: ['10.0.0.5'], active: false, cameraMode: 'streaming', streamAddresses: [],
+    selectedTransport: 'RTSP', selectedUseUDPIP: '127.0.0.1', selectedUseUDPPort: 5600,
+    visionSettings: { enabled: true, width: 640, height: 360, fps: 15, pixelFormat: 'NV12' },
+    encoders: { H264: 'software', H265: 'software' },
+    compressionOptions: [
+      { value: 'H264', label: 'H.264', disabled: false },
+      { value: 'H265', label: 'H.265 (software)', disabled: false }
+    ],
+    streamingSelection: {
+      selectedDevice: devices[0], selectedCap: caps[0], selectedFps: 30, selectedBitrate: 1100, selectedRotation: { value: 0 },
+      compression: 'H264', transport: 'RTSP', streamWidth: null, streamHeight: null, streamFps: null
+    },
+    videoRecordSelection: null,
+    ...over
+  }
+}
+
+let startBody = null
+
+function stubFetch(data) {
+  vi.stubGlobal('fetch', vi.fn((url, opts) => {
+    let body = {}
+    if (url === '/api/videodevices') body = data
+    else if (url === '/api/camera/still_devices') body = { devices: [], capabilities: { cv2: true } }
+    else if (url === '/api/approot') body = { appRoot: '/app', mediaRoot: '/media' }
+    else if (url === '/api/camera/start') {
+      startBody = JSON.parse(opts.body)
+      body = { active: true, addresses: [], error: null }
+    }
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) })
+  }))
+}
+
+async function renderPage() {
+  const div = document.createElement('div')
+  document.body.appendChild(div)
+  const root = createRoot(div)
+  await act(async () => { root.render(<MemoryRouter><Video /></MemoryRouter>) })
+  await act(async () => {})
+  await act(async () => {})
+  return { div, root }
+}
+
+const labelled = (div, text) => [...div.querySelectorAll('.accordion label')].find(l => l.textContent === text)?.parentElement.querySelector('select, input')
+const options = (select) => [...select.querySelectorAll('option')].map(o => o.textContent)
+
+function change(el, value) {
+  const proto = el.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype
+  Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value)
+  el.dispatchEvent(new window.Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+}
+
+beforeEach(() => {
+  startBody = null
+  localStorage.setItem('token', JSON.stringify({ token: 'abc' }))
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  document.body.innerHTML = ''
+})
+
+describe('video page, Streaming mode', () => {
+  test('shows the four sections in order', async () => {
+    stubFetch(videoData())
+    const { div } = await renderPage()
+    const headers = [...div.querySelectorAll('.accordion-header')].map(h => h.textContent)
+    expect(headers).toEqual(['Camera', 'Stream, Recording and Photos', 'Onboard Vision Output', 'MAVLink Video Streaming Service'])
+  })
+
+  test('lists camera modes, camera rates and stream options of the selected mode', async () => {
+    stubFetch(videoData())
+    const { div } = await renderPage()
+    expect(options(labelled(div, 'Camera Mode'))).toEqual(['1280x720 MJPEG (max 30 fps)', '640x480 raw (max 25 fps)'])
+    const rateLabels = [...div.querySelectorAll('.accordion label')].filter(l => l.textContent === 'Framerate')
+    expect(options(rateLabels[0].parentElement.querySelector('select'))).toEqual(['30 fps', '15 fps'])
+    expect(options(labelled(div, 'Stream Framerate'))).toEqual(['30 fps', '15 fps', '10 fps', '6 fps', '5 fps', '3 fps', '2 fps', '1 fps'])
+    expect(options(labelled(div, 'Stream Resolution'))[0]).toBe('Same as camera (1280x720)')
+    expect(options(labelled(div, 'Stream Resolution'))).not.toContain('640x480')
+    expect(options(labelled(div, 'Resolution'))).toEqual(['1280x720', '960x540', '854x480', '640x360', '480x270', '320x180', '160x90'])
+    expect(options(labelled(div, 'Streaming Mode'))).toEqual(['Off', 'RTSP', 'RTP'])
+    expect(options(labelled(div, 'Compression'))).toEqual(['H.264', 'H.265 (software)'])
+    expect(labelled(div, 'Record on Start')).not.toBeNull()
+  })
+
+  test('hides the vision options while the output is disabled', async () => {
+    stubFetch(videoData({ visionSettings: { enabled: false, width: 640, height: 360, fps: 15, pixelFormat: 'NV12' } }))
+    const { div } = await renderPage()
+    expect(labelled(div, 'Pixel Format')).toBeUndefined()
+    expect(div.textContent).not.toContain('/dev/shm/rpanion-vision')
+  })
+
+  test('shows the source codec for an RTSP source', async () => {
+    const data = videoData()
+    data.streamingSelection.selectedDevice = data.devices[1]
+    data.streamingSelection.selectedCap = rtspCap
+    stubFetch(data)
+    const { div } = await renderPage()
+    expect(labelled(div, 'RTSP Source URL')).not.toBeNull()
+    expect(labelled(div, 'Camera Mode')).toBeUndefined()
+    expect(options(labelled(div, 'Compression'))).toEqual(['H.264 (source, not re-encoded)'])
+    expect(labelled(div, 'Stream Resolution')).toBeUndefined()
+    expect(options(labelled(div, 'Resolution'))).toEqual(['1280x720', '960x540', '640x360', '320x180'])
+  })
+
+  test('swaps the vision sizes for a 90 degree rotation', async () => {
+    stubFetch(videoData())
+    const { div } = await renderPage()
+    await act(async () => { change(labelled(div, 'Rotation'), '90') })
+    expect(options(labelled(div, 'Resolution'))[0]).toBe('720x1280')
+  })
+
+  test('sends the stream and vision settings on start', async () => {
+    stubFetch(videoData())
+    const { div } = await renderPage()
+    await act(async () => { change(labelled(div, 'Stream Framerate'), '10') })
+    await act(async () => { change(labelled(div, 'Resolution'), '320x180') })
+    const start = [...div.querySelectorAll('button')].find(b => b.textContent === 'Start Camera')
+    await act(async () => { start.click() })
+    expect(startBody).toMatchObject({
+      cameraMode: 'streaming', transport: 'RTSP', width: 1280, height: 720, fps: 30,
+      streamWidth: null, streamHeight: null, streamFps: 10,
+      visionEnabled: true, visionWidth: 320, visionHeight: 180, visionFps: 15, visionFormat: 'NV12'
+    })
+  })
+
+  test('sends no stream size or rate when they equal the camera mode', async () => {
+    stubFetch(videoData())
+    const { div } = await renderPage()
+    await act(async () => { change(labelled(div, 'Stream Framerate'), '15') })
+    await act(async () => { change(labelled(div, 'Stream Framerate'), '30') })
+    const start = [...div.querySelectorAll('button')].find(b => b.textContent === 'Start Camera')
+    await act(async () => { start.click() })
+    expect(startBody.fps).toBe(30)
+    expect(startBody.streamFps).toBeNull()
+    expect(startBody.streamWidth).toBeNull()
+    expect(startBody.streamHeight).toBeNull()
+  })
+
+  test('shows the vision status and the pipeline restart alert from socket events', async () => {
+    stubFetch(videoData({ active: true }))
+    const { div } = await renderPage()
+    const socket = sockets[sockets.length - 1]
+    await act(async () => {
+      socket.handlers.VisionBufferStatus({ active: true, readers: 2, fps: 14.9, error: null, enabled: true })
+      socket.handlers.CameraPipelineStatus({ clients: 1, encoder: 'x264enc', fallback: true, recording: false, restarts: 0, lastError: null, restarting: false })
+    })
+    expect(div.textContent).toContain('14.9 fps')
+    expect(div.textContent).toContain('Stream: RTSP, 1 client')
+    expect(div.textContent).toContain('software encoder fallback')
+
+    await act(async () => {
+      socket.handlers.CameraPipelineStatus({ clients: 0, restarts: 3, lastError: 'Could not read from resource /dev/video0', restarting: true, restartInMs: 3200 })
+    })
+    expect(div.textContent).toContain('Pipeline restarting (attempt 3, next in 4 s)')
+    expect(div.textContent).toContain('Could not read from resource /dev/video0')
+  })
+
+  test('shows Record on Start as recording until the producer reports it', async () => {
+    const data = videoData({ active: true })
+    data.streamingSelection.recordLocally = true
+    stubFetch(data)
+    const { div } = await renderPage()
+    const socket = sockets[sockets.length - 1]
+    await act(async () => {
+      socket.handlers.CameraPipelineStatus({ active: true, clients: 0, encoder: null, recording: null, restarts: 0, lastError: null, restarting: false })
+    })
+    expect(div.textContent).toContain('Recording')
+    expect(div.textContent).not.toContain('Not recording')
+    await act(async () => {
+      socket.handlers.CameraPipelineStatus({ active: true, clients: 0, encoder: null, recording: false, restarts: 0, lastError: null, restarting: false })
+    })
+    expect(div.textContent).toContain('Not recording')
+  })
+
+  test('learns active from the pipeline status and shows the abandoned restart error', async () => {
+    stubFetch(videoData({ active: true }))
+    const { div } = await renderPage()
+    const socket = sockets[sockets.length - 1]
+    expect(div.textContent).not.toContain('Camera is inactive')
+    await act(async () => {
+      socket.handlers.CameraPipelineStatus({
+        active: false, abandoned: true, clients: 0, recording: null, restarts: 4, lastError: 'No video settings provided', restarting: false
+      })
+    })
+    expect(div.textContent).toContain('Camera is inactive')
+    expect(div.textContent).toContain('Camera stopped after the pipeline could not be restarted')
+    expect(div.textContent).toContain('No video settings provided')
+    expect([...div.querySelectorAll('button')].some(b => b.textContent === 'Start Camera')).toBe(true)
+  })
+
+  test('shows the last error of a pipeline that recovered', async () => {
+    stubFetch(videoData({ active: true }))
+    const { div } = await renderPage()
+    const socket = sockets[sockets.length - 1]
+    await act(async () => {
+      socket.handlers.CameraPipelineStatus({ active: true, clients: 0, recording: false, restarts: 2, lastError: 'Could not read from resource', restarting: false })
+    })
+    expect(div.textContent).toContain('Restarted 2 times, last error: Could not read from resource')
+  })
+
+  test('disables H.265 only when the device has no encoder', async () => {
+    stubFetch(videoData({
+      compressionOptions: [
+        { value: 'H264', label: 'H.264', disabled: false },
+        { value: 'H265', label: 'H.265 (not available)', disabled: true }
+      ]
+    }))
+    const { div } = await renderPage()
+    const h265 = [...labelled(div, 'Compression').querySelectorAll('option')].find(o => o.value === 'H265')
+    expect(h265.disabled).toBe(true)
+  })
+})

@@ -5,6 +5,15 @@ const logpaths = require('./paths')
 const VideoStream = require('./videostream')
 const { minimal, common } = require('node-mavlink')
 const { EventEmitter } = require('events')
+const os = require('os')
+
+// settings-store is initialised by index.js or by other test files; initialise it
+// on a temporary file when this file is run on its own
+try {
+  settings.clear()
+} catch (_) {
+  settings.init({ appName: 'rpanion-server-test', reverseDNS: 'com.rpanion.test', filename: path.join(os.tmpdir(), 'rpanion-videostream-test-settings.json') })
+}
 
 describe('Video Functions', function () {
   it('#videomanagerinit()', function () {
@@ -48,6 +57,13 @@ describe('Video Functions', function () {
       // Check structure of return object
       assert.ok(Array.isArray(data.devices))
       assert.ok(Array.isArray(data.fpsOptions))
+
+      // Encoders per codec and the saved Onboard Vision Output settings
+      assert.deepEqual(Object.keys(data.encoders).sort(), ['H264', 'H265'])
+      for (const kind of Object.values(data.encoders)) assert.ok(['hardware', 'software', null].includes(kind))
+      assert.equal(data.compressionOptions.length, 2)
+      assert.deepEqual(data.visionSettings, { enabled: false, width: 640, height: 360, fps: 15, pixelFormat: 'NV12' })
+      assert.equal(data.selectedTransport, 'RTSP')
       done()
     })
   }).timeout(5000)
@@ -198,11 +214,12 @@ describe('Video Functions', function () {
     // Mock an active stream
     vManager.active = true
     vManager.intervalObj = setInterval(() => { }, 1000) // Dummy interval
-    vManager.deviceStream = {
-      kill: (signal) => {
-        assert.equal(signal, 'SIGTERM')
-      }
+    const proc = new EventEmitter()
+    proc.kill = (signal) => {
+      assert.equal(signal, 'SIGTERM')
+      setImmediate(() => proc.emit('close', 0))
     }
+    vManager.deviceStream = proc
 
     vManager.stopCamera(true, (err, status) => {
       assert.equal(err, null)
@@ -617,6 +634,61 @@ describe('Video Functions', function () {
     assert.ok(received[1].uri.includes('127.0.0.1'))
   })
 
+  describe('stream information with a stream size and transport off', function () {
+    const vs = {
+      device: '/dev/video0', width: 1280, height: 720, fps: 30, bitrate: 2000, rotation: 0, format: 'image/jpeg',
+      compression: 'H264', transport: 'RTSP', useUDPPort: 5600, mavStreamSelected: '10.0.2.100'
+    }
+    function collect (videoSettings) {
+      settings.clear()
+      const vManager = new VideoStream(settings)
+      vManager.videoSettings = VideoStream.normalizeVideoSettings(videoSettings)
+      vManager.deviceAddresses = ['rtsp://10.0.2.100:8554/devvideo0']
+      const received = []
+      vManager.eventEmitter.on('videostreaminfo', (msg) => received.push(msg))
+      vManager.sendVideoStreamInformation(1, 1, 1)
+      return received
+    }
+
+    it('reports the stream size and rate when they are set', function () {
+      const [msg] = collect({ ...vs, streamWidth: 640, streamHeight: 360, streamFps: 15 })
+      assert.equal(msg.resolutionH, 640)
+      assert.equal(msg.resolutionV, 360)
+      assert.equal(msg.framerate, 15)
+    })
+
+    it('reports the camera mode without a stream size', function () {
+      const [msg] = collect(vs)
+      assert.equal(msg.resolutionH, 1280)
+      assert.equal(msg.resolutionV, 720)
+      assert.equal(msg.framerate, 30)
+    })
+
+    it('reports the camera mode for an encoded source', function () {
+      const [msg] = collect({ ...vs, format: 'video/x-h264', streamWidth: 640, streamHeight: 360, streamFps: 15 })
+      assert.equal(msg.resolutionH, 1280)
+      assert.equal(msg.framerate, 30)
+    })
+
+    it('advertises no stream and no RTSP address when the transport is off', function () {
+      assert.equal(collect({ ...vs, transport: 'off' }).length, 0)
+      settings.clear()
+      const vManager = new VideoStream(settings)
+      vManager.videoSettings = VideoStream.normalizeVideoSettings({ ...vs, transport: 'off' })
+      vManager.populateAddresses('/dev/video0')
+      assert.deepEqual(vManager.deviceAddresses, [])
+      vManager.videoSettings.transport = 'RTSP'
+      vManager.populateAddresses('/dev/video0')
+      assert.notEqual(vManager.deviceAddresses.length, 0)
+    })
+
+    it('advertises the RTP destination when the transport is RTP', function () {
+      const received = collect({ ...vs, transport: 'RTP' })
+      assert.equal(received.length, 1)
+      assert.equal(received[0].uri, '5600')
+    })
+  })
+
   it('#sendCameraSettings()', function (done) {
     settings.clear()
     const vManager = new VideoStream(settings)
@@ -640,5 +712,321 @@ describe('Video Functions', function () {
     vManager.sendCameraSettings(1, 1, 1)
   })
 
+  describe('stream and vision validation', function () {
+    const cap = { width: 1280, height: 720, fps: 30, rotation: 0 }
+    const vision = (over = {}) => ({ enabled: true, width: 640, height: 360, fps: 15, pixelFormat: 'NV12', ...over })
+
+    it('accepts a smaller size with the camera aspect ratio and a divisor rate', function () {
+      assert.deepEqual(VideoStream.validateVisionSettings(cap, vision()), [])
+      assert.deepEqual(VideoStream.validateVisionSettings(cap, vision({ width: 1280, height: 720, fps: 30 })), [])
+      assert.deepEqual(VideoStream.validateVisionSettings(cap, vision({ width: 320, height: 180, fps: 1 })), [])
+    })
+
+    it('does not check a disabled vision output', function () {
+      assert.deepEqual(VideoStream.validateVisionSettings(cap, vision({ enabled: false, width: 9999, fps: 7 })), [])
+    })
+
+    it('rejects a size larger than the camera mode', function () {
+      const errors = VideoStream.validateVisionSettings(cap, vision({ width: 1920, height: 1080 }))
+      assert.equal(errors.length, 1)
+      assert.match(errors[0], /larger than the camera mode 1280x720/)
+    })
+
+    it('rejects a different aspect ratio', function () {
+      const errors = VideoStream.validateVisionSettings(cap, vision({ width: 640, height: 480 }))
+      assert.match(errors[0], /different aspect ratio/)
+      const cap43 = { width: 640, height: 480, fps: 30, rotation: 0 }
+      assert.match(VideoStream.validateVisionSettings(cap43, vision())[0], /different aspect ratio/)
+      assert.deepEqual(VideoStream.validateVisionSettings(cap43, vision({ width: 320, height: 240 })), [])
+    })
+
+    it('requires even dimensions for NV12 only', function () {
+      const odd = { width: 321, height: 181 }
+      assert.match(VideoStream.validateVisionSettings(cap, vision(odd))[0], /even dimensions/)
+      assert.deepEqual(VideoStream.validateVisionSettings(cap, vision({ ...odd, pixelFormat: 'GRAY8' })), [])
+      assert.deepEqual(VideoStream.validateVisionSettings(cap, vision({ ...odd, pixelFormat: 'BGR' })), [])
+    })
+
+    it('requires a divisor of the camera framerate', function () {
+      for (const fps of [30, 15, 10, 6, 5, 3, 2, 1]) {
+        assert.deepEqual(VideoStream.validateVisionSettings(cap, vision({ fps })), [], `fps ${fps}`)
+      }
+      for (const fps of [20, 25, 7, 12]) {
+        assert.match(VideoStream.validateVisionSettings(cap, vision({ fps }))[0], /must divide the camera framerate 30/, `fps ${fps}`)
+      }
+      assert.match(VideoStream.validateVisionSettings(cap, vision({ fps: 60 }))[0], /higher than the camera framerate/)
+      assert.match(VideoStream.validateVisionSettings(cap, vision({ fps: 0 }))[0], /whole number/)
+      assert.deepEqual(VideoStream.validateVisionSettings({ ...cap, fps: 25 }, vision({ fps: 5 })), [])
+      assert.match(VideoStream.validateVisionSettings({ ...cap, fps: 25 }, vision({ fps: 15 }))[0], /must divide/)
+    })
+
+    it('swaps the camera dimensions for 90 and 270 degree rotation', function () {
+      for (const rotation of [90, 270]) {
+        const rotated = { ...cap, rotation }
+        assert.deepEqual(VideoStream.validateVisionSettings(rotated, vision({ width: 360, height: 640 })), [])
+        assert.match(VideoStream.validateVisionSettings(rotated, vision())[0], /larger than the camera mode 720x1280|different aspect/)
+      }
+      assert.deepEqual(VideoStream.validateVisionSettings({ ...cap, rotation: 180 }, vision()), [])
+    })
+
+    it('rejects an unknown pixel format', function () {
+      assert.match(VideoStream.validateVisionSettings(cap, vision({ pixelFormat: 'RGB' }))[0], /pixel format/)
+    })
+
+    it('leaves IP camera geometry to the producer', function () {
+      const ip = { width: 1, height: 1, fps: 1, rotation: 0 }
+      assert.deepEqual(VideoStream.validateVisionSettings(ip, vision({ width: 1280, height: 720, fps: 15 })), [])
+      assert.deepEqual(VideoStream.validateVisionSettings(ip, vision({ width: 640, height: 480 })), [])
+      assert.match(VideoStream.validateVisionSettings(ip, vision({ width: 641, height: 361 }))[0], /even dimensions/)
+    })
+
+    it('validates the stream size and rate', function () {
+      assert.deepEqual(VideoStream.validateStreamSettings(cap, { width: null, height: null, fps: null }), [])
+      assert.deepEqual(VideoStream.validateStreamSettings(cap, { width: 640, height: 360, fps: 15 }), [])
+      assert.match(VideoStream.validateStreamSettings(cap, { width: 640, height: 360, fps: 20 })[0], /Stream framerate 20 must divide/)
+      assert.match(VideoStream.validateStreamSettings(cap, { width: 640, height: 480, fps: null })[0], /Stream resolution .* aspect ratio/)
+      assert.match(VideoStream.validateStreamSettings(cap, { width: 1920, height: 1080, fps: null })[0], /larger than/)
+      assert.match(VideoStream.validateStreamSettings(cap, { width: 641, height: 361, fps: null })[0], /even dimensions/)
+      assert.match(VideoStream.validateStreamSettings(cap, { width: 640, height: null, fps: null })[0], /together/)
+    })
+
+    it('ignores stream size and rate for encoded sources', function () {
+      const h264 = { ...cap, passthrough: true }
+      assert.deepEqual(VideoStream.validateStreamSettings(h264, { width: 7, height: 9, fps: 7 }), [])
+    })
+
+    it('validates a /api/camera/start body', function () {
+      const body = {
+        videoDevice: '/dev/video0', width: 1280, height: 720, fps: 30, rotation: 0, format: 'image/jpeg',
+        streamWidth: 640, streamHeight: 360, streamFps: 15,
+        visionEnabled: true, visionWidth: 640, visionHeight: 360, visionFps: 10, visionFormat: 'NV12'
+      }
+      assert.deepEqual(VideoStream.validateStreamingRequest(body), [])
+      assert.equal(VideoStream.validateStreamingRequest({ ...body, visionFps: 12 }).length, 1)
+      assert.equal(VideoStream.validateStreamingRequest({ ...body, streamWidth: 640, streamHeight: 480 }).length, 1)
+      assert.equal(VideoStream.validateStreamingRequest({ ...body, visionWidth: 1920, visionHeight: 1080 }).length, 1)
+      assert.equal(VideoStream.validateStreamingRequest({ ...body, rotation: 90 }).length, 2)
+      // Fields left out keep the previous vision settings, and null stream fields mean the camera mode
+      const minimal = { videoDevice: '/dev/video0', width: 1280, height: 720, fps: 30, rotation: 0, format: 'image/jpeg' }
+      assert.deepEqual(VideoStream.validateStreamingRequest(minimal), [])
+      assert.equal(VideoStream.validateStreamingRequest(minimal, { enabled: true, width: 640, height: 480, fps: 15, pixelFormat: 'NV12' }).length, 1)
+      assert.deepEqual(VideoStream.validateStreamingRequest({ ...minimal, streamWidth: null, streamHeight: null, streamFps: null }), [])
+      // IP camera sources report 1x1
+      assert.deepEqual(VideoStream.validateStreamingRequest({ ...body, videoDevice: 'rtspsourceh264', width: 1, height: 1, fps: 1, streamWidth: null, streamHeight: null, streamFps: null }), [])
+    })
+  })
+
+  describe('streaming process arguments', function () {
+    const base = {
+      device: '/dev/video0', width: 1280, height: 720, format: 'image/jpeg', bitrate: 1100, fps: 30, rotation: 0,
+      transport: 'RTSP', useUDPIP: '10.0.0.5', useUDPPort: 5600, compression: 'H264', useTimestamp: false
+    }
+    function manager (videoSettings, vision) {
+      settings.clear()
+      const vManager = new VideoStream(settings)
+      vManager.videoSettings = VideoStream.normalizeVideoSettings(videoSettings)
+      if (vision) vManager.visionBuffer = VideoStream.normalizeVision(vision)
+      return vManager
+    }
+
+    it('passes the camera settings and one transport argument', function () {
+      const args = manager(base).buildStreamingArgs('/dev/video0', 'image/jpeg')
+      assert.deepEqual(args, [
+        '-u', './python/video-server.py', '--video=/dev/video0', '--height=720', '--width=1280', '--format=image/jpeg',
+        '--bitrate=1100', '--rotation=0', '--fps=30', '--transport=RTSP', '--udp=0', '--compression=H264'
+      ])
+    })
+
+    it('passes the transport and the RTP destination', function () {
+      const rtp = manager({ ...base, transport: 'RTP' }).buildStreamingArgs('/dev/video0', 'image/jpeg')
+      assert.ok(rtp.includes('--transport=RTP'))
+      assert.ok(rtp.includes('--udp=10.0.0.5:5600'))
+      const off = manager({ ...base, transport: 'off' }).buildStreamingArgs('/dev/video0', 'image/jpeg')
+      assert.ok(off.includes('--transport=off'))
+      assert.ok(off.includes('--udp=0'))
+    })
+
+    it('reads the transport from a saved useUDP', function () {
+      const legacy = { ...base, useUDP: true }
+      delete legacy.transport
+      assert.ok(manager(legacy).buildStreamingArgs('/dev/video0', 'image/jpeg').includes('--transport=RTP'))
+      legacy.useUDP = false
+      assert.ok(manager(legacy).buildStreamingArgs('/dev/video0', 'image/jpeg').includes('--transport=RTSP'))
+    })
+
+    it('gives the argument set of the code before the vision branch for a default configuration', function () {
+      // Same arguments as master; master listed --transport twice, here it is passed once
+      const preBranch = [
+        '-u', './python/video-server.py', '--video=/dev/video0', '--height=720', '--width=1280', '--format=image/jpeg',
+        '--bitrate=1100', '--rotation=0', '--fps=30', '--transport=RTSP', '--udp=0', '--compression=H264'
+      ]
+      const defaults = { ...base, streamWidth: null, streamHeight: null, streamFps: null }
+      assert.deepEqual(manager(defaults).buildStreamingArgs('/dev/video0', 'image/jpeg'), preBranch)
+      // stream size and rate equal to the camera mode
+      const same = { ...base, streamWidth: 1280, streamHeight: 720, streamFps: 30 }
+      assert.deepEqual(manager(same).buildStreamingArgs('/dev/video0', 'image/jpeg'), preBranch)
+      // vision disabled
+      const off = { enabled: false, width: 320, height: 180, fps: 5, pixelFormat: 'BGR' }
+      assert.deepEqual(manager(defaults, off).buildStreamingArgs('/dev/video0', 'image/jpeg'), preBranch)
+    })
+
+    it('compares the stream size with the rotated camera size', function () {
+      const rotated = { ...base, rotation: 90, streamWidth: 720, streamHeight: 1280 }
+      assert.ok(!manager(rotated).buildStreamingArgs('/dev/video0', 'image/jpeg').some(a => a.startsWith('--stream-')))
+      const unrotated = { ...base, rotation: 90, streamWidth: 1280, streamHeight: 720 }
+      assert.ok(manager(unrotated).buildStreamingArgs('/dev/video0', 'image/jpeg').includes('--stream-width=1280'))
+    })
+
+    it('adds the stream size and rate only when they are set', function () {
+      const args = manager({ ...base, streamWidth: 640, streamHeight: 360, streamFps: 15 }).buildStreamingArgs('/dev/video0', 'image/jpeg')
+      assert.ok(args.includes('--stream-width=640'))
+      assert.ok(args.includes('--stream-height=360'))
+      assert.ok(args.includes('--stream-fps=15'))
+      const none = manager({ ...base, streamWidth: null, streamHeight: null, streamFps: null }).buildStreamingArgs('/dev/video0', 'image/jpeg')
+      assert.ok(!none.some(a => a.startsWith('--stream-')))
+    })
+
+    it('omits the stream size and rate for encoded sources', function () {
+      const vs = { ...base, format: 'video/x-h264', streamWidth: 640, streamHeight: 360, streamFps: 15 }
+      assert.ok(!manager(vs).buildStreamingArgs('/dev/video0', 'video/x-h264').some(a => a.startsWith('--stream-')))
+      assert.ok(!manager(vs).buildStreamingArgs('rtsp://cam/1', 'video/x-raw', true).some(a => a.startsWith('--stream-')))
+    })
+
+    it('adds the vision arguments only when enabled', function () {
+      assert.ok(!manager(base).buildStreamingArgs('/dev/video0', 'image/jpeg').some(a => a.includes('vision')))
+      const off = manager(base, { enabled: false, width: 320, height: 180, fps: 5, pixelFormat: 'BGR' })
+      assert.ok(!off.buildStreamingArgs('/dev/video0', 'image/jpeg').some(a => a.includes('vision')))
+      const on = manager(base, { enabled: true, width: 320, height: 180, fps: 5, pixelFormat: 'BGR' }).buildStreamingArgs('/dev/video0', 'image/jpeg')
+      assert.ok(on.includes('--vision'))
+      assert.ok(on.includes('--vision-width=320'))
+      assert.ok(on.includes('--vision-height=180'))
+      assert.ok(on.includes('--vision-fps=5'))
+      assert.ok(on.includes('--vision-format=BGR'))
+    })
+
+    it('forces the software encoder after a hardware encoder failure', function () {
+      const vManager = manager(base)
+      assert.ok(!vManager.buildStreamingArgs('/dev/video0', 'image/jpeg').includes('--encoder=software'))
+      vManager.softwareEncoder = true
+      assert.ok(vManager.buildStreamingArgs('/dev/video0', 'image/jpeg').includes('--encoder=software'))
+    })
+  })
+
+  describe('vision and stream settings storage', function () {
+    it('starts with the default vision settings', function () {
+      settings.clear()
+      const vManager = new VideoStream(settings)
+      assert.deepEqual(vManager.visionBuffer, { enabled: false, width: 640, height: 360, fps: 15, pixelFormat: 'NV12' })
+    })
+
+    it('loads saved vision settings and fills missing fields', function () {
+      settings.clear()
+      settings.setValue('camera.visionBuffer', { enabled: true, width: 1280, height: 720, pixelFormat: 'BGR' })
+      const vManager = new VideoStream(settings)
+      assert.deepEqual(vManager.visionBuffer, { enabled: true, width: 1280, height: 720, fps: 15, pixelFormat: 'BGR' })
+      settings.setValue('camera.visionBuffer', { enabled: true, pixelFormat: 'RGB' })
+      assert.equal(new VideoStream(settings).visionBuffer.pixelFormat, 'NV12')
+    })
+
+    it('saves and resets the vision settings', function () {
+      settings.clear()
+      const vManager = new VideoStream(settings)
+      vManager.visionBuffer = { enabled: true, width: 320, height: 180, fps: 5, pixelFormat: 'GRAY8' }
+      vManager.saveSettings()
+      assert.deepEqual(settings.value('camera.visionBuffer'), { enabled: true, width: 320, height: 180, fps: 5, pixelFormat: 'GRAY8' })
+      assert.deepEqual(new VideoStream(settings).visionBuffer, vManager.visionBuffer)
+
+      vManager.resetCamera()
+      assert.deepEqual(vManager.visionBuffer, { enabled: false, width: 640, height: 360, fps: 15, pixelFormat: 'NV12' })
+      assert.equal(settings.value('camera.visionBuffer'), null)
+    })
+
+    it('reads a saved useUDP as the transport', function () {
+      settings.clear()
+      settings.setValue('camera.videoSettings', { device: '/dev/video0', width: 640, height: 480, fps: 30, useUDP: true })
+      let vManager = new VideoStream(settings)
+      assert.equal(vManager.videoSettings.transport, 'RTP')
+      assert.equal(vManager.videoSettings.useUDP, undefined)
+      assert.equal(vManager.videoSettings.streamWidth, null)
+      assert.equal(vManager.videoSettings.streamFps, null)
+
+      settings.setValue('camera.videoSettings', { device: '/dev/video0', useUDP: false })
+      vManager = new VideoStream(settings)
+      assert.equal(vManager.videoSettings.transport, 'RTSP')
+
+      settings.setValue('camera.videoSettings', { device: '/dev/video0' })
+      assert.equal(new VideoStream(settings).videoSettings.transport, 'RTSP')
+    })
+
+    it('keeps a saved transport and stream fields, and saves them', function () {
+      settings.clear()
+      settings.setValue('camera.videoSettings', { device: '/dev/video0', transport: 'off', useUDP: true, streamWidth: 640, streamHeight: 360, streamFps: 10 })
+      const vManager = new VideoStream(settings)
+      assert.equal(vManager.videoSettings.transport, 'off')
+      assert.equal(vManager.videoSettings.streamWidth, 640)
+      vManager.saveSettings()
+      const saved = settings.value('camera.videoSettings')
+      assert.equal(saved.transport, 'off')
+      assert.equal(saved.streamFps, 10)
+      assert.equal(saved.useUDP, undefined)
+    })
+
+    it('reports the transport and stream selection to the UI', function (done) {
+      settings.clear()
+      const vManager = new VideoStream(settings)
+      vManager.videoSettings = VideoStream.normalizeVideoSettings({ device: 'imx415', transport: 'off', streamWidth: 640, streamHeight: 360, streamFps: 10, compression: 'H265' })
+      vManager.visionBuffer = VideoStream.normalizeVision({ enabled: true })
+      vManager.devices = [{ value: 'imx415', label: 'CSI imx415', caps: [] }]
+      vManager.deviceStream = { kill: () => {} }
+      vManager.getVideoDevices(function (err, data) {
+        assert.equal(err, null)
+        assert.equal(data.selectedTransport, 'off')
+        assert.equal(data.selectedUseUDP, false)
+        assert.equal(data.visionSettings.enabled, true)
+        assert.equal(data.streamSelection, data.streamingSelection)
+        assert.equal(data.streamSelection.streamWidth, 640)
+        assert.equal(data.streamSelection.streamFps, 10)
+        assert.equal(data.streamSelection.transport, 'off')
+        assert.equal(data.streamSelection.compression, 'H265')
+        done()
+      })
+    })
+  })
+
+  describe('compression options', function () {
+    it('labels H.265 with its encoder type and keeps it selectable', function () {
+      const software = VideoStream.compressionOptions({ H264: 'software', H265: 'software' })
+      assert.deepEqual(software.map(o => [o.value, o.label, o.disabled]), [['H264', 'H.264', false], ['H265', 'H.265 (software)', false]])
+      const hardware = VideoStream.compressionOptions({ H264: 'hardware', H265: 'hardware' })
+      assert.equal(hardware[1].label, 'H.265 (hardware)')
+      assert.equal(hardware[1].disabled, false)
+      assert.equal(hardware[1].encoder, 'hardware')
+    })
+
+    it('disables H.265 only when no encoder exists', function () {
+      const none = VideoStream.compressionOptions({ H264: 'software', H265: null })
+      assert.equal(none[1].disabled, true)
+      assert.match(none[1].label, /not available/)
+    })
+
+    it('does not label the codecs when the encoders are unknown', function () {
+      const unknown = VideoStream.compressionOptions(null)
+      assert.deepEqual(unknown.map(o => [o.label, o.disabled]), [['H.264', false], ['H.265', false]])
+    })
+
+    it('prefers the encoders reported for the selected device', function () {
+      const vManager = new VideoStream(settings)
+      vManager.encoders = { H264: 'hardware', H265: 'software' }
+      vManager.devices = [
+        { value: '/dev/video0', caps: [], encoders: { H264: 'software', H265: 'software' } },
+        { value: '/base/soc/i2c0mux/i2c@1/imx219@10', caps: [] }
+      ]
+      vManager.videoSettings = { device: '/dev/video0' }
+      assert.deepEqual(vManager.videoExtras().encoders, { H264: 'software', H265: 'software' })
+      assert.equal(vManager.videoExtras().compressionOptions[0].encoder, 'software')
+      vManager.videoSettings = { device: '/base/soc/i2c0mux/i2c@1/imx219@10' }
+      assert.deepEqual(vManager.videoExtras().encoders, { H264: 'hardware', H265: 'software' })
+    })
+  })
 
 })

@@ -9,7 +9,6 @@ import platform
 import ipaddress
 import os
 import shutil
-import signal
 import sys
 import time
 from typing import List
@@ -21,18 +20,19 @@ gi.require_version("GstRtsp", "1.0")
 gi.require_version("GstRtspServer", "1.0")
 from gi.repository import Gst, GstRtspServer, GLib
 
-# Local port used to bridge a persistent capture pipeline (camera -> encoder ->
-# tee -> [record to file] / [RTP over loopback]) into the RTSP server's
-# per-client relay pipelines when local recording is enabled - see
-# addRecordingStream()/RelayFactory below.
-RECORDING_RELAY_PORT = 5700
+# rpanion_vision is used from the checkout/package directory, not installed in the venv
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packages", "rpanion-vision", "src"))
 
-# Named elements making up the local-recording branch off the tee (see
-# getPipeline()'s record_path handling). Named explicitly so a bus ERROR
-# message can be attributed to this branch specifically (e.g. disk full) and
-# isolated - see isolateRecordingBranch() - without tearing down the whole
-# pipeline (and with it, the live stream).
-RECORDING_ELEMENT_NAMES = ('rec_queue', 'rec_mux', 'rec_sink')
+from pipeline.branches import RecordSpec, SourceSpec, StreamSpec, VisionSpec, udp_sink
+from pipeline.control import Producer, ProducerConfig, local_addresses
+from pipeline.encoders import encoder_kind, is_encoded_source, select_encoder
+from rpanion_vision.layout import DEFAULT_CTL_PATH, DEFAULT_PATH
+
+# Local port used to bridge the persistent capture pipeline (stream branch ->
+# RTP over loopback) into the RTSP server's relay pipeline - see RelayFactory
+# below. Offset by the RTSP port so a second instance does not feed this one.
+RECORDING_RELAY_PORT = 5700
+DEFAULT_RTSP_PORT = 8554
 
 
 # Returns true if this is a Raspi5 or later
@@ -78,8 +78,11 @@ def resolvePayloadCodec(device, format, compression) -> str:
     return "H265" if compression == "H265" else "H264"
 
 
-def getPipeline(device, height, width, bitrate, format, rotation, framerate, timestamp, compression,
-                 record_path="", stream_sink="") -> str:
+def getSource(device, height, width, bitrate, format, rotation, framerate, timestamp, decodeFormat="I420"):
+    """Source elements up to decoded (or parsed-ready encoded) video. None for a bad source.
+
+    decodeFormat: format after the MJPEG decoder; None leaves conversion to the branches.
+    """
     pipeline: List[str] = []
 
     # -1 is no framerate specified
@@ -90,7 +93,8 @@ def getPipeline(device, height, width, bitrate, format, rotation, framerate, tim
 
     # start with device
     if device == "testsrc":
-        pipeline.append("videotestsrc pattern=ball")
+        # live, so frames are timestamped at capture and paced without a syncing sink
+        pipeline.append("videotestsrc pattern=ball is-live=true")
         pipeline.append("video/x-raw,width={0},height={1}{2}".format(width, height, framestr))
     elif device.startswith("rtsp://"):
         # rtsp streaming source
@@ -101,7 +105,7 @@ def getPipeline(device, height, width, bitrate, format, rotation, framerate, tim
             pipeline.append("rtph265depay")
         else:
             print("Error: Need to specify video/x-h264 or video/x-h265 for rtsp source in --format")
-            return ""
+            return None
     elif device in ["argus0", "argus1"]:
         pipeline.append("nvarguscamerasrc sensor-id={0}".format(device[-1]))
         pipeline.append("video/x-raw(memory:NVMM),width={0},height={1},format=NV12{2}".format(width, height, framestr))
@@ -150,15 +154,21 @@ def getPipeline(device, height, width, bitrate, format, rotation, framerate, tim
         else:
             # Software decoder - allow error recovery
             pipeline.append("jpegdec max-errors=-1")
-        # Output format from decoder - use I420 for better encoder compatibility
-        pipeline.append("videoconvert n-threads=4")
-        pipeline.append("video/x-raw,format=I420")
+        if decodeFormat:
+            # Output format from decoder - use I420 for better encoder compatibility
+            pipeline.append("videoconvert n-threads=4")
+            pipeline.append("video/x-raw,format={0}".format(decodeFormat))
         # Add another small queue after decode to prevent blocking
         pipeline.append("queue max-size-buffers=2 leaky=downstream")
     else:
         print("Bad camera")
-        return ""
+        return None
+    return pipeline
 
+
+def getFilters(device, format, rotation, timestamp) -> List[str]:
+    """Rotation and timestamp overlay for raw video."""
+    pipeline: List[str] = []
     # now for rotations, overlays and compression, if required. Note we can't modify an x264 source stream
     if format not in ["video/x-h264", "video/x-h265"] and not device.startswith("rtsp://"):
         # now add rotations for not-jetson and not-legacy-pi-camera
@@ -174,12 +184,19 @@ def getPipeline(device, height, width, bitrate, format, rotation, framerate, tim
         if timestamp and device not in ["0rpicam", "1rpicam"] and 'tegra' not in platform.uname().release:
             pipeline.append("videoconvert")
             pipeline.append("clockoverlay time-format=\"%d-%b-%Y %H:%M:%S\"")
+    return pipeline
 
+
+def getEncoder(device, format, bitrate, rotation, timestamp, compression, software=False) -> List[str]:
+    """Encoder chain ending in the parser. software: no hardware encoder (--encoder software)."""
+    pipeline: List[str] = []
+    if format not in ["video/x-h264", "video/x-h265"] and not device.startswith("rtsp://"):
+        encoder = select_encoder(device, format, compression, software, Gst.ElementFactory.find)
         # 3 options for H264: Rpi hardware compression (v4l2h264enc), Jetson hardware compression (nvv4l2h264enc)
         # or software compression (x264enc)
         # 2 options for H265: Jetson hardware compression (nvv4l2h265enc) or software compression (x265enc)
         # Use v4l2-ctl -d 11 --list-ctrls-menu to get v4l2h264enc options
-        if (Gst.ElementFactory.find("nvv4l2h264enc") and compression == "H264") or (Gst.ElementFactory.find("nvv4l2h265enc") and compression == "H265"):
+        if encoder in ("nvv4l2h264enc", "nvv4l2h265enc"):
             # Jetson, with h/w rotation
             if rotation == 90:
                 devrotation = "flip-method=3"
@@ -197,7 +214,7 @@ def getPipeline(device, height, width, bitrate, format, rotation, framerate, tim
                 pipeline.append("nvv4l2h265enc bitrate={0} iframeinterval=5 preset-level=1 insert-sps-pps=true".format(bitrate*1000))
             elif compression == "H264":
                 pipeline.append("nvv4l2h264enc bitrate={0} iframeinterval=5 preset-level=1 insert-sps-pps=true".format(bitrate*1000))
-        elif Gst.ElementFactory.find("v4l2h264enc") and compression == "H264" and not (device == "testsrc" or device.startswith("/dev/video")):
+        elif encoder == "v4l2h264enc":
             # Pi or similar arm platforms running on RasPiOS. Note that Pi5 onwards don't support hardware encoding
             # Only use a higher h264 level if the bitrate requires it. I find that level 4.1 can be a little
             # crashy sometimes.
@@ -233,25 +250,24 @@ def getPipeline(device, height, width, bitrate, format, rotation, framerate, tim
     # payloader benefits from parsed input too.
     if resolvePayloadCodec(device, format, compression) == "H265":
         pipeline.append("h265parse")
-        pay_element = "rtph265pay config-interval=1 name=pay0 pt=96"
     else:
         pipeline.append("h264parse")
+    return pipeline
+
+
+def getPipeline(device, height, width, bitrate, format, rotation, framerate, timestamp, compression) -> str:
+    source = getSource(device, height, width, bitrate, format, rotation, framerate, timestamp)
+    if source is None:
+        return ""
+    pipeline = (source + getFilters(device, format, rotation, timestamp) +
+                getEncoder(device, format, bitrate, rotation, timestamp, compression))
+    if resolvePayloadCodec(device, format, compression) == "H265":
+        pay_element = "rtph265pay config-interval=1 name=pay0 pt=96"
+    else:
         pay_element = "rtph264pay config-interval=1 name=pay0 pt=96"
 
     main_str = " ! ".join(pipeline)
-
-    if record_path:
-        # Separate leaky queue per branch so a slow/failing recording side
-        # can't backpressure the live stream. Elements are named so a bus
-        # ERROR from this branch (e.g. disk full) can be attributed to it -
-        # see isolateRecordingBranch().
-        filename = os.path.join(record_path, time.strftime("RPN%Y%m%d_%H%M%S.mp4"))
-        full = ("{0} ! tee name=t ! queue ! {1}{2}   "
-                "t. ! queue name=rec_queue leaky=downstream ! mp4mux name=rec_mux ! filesink name=rec_sink location=\"{3}\"").format(
-            main_str, pay_element, stream_sink, filename)
-        print("Recording started to {0}".format(filename))
-    else:
-        full = "{0} ! queue ! {1}{2}".format(main_str, pay_element, stream_sink)
+    full = "{0} ! queue ! {1}".format(main_str, pay_element)
 
     # return as full string
     print(full)
@@ -288,105 +304,43 @@ class MyFactory(GstRtspServer.RTSPMediaFactory):
 
 
 class RelayFactory(GstRtspServer.RTSPMediaFactory):
-    """Lightweight per-client RTSP relay used only when local recording is
-    enabled (see GstServer.addStream). Rather than opening the camera itself
-    like MyFactory does per-client, it re-payloads the RTP stream already
-    being produced by a persistent capture pipeline (startRecordingCapture())
-    - so recording keeps running independent of RTSP client connections.
+    """Shared RTSP relay: re-payloads the RTP stream that the persistent
+    capture pipeline sends to 127.0.0.1:port, so the camera pipeline runs
+    independent of RTSP client connections.
     """
 
-    def __init__(self, codec):
+    def __init__(self, codec, port=RECORDING_RELAY_PORT):
         GstRtspServer.RTSPMediaFactory.__init__(self)
         self.codec = codec
+        self.port = port
         self.set_latency(0)
         self.set_transport_mode(GstRtspServer.RTSPTransportMode.PLAY)
+        # one udpsrc on the relay port: a second unshared media cannot receive
+        # while the first one holds the port
+        self.set_shared(True)
 
     def do_create_element(self, url):
         depay = "rtph265depay" if self.codec == "H265" else "rtph264depay"
         pay = "rtph265pay" if self.codec == "H265" else "rtph264pay"
         # address=127.0.0.1 is required - without it udpsrc binds 0.0.0.0 (all
         # interfaces), letting anyone on the network inject RTP packets into
-        # this relay even though startRecordingCapture()'s udpsink only ever
+        # this relay even though the capture pipeline's udpsink only ever
         # sends here over loopback.
         pipeline_str = (
             "udpsrc port={0} address=127.0.0.1 caps=\"application/x-rtp,media=video,clock-rate=(int)90000,encoding-name=(string){1}\" "
             "! rtpjitterbuffer latency=0 ! {2} ! {3} config-interval=1 name=pay0 pt=96"
-        ).format(RECORDING_RELAY_PORT, self.codec, depay, pay)
+        ).format(self.port, self.codec, depay, pay)
         return Gst.parse_launch(pipeline_str)
 
 
 # Minimum free space (MB) required at the recording destination - a margin
-# over the ~5s installDiskSpaceMonitor() check interval, sized against the
-# max bitrate the UI allows (50 Mbps -> ~31MB/5s), not just the default
-# (1100kbps -> <1MB/5s). Local recording is proactively stopped once free
-# space drops below this, well before the disk actually fills - see
-# installDiskSpaceMonitor()/isolateRecordingBranch() for why waiting for an
-# actual write failure is not a safe way to do this.
+# over the ~5s disk space check interval, sized against the max bitrate the
+# UI allows (50 Mbps -> ~31MB/5s), not just the default (1100kbps -> <1MB/5s).
+# Local recording is stopped once free space drops below this, before the
+# disk actually fills.
 MIN_RECORDING_DISK_SPACE_MB = 200
 
 
-# Detach the recording branch (rec_queue/rec_mux/rec_sink) from the tee -
-# blocks the tee's request pad, pushes EOS down just that branch so mp4mux
-# writes a valid trailer, then removes the now-idle elements - leaving the
-# live stream running untouched.
-#
-# Must be called PROACTIVELY (see installDiskSpaceMonitor), not reactively
-# from a filesink error: testing against a full disk showed a fatal write
-# error cascades back through rec_queue and tee to the shared upstream
-# source, killing the live stream too - faster than a bus ERROR message can
-# reach the GLib main loop to react to it.
-def isolateRecordingBranch(pipeline, reason=""):
-    tee = pipeline.get_by_name('t')
-    rec_queue = pipeline.get_by_name('rec_queue')
-    rec_sink = pipeline.get_by_name('rec_sink')
-    if not tee or not rec_queue or not rec_sink:
-        return
-    queue_sinkpad = rec_queue.get_static_pad('sink')
-    teepad = queue_sinkpad.get_peer() if queue_sinkpad else None
-    if not teepad:
-        return
-
-    def finish_removal():
-        if queue_sinkpad.is_linked():
-            teepad.unlink(queue_sinkpad)
-        tee.release_request_pad(teepad)
-        for name in RECORDING_ELEMENT_NAMES:
-            el = pipeline.get_by_name(name)
-            if el:
-                el.set_state(Gst.State.NULL)
-                pipeline.remove(el)
-        suffix = " ({0})".format(reason) if reason else ""
-        print("Recording stopped{0} - live stream continues.".format(suffix), flush=True)
-        return GLib.SOURCE_REMOVE
-
-    def on_sink_eos(pad, info):
-        pad.remove_probe(info.id)
-        GLib.idle_add(finish_removal)
-        return Gst.PadProbeReturn.OK
-
-    def on_sink_event(pad, info):
-        event = info.get_event()
-        if event and event.type == Gst.EventType.EOS:
-            return on_sink_eos(pad, info)
-        return Gst.PadProbeReturn.OK
-
-    def on_tee_blocked(_pad, _info):
-        # No more buffers reach the branch now - safe to push EOS down it so
-        # mp4mux can write a valid trailer before we remove it. Wait for that
-        # EOS to actually arrive at rec_sink before tearing down, with a
-        # timeout fallback in case the branch is already wedged.
-        rec_sink.get_static_pad('sink').add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, on_sink_event)
-        queue_sinkpad.send_event(Gst.Event.new_eos())
-        GLib.timeout_add_seconds(3, lambda: finish_removal() if pipeline.get_by_name('rec_sink') else GLib.SOURCE_REMOVE)
-        return Gst.PadProbeReturn.OK
-
-    teepad.add_probe(Gst.PadProbeType.BLOCK_DOWNSTREAM, on_tee_blocked)
-
-
-# Periodically check free space at record_path while recording is active, and
-# proactively stop just the recording branch before the disk actually fills -
-# see isolateRecordingBranch() for why this has to be proactive rather than
-# reactive to an actual write failure.
 def hasEnoughDiskSpace(record_path):
     try:
         free_mb = shutil.disk_usage(record_path).free / (1024 * 1024)
@@ -395,137 +349,202 @@ def hasEnoughDiskSpace(record_path):
     return free_mb >= MIN_RECORDING_DISK_SPACE_MB
 
 
-def installDiskSpaceMonitor(pipeline, record_path, interval_seconds=5):
-    def check():
-        if not pipeline.get_by_name('rec_sink'):
-            return GLib.SOURCE_REMOVE  # already stopped/removed
-        if not hasEnoughDiskSpace(record_path):
-            print("Free disk space at {0} is below the {1} MB minimum - stopping local recording.".format(
-                record_path, MIN_RECORDING_DISK_SPACE_MB), flush=True)
-            isolateRecordingBranch(pipeline, reason="disk space low")
-            return GLib.SOURCE_REMOVE
-        return True
-
-    GLib.timeout_add_seconds(interval_seconds, check)
-
-
-# Send an EOS through the pipeline on SIGTERM/SIGINT so mp4mux gets a chance
-# to write a valid moov atom before the process exits - a bare kill would
-# otherwise leave any local recording file truncated/unplayable.
-#
-# The bus ERROR handling below is only a best-effort backstop for non-disk
-# failures - see isolateRecordingBranch()'s comment for why it can't reliably
-# save the live stream from a disk-space error; installDiskSpaceMonitor()
-# catching it early is the real protection.
-def installCleanShutdown(pipeline, loop):
-    bus = pipeline.get_bus()
-    bus.add_signal_watch()
-
-    def on_bus_message(_bus, message):
-        if message.type == Gst.MessageType.EOS:
-            print("EOS received, finalizing recording and stopping pipeline.", flush=True)
-            pipeline.set_state(Gst.State.NULL)
-            loop.quit()
-        elif message.type == Gst.MessageType.ERROR:
-            err, dbg = message.parse_error()
-            src_name = message.src.get_name() if message.src else ""
-            if src_name in RECORDING_ELEMENT_NAMES:
-                print("Recording error ({0}): {1} ({2})".format(src_name, err, dbg), file=sys.stderr)
-                isolateRecordingBranch(pipeline, reason="write error")
-            else:
-                print("GStreamer error: {0} ({1})".format(err, dbg), file=sys.stderr)
-                pipeline.set_state(Gst.State.NULL)
-                loop.quit()
-        return True
-
-    bus.connect("message", on_bus_message)
-
-    def on_shutdown_signal():
-        print("Received shutdown signal, sending EOS to finalize recording...", flush=True)
-        pipeline.send_event(Gst.Event.new_eos())
-        # Safety net: force quit if EOS doesn't propagate (e.g. source stalled)
-        GLib.timeout_add_seconds(3, lambda: (pipeline.set_state(Gst.State.NULL), loop.quit(), GLib.SOURCE_REMOVE)[-1])
-        return GLib.SOURCE_REMOVE
-
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, on_shutdown_signal)
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, on_shutdown_signal)
+def getMountName(device):
+    if not device.startswith("rtsp://"):
+        return ''.join(filter(str.isalnum, device))
+    # remove any rtsp username or passwords, format rtsp://admin:admin@192.168.1.217:554/11
+    if "@" in device:
+        name = device.split('@')[1]
+    else:
+        name = device.replace("rtsp://", "")
+    return ''.join(filter(str.isalnum, name))
 
 
 class GstServer():
-    def __init__(self, loop):
+    def __init__(self, loop, port=DEFAULT_RTSP_PORT):
         self.server = GstRtspServer.RTSPServer()
         self.loop = loop
-        self.capturePipeline = None  # keeps the recording capture pipeline (if any) alive
+        self.port = port
+        self.server.set_service(str(port))
 
         # Configure server for low-latency streaming
         self.server.set_backlog(5)  # Limit queued connections
 
         self.sourceID = self.server.attach(None)
-        print("Server available on rtsp://<IP>:8554")
+        if self.sourceID:
+            print("Server available on rtsp://<IP>:{0}".format(port))
 
-    # Build and start the persistent capture pipeline used when local
-    # recording is enabled: camera -> encode -> tee -> [record to mp4] /
-    # [RTP over loopback for RelayFactory to relay to RTSP clients].
-    def startRecordingCapture(self, device, h, w, bitrate, format, rotation, framerate, timestamp, compression, record_path):
-        stream_sink = " ! udpsink host=127.0.0.1 port={0}".format(RECORDING_RELAY_PORT)
-        pipeline_str = getPipeline(device, h, w, bitrate, format, rotation, framerate, timestamp, compression,
-                                   record_path=record_path, stream_sink=stream_sink)
-        pipeline = Gst.parse_launch(pipeline_str)
-        installCleanShutdown(pipeline, self.loop)
-        installDiskSpaceMonitor(pipeline, record_path)
-        pipeline.set_state(Gst.State.PLAYING)
-        self.capturePipeline = pipeline
+    def addStream(self, device, h, w, bitrate, format, rotation, framerate, timestamp, compression):
+        f = MyFactory(device, h, w, bitrate, format,
+                      rotation, framerate, timestamp,
+                      compression)
 
-    def addStream(self, device, h, w, bitrate, format, rotation, framerate, timestamp, compression, record_path=""):
-        # Gate BEFORE the recording branch is ever built, not just via the periodic
-        # installDiskSpaceMonitor() check - that check only starts firing 5s after
-        # the pipeline goes PLAYING, so an already-full disk would otherwise let
-        # filesink fail (and cascade-kill the live stream, see isolateRecordingBranch)
-        # before the monitor ever got a chance to catch it.
-        if record_path and not hasEnoughDiskSpace(record_path):
-            print("Free disk space at {0} is below the {1} MB minimum - not starting local recording.".format(
-                record_path, MIN_RECORDING_DISK_SPACE_MB), flush=True)
-            record_path = ""
+        # Don't share the media pipeline - each client gets their own
+        # This prevents one slow client from affecting others
+        f.set_shared(False)
+        self.addFactory(device, f)
 
-        if record_path:
-            # Recording enabled: run one persistent capture pipeline for the
-            # process lifetime (independent of RTSP client connections), and
-            # serve clients from a cheap relay factory in front of it.
-            self.startRecordingCapture(device, h, w, bitrate, format, rotation, framerate, timestamp, compression, record_path)
-            f = RelayFactory(resolvePayloadCodec(device, format, compression))
-            # Shared: all clients are served from the one relay pipeline,
-            # rather than each opening their own connection to the camera.
-            f.set_shared(True)
-        else:
-            f = MyFactory(device, h, w, bitrate, format,
-                          rotation, framerate, timestamp,
-                          compression)
-
-            # Don't share the media pipeline - each client gets their own
-            # This prevents one slow client from affecting others
-            f.set_shared(False)
-
+    def addFactory(self, device, f):
         # Enable clock synchronization for smoother playback
         f.set_clock(None)  # Use default system clock
 
-        m = self.server.get_mount_points()
-        if not device.startswith("rtsp://"):
-            name = ''.join(filter(str.isalnum, device))
-        else:
-            # remove any rtsp username or passwords, format rtsp://admin:admin@192.168.1.217:554/11
-            if "@" in device:
-                name = device.split('@')[1]
-            else:
-                name = device.replace("rtsp://", "")
-            name = ''.join(filter(str.isalnum, name))
-        m.add_factory("/" + name, f)
+        name = getMountName(device)
+        self.server.get_mount_points().add_factory("/" + name, f)
 
-        print("Added " + "rtsp://<IP>:8554/" + name)
-        print("Use: gst-launch-1.0 rtspsrc location=rtsp://<IP>:8554/" +
+        print("Added " + "rtsp://<IP>:{0}/".format(self.port) + name)
+        print("Use: gst-launch-1.0 rtspsrc location=rtsp://<IP>:{0}/".format(self.port) +
               name + " latency=0 ! queue ! decodebin ! autovideosink sync=false")
 
 
-if __name__ == '__main__':
+def relayPort(rtsp_port):
+    port = RECORDING_RELAY_PORT + rtsp_port - DEFAULT_RTSP_PORT
+    return port if 1024 <= port <= 65535 else RECORDING_RELAY_PORT
+
+
+def encoderInputFormat(encoder, compression):
+    """Format the stream branch's scaling pass converts to (see getEncoder())."""
+    if encoder in ("nvv4l2h264enc", "nvv4l2h265enc"):
+        return None  # nvvidconv converts in NVMM memory
+    if encoder == "x264enc" and is_pi_5_or_later() and compression == "H264":
+        return "NV12"
+    return "I420"
+
+
+def sourceKind(device, format):
+    if is_encoded_source(device, format):
+        return "encoded"
+    special = (device == "testsrc" or device in ["argus0", "argus1"] or
+               device.startswith("/base/soc/i2c") or device.startswith("/base/axi/pcie"))
+    return "mjpeg" if format == "image/jpeg" and not special else "raw"
+
+
+def cameraInfo(args, codec, vision, urls):
+    """Reply to vision readers on register (docs/video.md, Vision buffer)."""
+    device = args.videosource
+    if device.startswith("rtsp://"):
+        kind = "ip"
+        device = "rtsp://" + device.split("@")[1] if "@" in device else device
+    elif device == "testsrc":
+        kind = "testsrc"
+    elif device.startswith("/dev/video"):
+        kind = "usb"
+    else:
+        kind = "csi"
+    ip = kind == "ip"
+    fps = args.fps if args.fps > 0 and not ip else None
+    capture = {"width": None if ip else args.width, "height": None if ip else args.height, "fps": fps,
+               "format": {"image/jpeg": "MJPEG", "video/x-h264": "H264", "video/x-h265": "H265"}.get(
+                   args.format, "RAW")}
+    encoded = is_encoded_source(args.videosource, args.format)
+    out_w, out_h = (args.height, args.width) if args.rotation in (90, 270) else (args.width, args.height)
+    stream = {"width": None if ip else (args.stream_width or out_w),
+              "height": None if ip else (args.stream_height or out_h),
+              "fps": fps if encoded else (args.stream_fps or fps),
+              "codec": codec, "bitrate_kbps": None if encoded else args.bitrate,
+              "transport": args.transport, "urls": urls}
+    buffer = {"width": vision.width, "height": vision.height, "fps": vision.fps,
+              "format": vision.format} if vision else None
+    return {"source": {"kind": kind, "device": device, "name": None}, "capture": capture,
+            "buffer": buffer, "stream": stream, "rotation": args.rotation}
+
+
+def buildProducerConfig(args):
+    """Pipeline specs for the persistent pipeline. None for a bad source."""
+    device, format, compression = args.videosource, args.format, args.compression
+    kind = sourceKind(device, format)
+    codec = resolvePayloadCodec(device, format, compression)
+    source = getSource(device, args.height, args.width, args.bitrate, format, args.rotation, args.fps,
+                       args.timestamp, decodeFormat=None)
+    if source is None:
+        return None
+    software = args.encoder == "software"
+    filters, encoder_chain, encoder, input_format = [], [], None, None
+    if kind == "encoded":
+        # SPS/PPS with every keyframe, so the vision decoder can start at any IDR
+        parse = getEncoder(device, format, args.bitrate, args.rotation, args.timestamp, compression)
+        source += [parse[-1] + " config-interval=-1",
+                   "video/x-{0},stream-format=byte-stream,alignment=au".format(codec.lower())]
+    else:
+        filters = getFilters(device, format, args.rotation, args.timestamp)
+        encoder_chain = getEncoder(device, format, args.bitrate, args.rotation, args.timestamp, compression, software)
+        encoder = select_encoder(device, format, compression, software, Gst.ElementFactory.find)
+        input_format = encoderInputFormat(encoder, compression)
+    ip = device.startswith("rtsp://")
+    src = SourceSpec(kind=kind, elements=source, width=None if ip else args.width,
+                     height=None if ip else args.height, fps=args.fps if args.fps > 0 and not ip else None,
+                     codec=codec if kind == "encoded" else None, nvmm=device in ["argus0", "argus1"])
+
+    port = args.rtsp_port
+    urls = []
+    if args.transport == "RTSP":
+        sink = udp_sink("127.0.0.1", relayPort(port))
+        urls = ["rtsp://{0}:{1}/{2}".format(addr, port, getMountName(device)) for addr in local_addresses()]
+    elif args.transport == "RTP":
+        host, udp_port = args.udp.split(':')[0], int(args.udp.split(':')[1])
+        sink = udp_sink(host, udp_port, is_multicast(host))
+        urls = ["udp://{0}:{1}".format(host, udp_port)]
+    else:
+        sink = ""
+    auto = select_encoder(device, format, compression, False, Gst.ElementFactory.find)
+    stream = StreamSpec(transport=args.transport, codec=codec, filters=filters, encoder=encoder_chain,
+                        encoder_name=encoder, encoder_kind=encoder_kind(encoder), input_format=input_format,
+                        width=args.stream_width, height=args.stream_height, fps=args.stream_fps,
+                        rotation=args.rotation, sink=sink,
+                        fallback=software and encoder_kind(auto) == "hardware")
+
+    vision = None
+    if args.vision:
+        vision = VisionSpec(width=args.vision_width, height=args.vision_height, fps=args.vision_fps,
+                            format=args.vision_format, rotation=args.rotation)
+
+    record = None
+    record_path = args.record
+    # Checked before the recording branch is built: the periodic check only
+    # starts 5s after the pipeline goes PLAYING
+    if record_path and not hasEnoughDiskSpace(record_path):
+        print("Free disk space at {0} is below the {1} MB minimum - not starting local recording.".format(
+            record_path, MIN_RECORDING_DISK_SPACE_MB), flush=True)
+        record_path = ""
+    if record_path:
+        record = RecordSpec(location=os.path.join(record_path, time.strftime("RPN%Y%m%d_%H%M%S.mp4")))
+
+    return ProducerConfig(source=src, stream=stream, vision=vision, record=record,
+                          vision_path=args.vision_path, vision_ctl_path=args.vision_ctl_path,
+                          info=cameraInfo(args, codec, vision, urls),
+                          disk_ok=(lambda: hasEnoughDiskSpace(record_path)) if record_path else None)
+
+
+def runProducer(args, loop):
+    cfg = buildProducerConfig(args)
+    if cfg is None:
+        return 1
+    producer = Producer(cfg, loop)
+
+    def started():
+        if args.transport == "RTSP":
+            s = GstServer(loop, args.rtsp_port)
+            if not s.sourceID:
+                print("Cannot open RTSP port {0}".format(args.rtsp_port), file=sys.stderr, flush=True)
+                producer.fail(1)
+                return
+            s.addFactory(args.videosource, RelayFactory(cfg.stream.codec, relayPort(args.rtsp_port)))
+            producer.set_rtsp_server(s.server)
+        elif args.transport == "RTP":
+            print("Server sending UDP stream to " + args.udp)
+        print(producer.description(), flush=True)
+
+    producer.install_signals()
+    return producer.run(on_started=started)
+
+
+def positiveInt(value):
+    n = int(value)
+    if n <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return n
+
+
+def buildArgParser():
     parser = argparse.ArgumentParser(description="RTSP Server using Gstreamer")
     parser.add_argument("--videosource", help="Video Device. Can be device (/dev/video0) or rtsp source (rtsp://192.168.1.100:8554/stream)",
                         default="/dev/video0", type=str)
@@ -541,7 +560,7 @@ if __name__ == '__main__':
     parser.add_argument("--rotation", help="rotation angle",
                         default=0, type=int, choices=[0, 90, 180, 270])
     parser.add_argument("--transport", help="Transport protocol selection",
-                        default="RTSP", type=str, choices=['RTSP', 'RTP'])
+                        default="RTSP", type=str, choices=['off', 'RTSP', 'RTP'])
     parser.add_argument(
         "--udp", help="If using RTP, the destinatinon IP:port", default="127.0.0.1:5600", type=str)
     parser.add_argument(
@@ -551,7 +570,27 @@ if __name__ == '__main__':
     parser.add_argument(
         "--record", help="Absolute directory path to also record the stream locally to (mp4). Empty disables local recording.",
         default="", type=str)
-    args = parser.parse_args()
+    parser.add_argument("--stream-width", help="Stream width (default: camera mode)", type=positiveInt)
+    parser.add_argument("--stream-height", help="Stream height (default: camera mode)", type=positiveInt)
+    parser.add_argument("--stream-fps", help="Stream framerate, a divisor of --fps (default: --fps)", type=positiveInt)
+    parser.add_argument("--vision", help="Enable the onboard vision output", default=False, action='store_true')
+    parser.add_argument("--vision-width", default=640, type=positiveInt)
+    parser.add_argument("--vision-height", default=360, type=positiveInt)
+    parser.add_argument("--vision-fps", default=15, type=positiveInt)
+    parser.add_argument("--vision-format", default="NV12", choices=["NV12", "GRAY8", "BGR"])
+    parser.add_argument("--vision-path", default=DEFAULT_PATH)
+    parser.add_argument("--vision-ctl-path", default=DEFAULT_CTL_PATH)
+    parser.add_argument("--encoder", default="auto", choices=["auto", "software"],
+                        help="software: x264/x265 instead of a hardware encoder")
+    parser.add_argument("--rtsp-port", default=DEFAULT_RTSP_PORT, type=positiveInt)
+    return parser
+
+
+if __name__ == '__main__':
+    args = buildArgParser().parse_args()
+    if bool(args.stream_width) != bool(args.stream_height):
+        print("--stream-width and --stream-height must be given together", file=sys.stderr)
+        sys.exit(2)
 
     loop = GLib.MainLoop()
     Gst.init(None)
@@ -565,7 +604,7 @@ if __name__ == '__main__':
         # ./video-server.py --multirtsp="/dev/video0,480,640,2000,video/x-raw,0,10;/dev/video2,480,640,2000,video/x-raw,0,10"
 
         cams = args.multirtsp.split(';')
-        s = GstServer(loop)
+        s = GstServer(loop, args.rtsp_port)
 
         # Add each camera (local recording is not supported in multi-camera mode)
         for cam in cams:
@@ -586,53 +625,5 @@ if __name__ == '__main__':
         except:
             print("Exiting RTSP Server")
             loop.quit()
-    elif args.transport == "RTSP":
-        # RTSP
-        s = GstServer(loop)
-        s.addStream(args.videosource, args.height, args.width, args.bitrate,
-                    args.format, args.rotation, args.fps, args.timestamp, args.compression,
-                    record_path=args.record)
-
-        try:
-            loop.run()
-        except:
-            print("Exiting RTSP Server")
-            loop.quit()
-    elif args.transport == "RTP":
-        # RTP
-        record_path = args.record
-        # See the matching check in GstServer.addStream() - must happen before
-        # the recording branch is built, not just via the periodic
-        # installDiskSpaceMonitor() check, which only starts 5s after PLAYING.
-        if record_path and not hasEnoughDiskSpace(record_path):
-            print("Free disk space at {0} is below the {1} MB minimum - not starting local recording.".format(
-                record_path, MIN_RECORDING_DISK_SPACE_MB), flush=True)
-            record_path = ""
-
-        stream_sink = " ! udpsink host={0} port={1}".format(
-            args.udp.split(':')[0], args.udp.split(':')[1])
-        if is_multicast(args.udp.split(':')[0]):
-            stream_sink += " auto-multicast=true"
-        pipeline_str = getPipeline(args.videosource, args.height, args.width,
-                                   args.bitrate, args.format, args.rotation, args.fps, args.timestamp,
-                                   args.compression, record_path=record_path, stream_sink=stream_sink)
-        pipeline = Gst.parse_launch(pipeline_str)
-        if record_path:
-            installCleanShutdown(pipeline, loop)
-            installDiskSpaceMonitor(pipeline, record_path)
-        pipeline.set_state(Gst.State.PLAYING)
-
-        print("Server sending UDP stream to " + args.udp)
-        if args.compression == "H264" or (args.videosource.startswith("rtsp://") and args.format == "video/x-h264"):
-            print(
-                "Use: gst-launch-1.0 udpsrc port={0} caps='application/x-rtp, media=(string)video, clock-rate=(int)90000, encoding-name=(string)H264' ! rtph264depay ! h264parse ! avdec_h264 ! videoconvert ! autovideosink sync=false".format(args.udp.split(':')[1]))
-        elif args.compression == "H265" or (args.videosource.startswith("rtsp://") and args.format == "video/x-h265"):
-            print(
-                "Use: gst-launch-1.0 udpsrc port={0} caps='application/x-rtp, media=(string)video, clock-rate=(int)90000, encoding-name=(string)H265' ! rtpjitterbuffer ! rtph265depay ! h265parse ! avdec_h265 ! videoconvert ! autovideosink sync=false".format(args.udp.split(':')[1]))
-
-        try:
-            loop.run()
-        except:
-            print("Exiting UDP Server")
-            pipeline.set_state(Gst.State.NULL)
-            loop.quit()
+    else:
+        sys.exit(runProducer(args, loop))

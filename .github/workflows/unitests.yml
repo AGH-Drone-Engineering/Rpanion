@@ -59,6 +59,7 @@ jobs:
     - run: npm ci
     - run: npm run build --if-present
     - run: npm run testback
+    - run: npm run testpython
     - run: rm -f ./config/settings.json
     - run: npm run testfront
     - run: npm run test-cov
