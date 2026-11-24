@@ -17,6 +17,25 @@ const STANDARD_RATES = [120, 90, 75, 60, 50, 48, 40, 30, 25, 24, 20, 15, 12, 10,
 // Relative aspect ratio difference accepted by the backend
 export const ASPECT_TOLERANCE = 0.01
 
+// MJPEG 1280x720 is the default USB camera mode (docs/video.md, Camera mode of USB cameras)
+export function preferredCap(caps) {
+  return (caps || []).find(c => c.format === 'image/jpeg' && Number(c.width) === 1280 && Number(c.height) === 720) || null
+}
+
+// Mode to select when nothing is saved: the preferred mode, else the first one
+export function defaultCap(caps) {
+  return preferredCap(caps) || (caps && caps.length > 0 ? caps[0] : null)
+}
+
+// Rate to select for a mode: the preferred mode starts at its highest rate, others at the maximum or the first listed rate
+export function defaultFps(cap, caps) {
+  const max = Number(cap?.fpsmax) || 0
+  const listed = (cap?.fps || []).map(f => Number(f.value)).filter(v => v > 0)
+  if (cap && preferredCap(caps) === cap && max === 0 && listed.length > 0) return Math.max(...listed)
+  if (max > 0) return max
+  return cap?.fps?.length > 0 ? cap.fps[0].value : 30
+}
+
 export const sizeKey = (size) => `${size[0]}x${size[1]}`
 
 export function parseSize(key) {
@@ -74,14 +93,14 @@ export function divisorsOf(n) {
   return out
 }
 
-// Option nearest to value; the lower one when two are equally near
+// Option nearest to value; the higher one when two are equally near, as the producer fits it
 export function fitRate(options, value) {
   const wanted = Number(value)
   if (options.length === 0 || !Number.isFinite(wanted)) return options.length ? options[0] : wanted
   return options.reduce((best, option) => {
     const diff = Math.abs(option - wanted)
     const bestDiff = Math.abs(best - wanted)
-    return diff < bestDiff || (diff === bestDiff && option < best) ? option : best
+    return diff < bestDiff || (diff === bestDiff && option > best) ? option : best
   })
 }
 

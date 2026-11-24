@@ -154,7 +154,7 @@ class Pi5DescriptionTest(DescriptionCase):
         self.assertIn("rtph265depay ! h265parse config-interval=-1 ! "
                       "video/x-h265,stream-format=byte-stream,alignment=au ! tee", src)
         self.assertIn("avdec_h265 name=vis_dec", vis)
-        self.assertEqual(br.stream_out_description(cfg.stream).split(" ! ")[1], "rtph265pay config-interval=1 pt=96")
+        self.assertEqual(br.stream_out_description(cfg.stream).split(" ! ")[2], "rtph265pay config-interval=1 pt=96")
 
     def test_csi_pi5_rgbx(self):
         cfg, src, st, vis = self.descriptions("--video=" + CSI, "--width=1920", "--height=1080", "--fps=30")
@@ -176,6 +176,10 @@ class Pi5DescriptionTest(DescriptionCase):
         self.assertTrue(rec.startswith("queue name=rec_queue max-size-buffers=0 max-size-bytes=0 "
                                        "max-size-time=5000000000 leaky=downstream ! rpanionguard name=rec_guard"))
         self.assertTrue(rec.endswith("filesink name=rec_sink location=\"/media/RPN1.mp4\" async=false"))
+
+    def test_media_dir(self):
+        self.assertIsNone(self.config("--video=testsrc").media_dir)
+        self.assertEqual(self.config("--video=testsrc", "--media-dir=/media/a b").media_dir, "/media/a b")
 
     def test_software_encoder_flag(self):
         cfg = self.config("--video=testsrc", "--encoder=software")
@@ -267,9 +271,10 @@ class PickDecoderTest(unittest.TestCase):
 
     def test_pi5(self):
         have = ("v4l2slh265dec", "avdec_h265", "libde265dec", "avdec_h264", "openh264dec")
-        self.assertEqual(decoders.pick_decoder("H265", finder(*have)).name, "v4l2slh265dec")
+        self.assertEqual(self.names("H265", *have), ["avdec_h265", "v4l2slh265dec", "libde265dec"])
         self.assertEqual(decoders.pick_decoder("H264", finder(*have)).name, "avdec_h264")
-        self.assertEqual(decoders.pick_decoder("H265", finder(*have), exclude=["v4l2slh265dec"]).name, "avdec_h265")
+        self.assertEqual(decoders.pick_decoder("H265", finder(*have), exclude=["avdec_h265"]).name, "v4l2slh265dec")
+        self.assertEqual(decoders.pick_decoder("H265", finder("v4l2slh265dec", "libde265dec")).name, "v4l2slh265dec")
 
     def test_jetson(self):
         have = ("nvv4l2decoder", "avdec_h264")

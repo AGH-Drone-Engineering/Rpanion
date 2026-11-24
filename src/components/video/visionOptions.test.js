@@ -1,7 +1,8 @@
 import { describe, test, expect } from 'vitest'
 import {
   IP_PRESETS, sizeKey, parseSize, rotatedSize, sameAspect, scaledSizes, resolutionOptions, fitSize,
-  divisorsOf, fitRate, cameraRates, capLabel, formatName, isIpCap, isEncodedCap, compressionOptions
+  divisorsOf, fitRate, cameraRates, capLabel, formatName, isIpCap, isEncodedCap, compressionOptions,
+  preferredCap, defaultCap, defaultFps
 } from './visionOptions.js'
 
 const keys = (sizes) => sizes.map(sizeKey)
@@ -113,7 +114,7 @@ describe('frame rate options', () => {
   })
 
   test('a saved rate is fitted to the nearest divisor after the camera rate changed', () => {
-    expect(fitRate(divisorsOf(25), 15)).toBe(5)
+    expect(fitRate(divisorsOf(25), 15)).toBe(25)
     expect(fitRate(divisorsOf(25), 20)).toBe(25)
     expect(fitRate(divisorsOf(30), 24)).toBe(30)
     expect(fitRate(divisorsOf(30), 12)).toBe(10)
@@ -121,8 +122,9 @@ describe('frame rate options', () => {
     expect(fitRate(divisorsOf(30), 1)).toBe(1)
   })
 
-  test('the lower divisor wins a tie', () => {
-    expect(fitRate([20, 10], 15)).toBe(10)
+  test('the higher divisor wins a tie', () => {
+    expect(fitRate([20, 10], 15)).toBe(20)
+    expect(fitRate([10, 20], 15)).toBe(20)
   })
 
   test('string values from a saved setting work', () => {
@@ -173,5 +175,35 @@ describe('compression labels', () => {
     const noH265 = compressionOptions({ H264: 'software', H265: null })
     expect(noH265[1]).toEqual({ value: 'H265', label: 'H.265 (not available)', encoder: null, disabled: true })
     expect(compressionOptions(null).map((o) => o.label)).toEqual(['H.264', 'H.265'])
+  })
+})
+
+describe('default camera mode', () => {
+  const raw = { value: '1920x1080xx-raw', width: 1920, height: 1080, format: 'video/x-raw', fpsmax: 5, fps: [] }
+  const mjpeg = { value: '1280x720ximage/jpeg', width: 1280, height: 720, format: 'image/jpeg', fpsmax: 0, fps: [{ value: '15' }, { value: '30' }, { value: '5' }] }
+  const mjpegSmall = { value: '640x480ximage/jpeg', width: 640, height: 480, format: 'image/jpeg', fpsmax: 30, fps: [] }
+
+  test('prefers MJPEG 1280x720 at its highest listed rate', () => {
+    expect(preferredCap([raw, mjpegSmall, mjpeg])).toBe(mjpeg)
+    expect(defaultCap([raw, mjpegSmall, mjpeg])).toBe(mjpeg)
+    expect(defaultFps(mjpeg, [raw, mjpeg])).toBe(30)
+  })
+
+  test('uses the maximum rate of the preferred mode when it reports one', () => {
+    expect(defaultFps({ ...mjpeg, fpsmax: 25 }, [{ ...mjpeg, fpsmax: 25 }])).toBe(25)
+  })
+
+  test('falls back to the first mode without MJPEG 1280x720', () => {
+    expect(preferredCap([raw, mjpegSmall])).toBeNull()
+    expect(defaultCap([raw, mjpegSmall])).toBe(raw)
+    expect(defaultFps(raw, [raw, mjpegSmall])).toBe(5)
+    const listed = { value: '640x480xx-raw', width: 640, height: 480, format: 'video/x-raw', fpsmax: 0, fps: [{ value: '15' }, { value: '30' }] }
+    expect(defaultFps(listed, [listed])).toBe('15')
+  })
+
+  test('handles no modes', () => {
+    expect(defaultCap([])).toBeNull()
+    expect(defaultCap(undefined)).toBeNull()
+    expect(defaultFps(null, [])).toBe(30)
   })
 })

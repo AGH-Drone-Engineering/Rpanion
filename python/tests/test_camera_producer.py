@@ -125,10 +125,13 @@ class ValveTest(ProducerCase):
         time.sleep(0.3)
         self.assertEqual(self.rate(enc_in, 1.0), 0)
 
-    def test_transport_off_has_no_encoder(self):
+    def test_transport_off_encoder_idle(self):
         r = self.start(self.config("--transport=off", "--vision"))
-        self.assertNotIn("stream", r.producer.bins)
+        self.assertNotIn("stream_out", r.producer.bins)
+        enc_in = self.counter(r.producer.encoder)
         self.assertIsNotNone(self.reader().read(timeout=5))
+        self.assertFalse(r.producer.op_open)
+        self.assertEqual(enc_in.count, 0)
 
     def test_rotation_and_pixel_aspect(self):
         r = self.start(self.config("--vision", "--rotation=90", "--vision-width=180", "--vision-height=320",
@@ -403,8 +406,10 @@ class EncodedSourceTest(ProducerCase):
         self.assertEqual(rd2.read(timeout=5) is not None, True)
         self.assertEqual(rd2.info["capture"]["fps"], 30)
 
-    @unittest.skipUnless(h.has_elements("v4l2slh265dec"), "needs a hardware decoder that rejects 4:4:4")
+    @unittest.skipUnless(h.has_elements("v4l2slh265dec", "avdec_h265"), "needs a hardware decoder that rejects 4:4:4")
     def test_decoder_fallback_on_444_stream(self):
+        # avdec_h265 decodes 4:4:4, so the decoder that rejects it is put first
+        self.enterContext(mock.patch.dict(decoders.CANDIDATES, H265=("v4l2slh265dec", "avdec_h265")))
         r = self.start(self.ip_config(encoded_source(fmt="Y444")))
         c = self.client(r, "H265")
         rd = self.reader()
@@ -469,7 +474,7 @@ class EncodedSourceTest(ProducerCase):
 
     def test_corrupted_bytes_h265_software(self):
         """The decoder survives damaged data; avdec_h265 conceals it, no garbage frames."""
-        diffs, hits, name, seconds = self.run_corrupted(skip=["v4l2slh265dec", "nvv4l2decoder", "vah265dec"])
+        diffs, hits, name, seconds = self.run_corrupted(skip=["nvv4l2decoder", "vah265dec"])
         self.assertEqual(name, "avdec_h265")
         self.assertLess(max(diffs), 10.0)
 
@@ -484,7 +489,7 @@ class EncodedSourceTest(ProducerCase):
     @unittest.skipUnless(h.has_elements("v4l2slh265dec"), "no V4L2 stateless H.265 decoder")
     def test_corrupted_bytes_hardware_decoder(self):
         """The Pi 5 decoder neither drops nor flags damaged frames: at most those frames differ."""
-        diffs, hits, name, _ = self.run_corrupted()
+        diffs, hits, name, _ = self.run_corrupted(skip=["nvv4l2decoder", "vah265dec", "avdec_h265"])
         self.assertEqual(name, "v4l2slh265dec")
         self.assertLessEqual(sum(d >= 10.0 for d in diffs), hits)
 

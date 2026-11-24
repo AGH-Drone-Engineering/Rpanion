@@ -2,7 +2,8 @@
 from typing import Callable, List, NamedTuple, Optional, Sequence
 
 CANDIDATES = {
-    "H265": ("v4l2slh265dec", "nvv4l2decoder", "vah265dec", "avdec_h265", "libde265dec"),
+    # avdec_h265 before v4l2slh265dec: faster on Pi 5 and drops damaged frames (docs/video.md, IP camera decoder)
+    "H265": ("nvv4l2decoder", "vah265dec", "avdec_h265", "v4l2slh265dec", "libde265dec"),
     "H264": ("v4l2slh264dec", "v4l2h264dec", "nvv4l2decoder", "vah264dec", "avdec_h264", "openh264dec"),
 }
 

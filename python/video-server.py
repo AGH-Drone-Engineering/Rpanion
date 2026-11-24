@@ -333,7 +333,7 @@ class RelayFactory(GstRtspServer.RTSPMediaFactory):
         return Gst.parse_launch(pipeline_str)
 
 
-# Minimum free space (MB) required at the recording destination - a margin
+# Minimum free space (MB) required at the recording or photo destination - a margin
 # over the ~5s disk space check interval, sized against the max bitrate the
 # UI allows (50 Mbps -> ~31MB/5s), not just the default (1100kbps -> <1MB/5s).
 # Local recording is stopped once free space drops below this, before the
@@ -511,7 +511,7 @@ def buildProducerConfig(args):
     return ProducerConfig(source=src, stream=stream, vision=vision, record=record,
                           vision_path=args.vision_path, vision_ctl_path=args.vision_ctl_path,
                           info=cameraInfo(args, codec, vision, urls),
-                          disk_ok=(lambda: hasEnoughDiskSpace(record_path)) if record_path else None)
+                          disk_ok=hasEnoughDiskSpace, media_dir=args.media_dir or None)
 
 
 def runProducer(args, loop):
@@ -534,6 +534,12 @@ def runProducer(args, loop):
         print(producer.description(), flush=True)
 
     producer.install_signals()
+    try:
+        stdin_fd = sys.stdin.fileno()
+    except (AttributeError, ValueError, OSError):
+        stdin_fd = None
+    if stdin_fd is not None:
+        producer.watch_stdin(stdin_fd)
     return producer.run(on_started=started)
 
 
@@ -570,6 +576,8 @@ def buildArgParser():
     parser.add_argument(
         "--record", help="Absolute directory path to also record the stream locally to (mp4). Empty disables local recording.",
         default="", type=str)
+    parser.add_argument("--media-dir", help="Directory for recordings started through the vision control socket",
+                        default="", type=str)
     parser.add_argument("--stream-width", help="Stream width (default: camera mode)", type=positiveInt)
     parser.add_argument("--stream-height", help="Stream height (default: camera mode)", type=positiveInt)
     parser.add_argument("--stream-fps", help="Stream framerate, a divisor of --fps (default: --fps)", type=positiveInt)

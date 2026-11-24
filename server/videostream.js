@@ -22,6 +22,9 @@ const VISION_DEFAULTS = { enabled: false, width: 640, height: 360, fps: 15, pixe
 const ENCODER_FAILED_CODE = 3
 // Relative difference allowed between aspect ratios (1640x922 is not exactly 16:9)
 const ASPECT_TOLERANCE = 0.01
+// Replies of video-server.py to stdin commands (docs/video.md, Replies)
+const SAVED_LINE = /^(Photo saved|Recording started|Recording saved) to (.+)$/
+const FAILED_LINE = /^(Photo failed|Recording start failed|Recording stop failed|Command failed): (.*)$/
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -33,9 +36,12 @@ class videoStream {
     this.active = false
     this.deviceStream = null
     this.deviceAddresses = []
-    this.cameraMode = null; // 'streaming', 'photo', or 'video'
-    this.photoSeq = 0;
-    this.modeSwitchInProgress = false; // true while switchCameraModeAndTakeAction() is mid-switch
+    this.cameraMode = 'video'; // mode reported over MAVLink: 'image' or 'video'
+    this.photoSeq = 0;             // photos saved, CAMERA_IMAGE_CAPTURED.image_index
+    this.recording = false;        // from the "Recording ..." lines and the STREAM status
+    this.streamEnabled = true;     // VIDEO_STOP_STREAMING / VIDEO_START_STREAMING
+    this.startsInProgress = 0;     // startCamera() calls that have not called back
+    this.startWaiters = [];        // MAVLink actions waiting for a start: {action, reject}
 
     // Pipeline state reported by video-server.py and by the restart logic
     this.visionStatus = null;
@@ -73,27 +79,17 @@ class videoStream {
     this.intervalObj = null;
     this.eventEmitter = new events.EventEmitter()
 
-    // Mode-specific hardware lists/settings
     this.devices = null;      // Video devices
-    this.stillDevices = null; // Still devices
-    this.videoSettings = null;       // Streaming mode settings
-    this.videoRecordSettings = null; // Video Recording mode settings (independent of Streaming's)
-    this.stillSettings = null;
+    this.videoSettings = null;
     this.fcManager = null;    // Flight controller manager reference, set externally if available
 
     // Load saved settings from the 'camera' namespace
     this.active = this.settings.value('camera.active', false);
-    this.cameraMode = this.settings.value('camera.mode', 'streaming');
+    this.cameraMode = videoStream.normalizeCameraMode(this.settings.value('camera.mavMode', 'video'));
     this.useCameraHeartbeat = this.settings.value('camera.useHeartbeat', false);
 
-    // Load specific settings based on mode. Streaming and Video Recording are
-    // separate pipelines (video-server.py/GStreamer vs photovideo.py/Picamera2)
-    // and are kept as independent settings objects so configuring one (e.g.
-    // resolution/fps) doesn't overwrite the other's saved values.
     this.videoSettings = videoStream.normalizeVideoSettings(this.settings.value('camera.videoSettings', null));
     this.visionBuffer = videoStream.normalizeVision(this.settings.value('camera.visionBuffer', null));
-    this.videoRecordSettings = this.settings.value('camera.videoRecordSettings', null);
-    this.stillSettings = this.settings.value('camera.stillSettings', null);
 
     // if it's an active device, stop then start it up
     // need to scan for video devices first though
@@ -132,10 +128,8 @@ class videoStream {
   // Create dest (an absolute path, e.g. from toAbsolutePath()) if it doesn't
   // already exist, and confirm it's actually writable (mkdir succeeding
   // isn't enough - dest may already exist with the wrong permissions).
-  // Shared by every mode that writes media to disk (Streaming's local
-  // recording, Photo, Video Recording). Returns true if dest is usable, so
-  // callers can reject the request with a clear error instead of pushing a
-  // doomed path through to the recording pipeline.
+  // Used for photos, recordings and Record on Start. Returns true if dest is
+  // usable, so callers can reject the request with a clear error.
   ensureMediaDirectoryWritable(dest) {
     try {
       fs.mkdirSync(dest, { recursive: true });
@@ -162,17 +156,6 @@ class videoStream {
         });
       });
 
-      // 2. Discover Still Photo Hardware (We will add this function in Step 2)
-      // For now, we wrap it in a try/catch so it doesn't crash if the helper isn't there yet
-      try {
-        await new Promise((resolve, reject) => {
-          this.getStillDevices((err) => err ? reject(err) : resolve());
-        });
-      } catch (e) {
-        console.log("Still hardware discovery skipped or failed.");
-      }
-
-      // 3. Start the camera in the last saved mode
       this.startCamera((err) => {
         if (err) {
           console.error('Camera start error during init:', err);
@@ -280,11 +263,8 @@ class videoStream {
   }
 
   // Build the {selectedDevice, selectedCap, selectedFps, selectedBitrate,
-  // selectedRotation, mediaDestination} shape describing a saved settings
-  // object (this.videoSettings for Streaming, this.videoRecordSettings for
-  // Video Recording) against a device list. Used so the frontend can
-  // pre-populate each mode's Resolution/FPS dropdowns independently, since
-  // the two modes no longer share a single settings object.
+  // selectedRotation, mediaDestination} shape describing the saved settings
+  // against a device list, so the frontend can pre-populate its dropdowns.
   buildModeSelection(settingsObj, devices) {
     const result = {
       selectedDevice: null,
@@ -352,15 +332,12 @@ class videoStream {
     if (this.deviceStream !== null) {
       console.log("Camera active; returning cached hardware details.");
 
-      // Streaming and Video Recording have independent settings; use whichever
-      // one matches the mode that's actually running.
-      const activeSettings = this.cameraMode === 'video' ? this.videoRecordSettings : this.videoSettings;
+      const activeSettings = this.videoSettings;
 
       const responseData = {
         devices: this.devices || [],
         networkInterfaces: networkInterfaces,
         active: this.active,
-        cameraMode: this.cameraMode,
         streamAddresses: this.deviceAddresses,
         selectedDevice: null,
         selectedCap: null,
@@ -389,16 +366,13 @@ class videoStream {
           label: (activeSettings.rotation || 0) + '°',
           value: (activeSettings.rotation || 0)
         };
-        // Transport (RTSP/RTP) fields only exist on Streaming's settings object -
-        // Video Recording has no analogous concept, so always read these from
-        // this.videoSettings regardless of which mode is currently active.
         responseData.selectedMavStreamURI = {
           label: this.videoSettings?.mavStreamSelected?.toString() || '127.0.0.1',
           value: this.videoSettings?.mavStreamSelected || '127.0.0.1'
         };
 
         // 3. Map simple values
-        responseData.selectedIsRecording = this.videoRecordSettings?.isRecording || false;
+        responseData.selectedIsRecording = this.recording;
         responseData.selectedBitrate = activeSettings.bitrate || 1100;
         responseData.selectedFps = activeSettings.fps || 30;
         responseData.selectedUseUDPIP = this.videoSettings?.useUDPIP || '127.0.0.1';
@@ -411,12 +385,8 @@ class videoStream {
         responseData.videoMediaDestination = this.toRelativePath(activeSettings?.mediaDestination || '');
       }
 
-      // Independent per-mode selections, so the frontend can correctly
-      // pre-populate BOTH the Streaming and Video Recording tabs even though
-      // only one of them is actually running right now.
       responseData.streamingSelection = this.buildModeSelection(this.videoSettings, this.devices);
       responseData.streamSelection = responseData.streamingSelection;
-      responseData.videoRecordSelection = this.buildModeSelection(this.videoRecordSettings, this.devices);
       Object.assign(responseData, this.videoExtras());
 
       return callback(null, responseData);
@@ -430,7 +400,6 @@ class videoStream {
         devices: [],
         networkInterfaces: networkInterfaces,
         active: false,
-        cameraMode: this.cameraMode,
         streamAddresses: [],
         selectedDevice: null,
         selectedCap: null,
@@ -471,21 +440,18 @@ class videoStream {
 
         // Populate defaults or saved settings as before...
         let selectedDevice = devices[0];
-        let selectedCap = selectedDevice?.caps[0];
+        const preferredCap = videoStream.preferredCap(selectedDevice?.caps);
+        let selectedCap = preferredCap || selectedDevice?.caps[0];
 
         responseData.selectedDevice = selectedDevice;
         responseData.selectedCap = selectedCap;
         responseData.resolutionCaps = selectedDevice?.caps || [];
         responseData.fpsOptions = selectedCap?.fps || [];
         responseData.fpsMax = selectedCap?.fpsmax || 0;
-        responseData.selectedFps = responseData.fpsMax > 0 ? responseData.fpsMax : (responseData.fpsOptions[0]?.value ?? 30);
+        responseData.selectedFps = preferredCap ? videoStream.maxFpsOf(preferredCap) : (responseData.fpsMax > 0 ? responseData.fpsMax : (responseData.fpsOptions[0]?.value ?? 30));
 
-        // Independent per-mode selections, so the frontend can pre-populate
-        // both the Streaming and Video Recording tabs from their own saved
-        // settings, even while the camera isn't currently running.
         responseData.streamingSelection = this.buildModeSelection(this.videoSettings, devices);
         responseData.streamSelection = responseData.streamingSelection;
-        responseData.videoRecordSelection = this.buildModeSelection(this.videoRecordSettings, devices);
         Object.assign(responseData, this.videoExtras());
 
         return callback(null, responseData);
@@ -495,52 +461,13 @@ class videoStream {
     });
   }
 
-  getStillDevices(callback) {
-    const defaultResponse = {
-      devices: [],
-      capabilities: { cv2: false, picamera2: false },
-      selectedDevice: undefined,
-      selectedCap: undefined,
-      stillMediaDestination: ''
-    };
-
-    const pythonPath = logpaths.getPythonPath();
-    exec(`${pythonPath} ./python/get_camera_caps.py`, (error, stdout, stderr) => {
-      if (error) return callback(stderr || error.message, defaultResponse);
-
-      try {
-        const output = JSON.parse(stdout);
-        const cameraDevices = output.devices || [];
-        const capabilities = output.capabilities || { cv2: false, picamera2: false };
-        
-        this.stillDevices = cameraDevices;
-
-        const { selectedDevice, selectedCap } = videoStream.selectStillDevice(cameraDevices, this.stillSettings);
-        const stillMediaDestination = this.toRelativePath(this.stillSettings?.mediaDestination || '');
-
-        return callback(null, {
-          devices: cameraDevices,
-          capabilities: capabilities,
-          selectedDevice,
-          selectedCap,
-          stillMediaDestination
-        });
-      } catch (e) {
-        return callback('Invalid JSON from get_camera_caps.py', defaultResponse);
-      }
-    });
-  }
-
-
   saveSettings() {
     try {
       this.settings.setValue('camera.active', this.active);
-      this.settings.setValue('camera.mode', this.cameraMode);
+      this.settings.setValue('camera.mavMode', this.cameraMode);
       this.settings.setValue('camera.useHeartbeat', this.useCameraHeartbeat);
       this.settings.setValue('camera.videoSettings', this.videoSettings);
       this.settings.setValue('camera.visionBuffer', this.visionBuffer);
-      this.settings.setValue('camera.videoRecordSettings', this.videoRecordSettings);
-      this.settings.setValue('camera.stillSettings', this.stillSettings);
     } catch (e) {
       console.error('Error saving camera settings:', e);
     }
@@ -550,15 +477,12 @@ class videoStream {
     this.active = false;
     this.videoSettings = null;
     this.visionBuffer = videoStream.normalizeVision(null);
-    this.videoRecordSettings = null;
-    this.stillSettings = null;
+    this.cameraMode = 'video';
     try {
       this.settings.setValue('camera.active', false);
-      this.settings.setValue('camera.mode', 'streaming');
+      this.settings.setValue('camera.mavMode', 'video');
       this.settings.setValue('camera.videoSettings', null);
       this.settings.setValue('camera.visionBuffer', null);
-      this.settings.setValue('camera.videoRecordSettings', null);
-      this.settings.setValue('camera.stillSettings', null);
       this.settings.setValue('camera.useHeartbeat', false);
     } catch (e) {
       console.log('Error saving reset settings:', e);
@@ -589,8 +513,12 @@ class videoStream {
     return iface
   }
 
+  get startInProgress() {
+    return this.startsInProgress > 0;
+  }
+
   startCamera(callback, opts = {}) {
-    console.log(`Attempting to start camera in mode: ${this.cameraMode}`);
+    console.log('Attempting to start camera');
     if (!opts.restart) {
       // A start requested by the user begins with a clean restart history
       this.restarts = 0;
@@ -598,71 +526,85 @@ class videoStream {
       this.lastError = null;
       this.softwareEncoder = false;
       this.restartAbandoned = false;
+      this.streamEnabled = true;
       this.cancelPendingRestart('Superseded by a new start');
     }
-    try {
-      if (this.cameraMode === 'streaming') {
-        // startVideoStreaming is async, so we must catch rejections
-        this.startVideoStreaming(callback, opts).catch(err => {
-          console.error("Async Start Error:", err);
-          callback(err);
-        });
-      } else if (this.cameraMode === 'photo') {
-        this.startPhotoMode(callback);
-      } else if (this.cameraMode === 'video') {
-        this.startVideoMode(callback);
-      } else {
-        callback(new Error(`Unsupported camera mode: ${this.cameraMode}`));
+    this.startsInProgress++;
+    let settled = false;
+    const done = (err, result) => {
+      if (!settled) {
+        settled = true;
+        this.startsInProgress--;
       }
+      callback(err, result);
+      if (this.startsInProgress === 0) this.runStartWaiters();
+    };
+    try {
+      // startVideoStreaming is async, so we must catch rejections
+      this.startVideoStreaming(done, opts).catch(err => {
+        console.error("Async Start Error:", err);
+        done(err);
+      });
     } catch (syncErr) {
       console.error("Sync Start Error:", syncErr);
-      callback(syncErr);
+      done(syncErr);
     }
   }
 
-  // Switch to targetMode (stopping whatever's currently running and starting
-  // targetMode's process) if not already there, then call action(). Used so a
-  // MAVLink command (e.g. take a photo) can be serviced regardless of which
-  // mode the camera happens to be in when it arrives, rather than rejecting it.
-  //
-  // Starting a new mode's process can take a while (spawning
-  // photovideo.py/video-server.py, camera library init, etc.), so a
-  // MAV_RESULT_IN_PROGRESS ack is sent immediately if a switch is actually
-  // needed, to avoid the GCS timing out while it waits - followed by a final
-  // MAV_RESULT_FAILED ack if the switch itself fails. On success, action() is
-  // called and is responsible for its own ack.
-  switchCameraModeAndTakeAction(targetMode, commandId, senderSysId, senderCompId, targetComponent, action) {
-    if (this.active && this.cameraMode === targetMode) {
+  // Runs the MAVLink actions that waited for the starts to end
+  runStartWaiters() {
+    const waiters = this.startWaiters;
+    this.startWaiters = [];
+    const ready = this.active && this.hasLiveProcess();
+    for (const waiter of waiters) {
+      if (ready) waiter.action();
+      else waiter.reject();
+    }
+  }
+
+  // Runs action() now when the pipeline is running. Otherwise starts it with the saved
+  // (or default) streaming settings and runs action() once it is up; during a start made
+  // elsewhere (UI, boot) action() waits for that start. A MAV_RESULT_IN_PROGRESS ack goes out
+  // first; when the start fails, MAV_RESULT_FAILED for our own start and
+  // MAV_RESULT_TEMPORARILY_REJECTED for one made elsewhere. action() sends its own ack.
+  switchCameraModeAndTakeAction(commandId, senderSysId, senderCompId, targetComponent, action) {
+    if (this.active && this.hasLiveProcess() && !this.startInProgress) {
       action();
       return;
     }
+    const ack = (result) => this.eventEmitter.emit('camera_command_ack', commandId, senderSysId, senderCompId, targetComponent, result)
 
-    if (this.modeSwitchInProgress) {
-      console.log(`Cannot switch to '${targetMode}' mode - another mode switch is already in progress`)
-      // 1 = MAV_RESULT_TEMPORARILY_REJECTED
-      this.eventEmitter.emit('camera_command_ack', commandId, senderSysId, senderCompId, targetComponent, 1)
+    // 1 = MAV_RESULT_TEMPORARILY_REJECTED
+    if (this.restarting) {
+      console.log(`Cannot start the camera for command ${commandId} - a restart is in progress`)
+      ack(1)
       return
     }
 
-    console.log(`Switching camera mode from '${this.cameraMode}' to '${targetMode}' to service command ${commandId}`)
-    this.modeSwitchInProgress = true
     // 5 = MAV_RESULT_IN_PROGRESS
-    this.eventEmitter.emit('camera_command_ack', commandId, senderSysId, senderCompId, targetComponent, 5)
+    ack(5)
+    if (this.startInProgress) {
+      console.log(`Command ${commandId} waits for the camera start in progress`)
+      this.startWaiters.push({ action, reject: () => ack(1) })
+      return
+    }
 
-    this.stopCamera(true, () => {
-      this.cameraMode = targetMode
-      this.ensureDefaultSettingsForMode(targetMode)
-      this.startCamera((err) => {
-        this.modeSwitchInProgress = false
-        if (err) {
-          console.log(`Failed to switch to '${targetMode}' mode:`, err)
-          // 4 = MAV_RESULT_FAILED
-          this.eventEmitter.emit('camera_command_ack', commandId, senderSysId, senderCompId, targetComponent, 4)
-          return
-        }
-        action()
-      })
+    console.log(`Starting the camera to service command ${commandId}`)
+    // 4 = MAV_RESULT_FAILED
+    this.startWaiters.push({ action, reject: () => ack(4) })
+    this.ensureDefaultStreamingSettings()
+    this.startCamera((err) => {
+      if (err) console.log('Failed to start the camera:', err)
     })
+  }
+
+  // Runs action() after the start in progress, else now. reject() runs when that start fails.
+  afterStart(action, reject) {
+    if (this.startInProgress) {
+      this.startWaiters.push({ action, reject });
+      return;
+    }
+    action();
   }
 
   // gstcaps.py's fallback resolution tables inconsistently emit fpsmax as
@@ -673,72 +615,41 @@ class videoStream {
     return Number(cap.fpsmax) > 0 ? Number(cap.fpsmax) : Number(cap.fps?.[0]?.value || 30);
   }
 
-  // If targetMode has never been configured via the web UI, populate it with
-  // reasonable defaults (first available device/capability) so an
-  // autopilot-triggered auto-switch can still start it, rather than failing
-  // just because nobody has visited that mode's tab yet. Persists the result
-  // so it behaves like a normal saved configuration from here on.
-  ensureDefaultSettingsForMode(targetMode) {
-    if (targetMode === 'photo' && !this.stillSettings) {
-      const device = (this.stillDevices || []).find(d => d.caps && d.caps.length > 0);
-      if (!device) return;
-      const cap = device.caps[0];
-      this.stillSettings = {
-        device: device.id,
-        width: cap.width,
-        height: cap.height,
-        format: cap.format,
-        mediaDestination: ''
-      };
-      console.log('No saved Photo settings found - using defaults:', this.stillSettings);
-      this.saveSettings();
-    } else if (targetMode === 'video' && !this.videoRecordSettings) {
-      const device = (this.devices || []).find(d => d.caps && d.caps.length > 0);
-      if (!device) return;
-      const cap = device.caps[0];
-      this.videoRecordSettings = {
-        device: device.value,
-        isRecording: false,
-        width: cap.width,
-        height: cap.height,
-        format: cap.format,
-        bitrate: 1100,
-        fps: this.defaultFpsFor(cap),
-        rotation: 0,
-        mediaDestination: ''
-      };
-      console.log('No saved Video Recording settings found - using defaults:', this.videoRecordSettings);
-      this.saveSettings();
-    } else if (targetMode === 'streaming' && !this.videoSettings) {
-      const device = (this.devices || []).find(d => d.caps && d.caps.length > 0);
-      if (!device) return;
-      const cap = device.caps[0];
-      // Use a fresh scan rather than this.ifaces, which is only populated once
-      // Streaming has actually started (too late to help here, the first time).
-      const nonLoopbackIface = this.scanInterfaces().find(ip => ip !== '127.0.0.1') || '127.0.0.1';
-      this.videoSettings = {
-        device: device.value,
-        width: cap.width,
-        height: cap.height,
-        format: cap.format,
-        bitrate: 1100,
-        fps: this.defaultFpsFor(cap),
-        rotation: 0,
-        transport: 'RTSP',
-        streamWidth: null,
-        streamHeight: null,
-        streamFps: null,
-        useUDPIP: '127.0.0.1',
-        useUDPPort: 5600,
-        useTimestamp: false,
-        mavStreamSelected: nonLoopbackIface,
-        compression: 'H264',
-        mediaDestination: null,
-        recordLocally: false
-      };
-      console.log('No saved Streaming settings found - using defaults:', this.videoSettings);
-      this.saveSettings();
-    }
+  // If the camera has never been configured via the web UI, populate it with defaults
+  // (MJPEG 1280x720 if offered, else the first capability of the first device) so a
+  // MAVLink command can still start it.
+  // Persists the result so it behaves like a normal saved configuration from here on.
+  ensureDefaultStreamingSettings() {
+    if (this.videoSettings) return;
+    const device = (this.devices || []).find(d => d.caps && d.caps.length > 0);
+    if (!device) return;
+    const preferred = videoStream.preferredCap(device.caps);
+    const cap = preferred || device.caps[0];
+    // Use a fresh scan rather than this.ifaces, which is only populated once the
+    // stream has actually started (too late to help here, the first time).
+    const nonLoopbackIface = this.scanInterfaces().find(ip => ip !== '127.0.0.1') || '127.0.0.1';
+    this.videoSettings = {
+      device: device.value,
+      width: cap.width,
+      height: cap.height,
+      format: cap.format,
+      bitrate: 1100,
+      fps: preferred ? videoStream.maxFpsOf(cap) : this.defaultFpsFor(cap),
+      rotation: 0,
+      transport: 'RTSP',
+      streamWidth: null,
+      streamHeight: null,
+      streamFps: null,
+      useUDPIP: '127.0.0.1',
+      useUDPPort: 5600,
+      useTimestamp: false,
+      mavStreamSelected: nonLoopbackIface,
+      compression: 'H264',
+      mediaDestination: null,
+      recordLocally: false
+    };
+    console.log('No saved camera settings found - using defaults:', this.videoSettings);
+    this.saveSettings();
   }
 
   // Arguments for python/video-server.py in streaming mode. ipSource is true for the RTSP source devices.
@@ -761,6 +672,8 @@ class videoStream {
     ];
 
     if (vs.useTimestamp) args.push('--timestamp');
+    // Recordings started through the vision control socket
+    args.push('--media-dir=' + this.toAbsolutePath(vs.mediaDestination));
 
     // Encoded sources are streamed without re-encoding, so there is no stream size or rate to set
     const passthrough = ipSource || format === 'video/x-h264' || format === 'video/x-h265';
@@ -837,6 +750,8 @@ class videoStream {
     proc.restartAttempt = !!opts.restart
     proc.retryEarlyExit = !!opts.retryEarlyExit
     this.writePidFile(proc.pid)
+    // A write to a process that has exited raises EPIPE on stdin
+    if (proc.stdin) proc.stdin.on('error', (err) => console.error('Camera process stdin error:', err.message));
     this.setupStreamEvents('Streaming', callback);
 
     // Start MAVLink heartbeats if enabled
@@ -844,10 +759,8 @@ class videoStream {
       // Send one immediate heartbeat before starting the timer
       this.eventEmitter.emit('cameraheartbeat', minimal.MavType.CAMERA, minimal.MavAutopilot.INVALID, minimal.MavComponent.CAMERA);
       this.startHeartbeatInterval();
-      // Proactively announce capabilities/settings on start, same as Photo and
-      // Video Recording modes - otherwise a GCS/autopilot that doesn't
-      // explicitly re-request CAMERA_INFORMATION never sees it while
-      // Streaming (Rpanion's default mode) is active.
+      // Announce capabilities/settings on start, so a GCS/autopilot that doesn't
+      // explicitly re-request CAMERA_INFORMATION still sees them.
       this.sendCameraInformation(null, minimal.MavComponent.CAMERA, null);
       this.sendCameraSettings(null, minimal.MavComponent.CAMERA, null);
       this.sendVideoStreamInformation(null, minimal.MavComponent.CAMERA, null);
@@ -857,92 +770,6 @@ class videoStream {
   hasLiveProcess() {
     const proc = this.deviceStream;
     return !!proc && !proc.closed && proc.exitCode == null && proc.signalCode == null;
-  }
-
-  buildPhotoArgs() {
-    const args = [
-      '-u', // force the stdout and stderr streams to be unbuffered
-      './python/photovideo.py',
-      '--mode=photo'
-    ];
-    if (this.stillSettings.device) args.push('--device=' + this.stillSettings.device);
-    if (this.stillSettings.width) args.push('--width=' + this.stillSettings.width);
-    if (this.stillSettings.height) args.push('--height=' + this.stillSettings.height);
-    if (this.stillSettings.format) args.push('--format=' + this.stillSettings.format);
-    return args;
-  }
-
-  startPhotoMode(callback) {
-    if (!this.stillSettings) return callback(new Error('No still settings provided'));
-
-    const dest = this.toAbsolutePath(this.stillSettings.mediaDestination);
-
-    const args = this.buildPhotoArgs();
-    if (dest) {
-      if (!this.ensureMediaDirectoryWritable(dest)) {
-        return callback(new Error(`Media Destination is not writable: ${dest}`));
-      }
-      args.push('--destination=' + dest);
-    }
-
-    const pythonPath = logpaths.getPythonPath()
-    this.deviceStream = spawnLowPriority(pythonPath, args)
-    this.setupStreamEvents('Photo Mode', callback);
-
-    // Start MAVLink heartbeats if enabled
-    if (this.useCameraHeartbeat) {
-      // Send one immediate heartbeat before starting the timer
-      this.eventEmitter.emit('cameraheartbeat', minimal.MavType.CAMERA, minimal.MavAutopilot.INVALID, minimal.MavComponent.CAMERA);
-      this.startHeartbeatInterval();
-      this.sendCameraInformation(null, minimal.MavComponent.CAMERA, null);
-      this.sendCameraSettings(null, minimal.MavComponent.CAMERA, null);
-    }
-  }
-
-  buildVideoArgs(bitrateBps) {
-    return [
-      '-u', // force the stdout and stderr streams to be unbuffered
-      './python/photovideo.py',
-      '--mode=video',
-      '--device=' + this.videoRecordSettings.device,
-      '--width=' + this.videoRecordSettings.width,
-      '--height=' + this.videoRecordSettings.height,
-      '--fps=' + this.videoRecordSettings.fps,
-      '--bitrate=' + bitrateBps,
-      '--rotation=' + this.videoRecordSettings.rotation,
-      '--format=' + this.videoRecordSettings.format
-    ];
-  }
-
-  startVideoMode(callback) {
-    if (!this.videoRecordSettings) return callback(new Error('No video settings provided'));
-
-    const dest = this.toAbsolutePath(this.videoRecordSettings.mediaDestination);
-
-    // Convert bitrate from kbps to bps Picamera2
-    const bitrateBps = this.videoRecordSettings.bitrate * 1000;
-
-    const args = this.buildVideoArgs(bitrateBps);
-
-    if (dest) {
-      if (!this.ensureMediaDirectoryWritable(dest)) {
-        return callback(new Error(`Media Destination is not writable: ${dest}`));
-      }
-      args.push('--destination=' + dest);
-    }
-
-    const pythonPath = logpaths.getPythonPath()
-    this.deviceStream = spawnLowPriority(pythonPath, args)
-    this.setupStreamEvents('Video Mode', callback);
-
-    // Start MAVLink heartbeats if enabled
-    if (this.useCameraHeartbeat) {
-      // Send one immediate heartbeat before starting the timer
-      this.eventEmitter.emit('cameraheartbeat', minimal.MavType.CAMERA, minimal.MavAutopilot.INVALID, minimal.MavComponent.CAMERA);
-      this.startHeartbeatInterval();
-      this.sendCameraInformation(null, minimal.MavComponent.CAMERA, null);
-      this.sendCameraSettings(null, minimal.MavComponent.CAMERA, null);
-    }
   }
 
   // Removes VISION and STREAM status lines from a stdout chunk and stores them.
@@ -966,8 +793,12 @@ class videoStream {
       try {
         const status = JSON.parse(m[2]);
         if (this.deviceStream === proc) {
-          if (m[1] === 'VISION') this.visionStatus = status;
-          else this.streamStatus = status;
+          if (m[1] === 'VISION') {
+            this.visionStatus = status;
+          } else {
+            this.streamStatus = status;
+            if (typeof status.recording === 'boolean') this.recording = status.recording;
+          }
         }
       } catch (e) {
         console.error(`Ignoring malformed ${m[1]} status line`);
@@ -976,10 +807,12 @@ class videoStream {
     return text + tail;
   }
 
-  // Keep the most recent error line of the process for the restart status
+  // Keep the most recent error line of the process for the restart status. Command
+  // replies ("Photo failed: ..." and the like) are not process errors.
   noteProcessError(proc, text) {
     for (const line of text.split('\n')) {
       const trimmed = line.trim();
+      if (FAILED_LINE.test(trimmed)) continue;
       if (/^ENCODER_FAILED\b/.test(trimmed)) {
         proc.encoderFailed = trimmed.replace(/^ENCODER_FAILED\s*/, '') || true;
         proc.lastError = trimmed;
@@ -989,16 +822,61 @@ class videoStream {
     }
   }
 
+  // One stdout line of video-server.py that is not a status line
+  handleProcessLine(proc, line) {
+    const current = this.deviceStream === proc;
+    const saved = SAVED_LINE.exec(line);
+    if (saved) {
+      const filepath = saved[2];
+      const kind = saved[1] === 'Photo saved' ? 'photo' : (saved[1] === 'Recording started' ? 'recording_started' : 'recording_saved');
+      this.lastSavedFile = filepath;             // store for API read-after-post fallback
+      this.eventEmitter.emit('filesaved', filepath, kind);
+      this.eventEmitter.emit('logschanged', 'media');
+      console.log('Detected saved file:', filepath);
+      if (kind === 'photo') {
+        this.photoAnswered(proc, true);
+      } else if (kind === 'recording_started') {
+        if (proc.recordPending === 'start') proc.recordPending = null;
+        if (current) this.recording = true;
+      } else {
+        if (proc.recordPending === 'stop') proc.recordPending = null;
+        if (current) this.recording = false;
+      }
+      return;
+    }
+
+    const failed = FAILED_LINE.exec(line);
+    if (failed) {
+      const [, kind, reason] = failed;
+      // e.g. "Command failed: photo: <error>" from a command that raised in the producer
+      const op = kind === 'Command failed' ? (reason.match(/^(photo|record start|record stop)\b/) || [])[1] : null;
+      if (kind === 'Photo failed' || op === 'photo') {
+        this.photoAnswered(proc, false);
+      } else if (kind === 'Recording start failed' || op === 'record start') {
+        if (proc.recordPending === 'start') proc.recordPending = null;
+      } else if (kind === 'Recording stop failed' || op === 'record stop') {
+        if (proc.recordPending === 'stop') proc.recordPending = null;
+        // not recording: the requested state holds
+        if (reason === 'not recording') return;
+      }
+      if (current) this.eventEmitter.emit('camerafailure', line);
+      return;
+    }
+
+    // Without a command: disk space low, write error, shutdown, Record on Start failed
+    if (/^Recording stopped\b/.test(line)) {
+      if (current) this.recording = false;
+      this.eventEmitter.emit('logschanged', 'media');
+    }
+  }
+
   setupStreamEvents(modeName, callback) {
-    // Capture the specific process this setup call is for. A process killed
-    // during a mode switch (stopCamera() followed immediately by
-    // startCamera()) doesn't exit instantly - its listeners can still fire
-    // well after a newer process has already started and been marked active.
-    // Guard every shared-state mutation below with `this.deviceStream === proc`
-    // so a stale, superseded process can't clobber the current mode's state.
+    // A process killed by stopCamera() followed immediately by startCamera() doesn't
+    // exit instantly - its listeners can still fire after a newer process has been
+    // marked active. Guard every shared-state mutation below with
+    // `this.deviceStream === proc` so a superseded process can't clobber the current one.
     const proc = this.deviceStream;
     let callbackCalled = false;
-    let stdoutBuffer = ''; // Buffer for accumulating data chunks
 
     const markActive = () => {
       proc.ready = true;
@@ -1006,11 +884,12 @@ class videoStream {
         this.active = true;
         this.restarting = false;
         this.saveSettings();
+        // a restarted process starts with the stream on
+        if (!this.streamEnabled) this.sendProcessCommand('stream off');
       }
     };
 
-    // Importing cv2 and Picamera2 on a Pi can take a minute or more
-    // Safety Timeout: If nothing happens in 90 seconds, unblock the UI
+    // If nothing happens in 90 seconds, unblock the UI
     const timeout = setTimeout(() => {
 
       if (!callbackCalled) {
@@ -1031,78 +910,27 @@ class videoStream {
       }
     });
 
-    // Listen continuously until we hear "Camera is ready"
-    // or in streaming mode
     proc.stdout.on('data', (data) => {
 
       const chunk = this.consumeStatusLines(proc, data.toString());
-      stdoutBuffer += chunk;
       this.noteProcessError(proc, chunk);
 
-      // Detect recording start/stop from photovideo.py's output - only if this
-      // is still the current process, and only in Video Recording mode (Streaming's
-      // own "Recording started to <path>" line has no isRecording flag to set).
-      if (this.deviceStream === proc && this.cameraMode === 'video') {
-        const lower = chunk.toLowerCase();
-        // start patterns printed by photovideo.py:
-        // "Picamera2 recording started to <path>"
-        // "V4L2 recording started to <path>"
-        // also generic "recording started"
-        if (lower.includes('recording started') || lower.includes('recording started to')) {
-          this.setRecordingFlag(true);
-          this.saveSettings();
-          console.log('Detected recorder START; isRecording=true');
-        }
-        // stop patterns printed by photovideo.py:
-        // "Picamera2 recording stopped."
-        // "V4L2 recording stopped."
-        // also generic "recording stopped"
-        if (lower.includes('recording stopped')) {
-          this.setRecordingFlag(false);
-          this.saveSettings();
-          console.log('Detected recorder STOP; isRecording=false');
-        }
-      }
-
-      // "Photo saved to", "recording started to" and "Recording saved to" lines
-      const re = /(?:photo saved|recording started|recording saved)\s+to\s+(\S+\.(?:jpg|jpeg|png|h264|mp4|avi))/ig;
-      let m;
-      while ((m = re.exec(chunk)) !== null) {
-        const filepath = m[1];
-        this.lastSavedFile = filepath;             // store for API read-after-post fallback
-        this.eventEmitter.emit('filesaved', filepath); // internal event
-        console.log('Detected saved file:', filepath);
-      }
-      if (/photo saved to|recording (?:started|stopped|saved)/i.test(chunk)) {
-        this.eventEmitter.emit('logschanged', 'media');
-      }
+      // Whole lines only; a line split across chunks waits in proc.lineTail
+      const lines = ((proc.lineTail || '') + chunk).split('\n');
+      proc.lineTail = lines.pop();
+      for (const line of lines) this.handleProcessLine(proc, line.replace(/\r$/, ''));
 
       // Print chunk for debugging immediately
       const chunkTrimmed = chunk.trim();
       if (chunkTrimmed) console.log(`${modeName} chunk: ${chunkTrimmed}`);
 
+      // The first output of video-server.py means it is running
       if (!callbackCalled) {
-        // For Photo/Video mode (photovideo.py): Wait for "Camera is ready"
-        // For Streaming (video-server.py): Wait for any data (assumed ready)
-
-        let isReady = false;
-
-        if (modeName === 'Streaming') {
-          isReady = true; // Assuming first output from Gstreamer script means it's running
-        } else {
-          // photovideo.py prints "Camera is ready in..."
-          if (stdoutBuffer.includes("Camera is ready")) {
-            isReady = true;
-          }
-        }
-
-        if (isReady) {
-          clearTimeout(timeout);
-          console.log(`${modeName} process is fully initialized.`);
-          markActive();
-          callbackCalled = true;
-          callback(null, { active: true, addresses: this.deviceAddresses });
-        }
+        clearTimeout(timeout);
+        console.log(`${modeName} process is fully initialized.`);
+        markActive();
+        callbackCalled = true;
+        callback(null, { active: true, addresses: this.deviceAddresses });
       }
     });
 
@@ -1128,6 +956,7 @@ class videoStream {
         restartScheduled = this.handleUnexpectedExit(proc, code, callbackCalled ? null : callback);
         if (restartScheduled) callbackCalled = true;
       }
+      this.failPendingPhotos(proc);
       if (current) {
         this.deviceStream = null;
         if (!restartScheduled) this.active = false;
@@ -1137,11 +966,7 @@ class videoStream {
         }
         this.visionStatus = null;
         this.streamStatus = null;
-        // Clear the video recording flag
-        if (this.cameraMode === 'video' && this.videoRecordSettings) {
-          this.setRecordingFlag(false);
-          this.saveSettings();
-        }
+        this.recording = false;
       }
       if (!callbackCalled) {
         callbackCalled = true;
@@ -1319,6 +1144,7 @@ class videoStream {
     this.cancelPendingRestart('Camera stopped');
     this.visionStatus = null;
     this.streamStatus = null;
+    this.recording = false;
 
     const proc = this.deviceStream;
     this.deviceStream = null;
@@ -1326,10 +1152,6 @@ class videoStream {
     if (save) {
       this.active = false;
       this.settings.setValue('camera.active', false);
-      // Clear the video recording flag and persist the current mode's settings.
-      if (this.cameraMode === 'video' && this.videoRecordSettings) {
-        this.setRecordingFlag(false);
-      }
       this.saveSettings();
     }
 
@@ -1361,23 +1183,12 @@ class videoStream {
     if (this.restarting) {
       return `Camera is restarting (attempt ${this.restarts})`
     }
-    if (this.active) {
-      if (this.cameraMode === 'streaming' && videoStream.transportOf(this.videoSettings) === 'off') {
-        return this.videoSettings?.recordLocally ? 'Camera is recording video locally' : 'Camera is active, stream is off'
-      } else if (this.cameraMode === 'streaming' && this.videoSettings?.recordLocally) {
-        return 'Camera is streaming and recording video locally'
-      } else if (this.cameraMode === 'streaming') {
-        return 'Camera is streaming video'
-      } else if (this.cameraMode === 'photo') {
-        return 'Camera is active in photo mode'
-      } else if (this.cameraMode === 'video' && this.videoRecordSettings?.isRecording) {
-        return 'Camera is currently recording a video'
-      } else if (this.cameraMode === 'video' && !this.videoRecordSettings?.isRecording) {
-        return 'Camera is active in video mode'
-      }
-    } else {
-      return 'Camera is inactive'
+    if (!this.active) return 'Camera is inactive'
+    const off = videoStream.transportOf(this.videoSettings) === 'off' || !this.streamEnabled
+    if (this.recording) {
+      return off ? 'Camera is recording video locally' : 'Camera is streaming and recording video locally'
     }
+    return off ? 'Camera is active, stream is off' : 'Camera is streaming video'
   }
 
   // socket.io VisionBufferStatus: the last VISION line plus the saved enabled flag.
@@ -1429,108 +1240,115 @@ class videoStream {
     }, 1000)
   }
 
-  captureStillPhoto(senderSysId, senderCompId, targetComponent, positionData = null, commandId = null) {
-    console.log('Attempting captureStillPhoto. Internal state: active=', this.active, 'mode=', this.cameraMode, 'deviceStream exists=', !!this.deviceStream);
-
-    // Capture a single still photo
-    console.log('Capturing still photo')
-
-    // deviceStream is whichever process is currently running for the active
-    // cameraMode - if that's not 'photo', sending SIGUSR1 to it either does
-    // nothing (streaming) or does something else entirely (SIGUSR1 toggles
-    // video recording when deviceStream is running photovideo.py --mode=video).
-    if (this.cameraMode !== 'photo') {
-      console.log(`Cannot capture photo - camera is in '${this.cameraMode}' mode, not 'photo'`)
-      if (commandId && senderSysId !== null) {
-        // 1 = MAV_RESULT_TEMPORARILY_REJECTED: valid command, but not right now -
-        // switch to photo mode (or retry once auto-switching exists) and it'll work.
-        this.eventEmitter.emit('camera_command_ack', commandId, senderSysId, senderCompId, targetComponent, 1)
-      }
-      return
+  // Writes one command line to the stdin of video-server.py. Returns false when there is no
+  // live process to receive it.
+  sendProcessCommand(line) {
+    const proc = this.deviceStream;
+    if (!this.active || !this.hasLiveProcess() || !proc.stdin || proc.stdin.destroyed) return false;
+    try {
+      proc.stdin.write(line + '\n');
+      return true;
+    } catch (e) {
+      console.error('Could not write to the camera process:', e.message);
+      return false;
     }
-
-    if (!this.active || !this.deviceStream) {
-      console.log('Cannot capture photo - camera not active')
-      console.log('Internal check failed: Cannot capture photo - camera not active or no deviceStream.');
-      return
-    }
-
-    // Write GPS data to a temporary file for Python to read
-    if (positionData) {
-      try {
-        const gpsPayload = JSON.stringify(positionData);
-        fs.writeFileSync('/tmp/rpanion_gps.json', gpsPayload);
-        console.log('Wrote GPS data for geotagging:', gpsPayload);
-      } catch (e) {
-        console.error('Failed to write GPS temp file:', e);
-      }
-    } else {
-      console.error('GPS data not available for geotagging. Check that "Enable datastream requests" is enabled on the Flight Controller page.');
-      // Clean up old file to prevent stale tags
-      if (fs.existsSync('/tmp/rpanion_gps.json')) {
-        fs.unlinkSync('/tmp/rpanion_gps.json');
-      }
-    }
-
-    // Signal the Python process to capture a photo
-    this.deviceStream.kill('SIGUSR1')
-
-    // Build MAVLink CAMERA_TRIGGER packet for geotagging/logging
-    const msg = new common.CameraTrigger()
-    // Date.now() returns time in milliseconds
-    msg.timeUsec = BigInt(Date.now() * 1000)
-    // Pre-increment the photo counter so that it's correct for
-    // both the CameraTrigger and the CameraImageCaptured messages
-    msg.seq = ++this.photoSeq
-
-    // If triggered by a MAVLink command, emit a generalized ACK event
-    if (commandId && senderSysId !== null) {
-      this.eventEmitter.emit('camera_command_ack', commandId, senderSysId, senderCompId, targetComponent)
-    } else {
-      // Fallback for legacy listeners or safety
-      this.eventEmitter.emit('digicamcontrol', senderSysId, senderCompId, targetComponent)
-    }
-
-    // Advertise that an image was captured
-    this.eventEmitter.emit('cameratrigger', msg, senderCompId)
-    this.sendCameraImageCaptured(senderCompId)
-
-    // Send updated storage availability
-    this.sendStorageInfo(senderSysId, senderCompId, targetComponent)
   }
 
-  sendCameraImageCaptured(senderCompId) {
+  // Absolute media directory for photos and recordings, created if missing. Returns null when it
+  // cannot be used. A line break would end the stdin command early.
+  mediaDirectory() {
+    const dest = this.toAbsolutePath(this.videoSettings?.mediaDestination);
+    if (/[\r\n]/.test(dest)) {
+      console.error('Media Destination contains a line break:', JSON.stringify(dest));
+      return null;
+    }
+    return this.ensureMediaDirectoryWritable(dest) ? dest : null;
+  }
+
+  // Sends a MAV_RESULT for a MAVLink-triggered action. UI-triggered calls have no commandId.
+  ackCommand(commandId, senderSysId, senderCompId, targetComponent, result) {
+    if (commandId && senderSysId !== null) {
+      this.eventEmitter.emit('camera_command_ack', commandId, senderSysId, senderCompId, targetComponent, result)
+    }
+  }
+
+  // Returns true when the photo command was sent. The MAVLink command is accepted once sent;
+  // CAMERA_TRIGGER and CAMERA_IMAGE_CAPTURED follow the producer's reply.
+  captureStillPhoto(senderSysId, senderCompId, targetComponent, positionData = null, commandId = null) {
+    console.log('Capturing still photo. Internal state: active=', this.active, 'deviceStream exists=', !!this.deviceStream);
+
+    const failed = () => {
+      // 4 = MAV_RESULT_FAILED
+      this.ackCommand(commandId, senderSysId, senderCompId, targetComponent, 4)
+      return false
+    }
+
+    if (!this.active || !this.hasLiveProcess()) {
+      console.log('Cannot capture photo - camera not active')
+      return failed()
+    }
+
+    const dest = this.mediaDirectory();
+    if (!dest) return failed()
+
+    const position = videoStream.photoPosition(positionData);
+    if (!position) {
+      console.log('No GPS position for the geotag. Check that "Enable datastream requests" is enabled on the Flight Controller page.');
+    }
+    const num = (v) => (position && Number.isFinite(v) ? String(v) : 'nan');
+    const proc = this.deviceStream;
+    if (!this.sendProcessCommand(`photo ${num(position?.lat)} ${num(position?.lon)} ${num(position?.alt)} ${dest}`)) return failed()
+    proc.pendingPhotos = proc.pendingPhotos || [];
+    proc.pendingPhotos.push({ senderSysId, senderCompId, targetComponent, position });
+
+    if (commandId && senderSysId !== null) {
+      this.eventEmitter.emit('camera_command_ack', commandId, senderSysId, senderCompId, targetComponent)
+    }
+    return true
+  }
+
+  // Reply of the producer to the oldest photo request of proc
+  photoAnswered(proc, ok) {
+    const req = (proc.pendingPhotos || []).shift() || { senderSysId: null, senderCompId: null, targetComponent: null, position: null };
+    if (!ok) {
+      this.sendCameraImageCaptured(req.senderCompId, req.position, false);
+      return;
+    }
+    const msg = new common.CameraTrigger()
+    msg.timeUsec = BigInt(Date.now() * 1000)
+    msg.seq = ++this.photoSeq
+    this.eventEmitter.emit('cameratrigger', msg, req.senderCompId)
+    this.sendCameraImageCaptured(req.senderCompId, req.position, true)
+    this.sendStorageInfo(req.senderSysId, req.senderCompId, req.targetComponent)
+  }
+
+  // Photo requests of a process that exited without a reply
+  failPendingPhotos(proc) {
+    while (proc.pendingPhotos && proc.pendingPhotos.length > 0) this.photoAnswered(proc, false);
+  }
+
+  // position: {lat, lon, alt, relAlt} sent with the photo command; null without a fix
+  sendCameraImageCaptured(senderCompId, position = null, success = true) {
     const msg = new common.CameraImageCaptured();
 
-    // Import the most recently saved GPS coordinates
-    let latitude = null, longitude = null, altitude = null, relative_altitude = null;
-    if (fs.existsSync('/tmp/rpanion_gps.json')) {
-      try {
-        const data = JSON.parse(fs.readFileSync('/tmp/rpanion_gps.json', 'utf8'));
-        latitude = data.lat;
-        longitude = data.lon;
-        altitude = data.alt;
-        relative_altitude = data.relAlt;
-      } catch (e) {
-        console.error('sendCameraImageCaptured: Failed to read GPS file:', e);
-      }
-    } else {
-      console.log('sendCameraImageCaptured: GPS file not found, skipping geotagging.');
-    }
+    const latitude = position ? position.lat : null;
+    const longitude = position ? position.lon : null;
+    const altitude = position ? position.alt : null;
+    const relative_altitude = position ? position.relAlt : null;
 
     msg.timeBootMs = Math.floor(process.uptime() * 1000);
     msg.timeUtc = BigInt(Date.now()) * 1000n;
     msg.cameraId = 0;
     // for the mavlink message, lat/lon need to be int32_t in degrees * 1e7
-    msg.lat = latitude !== null ? Math.round(latitude * 1e7) : 0;
-    msg.lon = longitude !== null ? Math.round(longitude * 1e7) : 0;
+    msg.lat = Number.isFinite(latitude) ? Math.round(latitude * 1e7) : 0;
+    msg.lon = Number.isFinite(longitude) ? Math.round(longitude * 1e7) : 0;
     // alt/relativeAlt are int32_t in millimeters
-    msg.alt = altitude !== null ? Math.round(altitude * 1000) : 0;
-    msg.relativeAlt = relative_altitude !== null ? Math.round(relative_altitude * 1000) : 0;
+    msg.alt = Number.isFinite(altitude) ? Math.round(altitude * 1000) : 0;
+    msg.relativeAlt = Number.isFinite(relative_altitude) ? Math.round(relative_altitude * 1000) : 0;
 
     msg.q = [1,0,0,0]; // [1,0,0,0] for zero rotation
-    msg.imageIndex = this.photoSeq;
-    msg.captureResult = 1;          // Hard-code that capture was a success (for now)
+    msg.imageIndex = success ? this.photoSeq : -1;
+    msg.captureResult = success ? 1 : 0;
     msg.fileUrl = '';               // Leave blank for now; not used
 
     console.log('Sending MAVLink CameraImageCaptured packet.');
@@ -1538,23 +1356,51 @@ class videoStream {
     this.eventEmitter.emit('cameraimagecaptured', msg, senderCompId);
   }
 
-  toggleVideoRecording() {
-    if (!this.active || !this.deviceStream) {
-      console.log('Cannot toggle video - camera not active');
-      return;
-    }
-
-    console.log('Toggling local video recording via SIGUSR1');
-    // Signal the Python process to start or stop the file write
-    this.deviceStream.kill('SIGUSR1');
+  // Recording state the next toggle starts from: a sent command counts before its reply
+  recordingIntent() {
+    const pending = this.hasLiveProcess() ? this.deviceStream.recordPending : null;
+    return pending ? pending === 'start' : this.recording;
   }
 
-  // Helper to set the isRecording flag by replacing the object
-  // instead of mutating the property
-  setRecordingFlag(val) {
-    if (!this.videoRecordSettings) return;
-    this.videoRecordSettings = { ...this.videoRecordSettings, isRecording: val };
-    this.saveSettings();
+  // Returns true when the command was sent
+  startVideoRecording() {
+    if (!this.active || !this.hasLiveProcess()) {
+      console.log('Cannot start recording - camera not active');
+      return false;
+    }
+    const dest = this.mediaDirectory();
+    if (!dest) return false;
+    const proc = this.deviceStream;
+    if (!this.sendProcessCommand(`record start ${dest}`)) return false;
+    proc.recordPending = 'start';
+    return true;
+  }
+
+  // Returns true when the command was sent
+  stopVideoRecording() {
+    const proc = this.deviceStream;
+    if (!this.sendProcessCommand('record stop')) return false;
+    proc.recordPending = 'stop';
+    return true;
+  }
+
+  toggleVideoRecording() {
+    return this.recordingIntent() ? this.stopVideoRecording() : this.startVideoRecording();
+  }
+
+  // Sends stream on/off to the running process. Returns false when it was not sent.
+  setStreaming(on) {
+    if (!this.sendProcessCommand(on ? 'stream on' : 'stream off')) return false;
+    this.streamEnabled = on;
+    return true;
+  }
+
+  // Web UI stream on/off. Returns the HTTP status and an error text for a failure.
+  requestStreaming(on) {
+    if (!this.active || !this.hasLiveProcess()) return { status: 400, error: 'Camera is not active.' };
+    if (videoStream.transportOf(this.videoSettings) === 'off') return { status: 400, error: 'Stream transport is off.' };
+    if (!this.setStreaming(on)) return { status: 500, error: 'Failed to send the stream command.' };
+    return { status: 200, error: null };
   }
 
   // Helper to format uint8_t[] fields (e.g., vendorName, modelName) for mavlink messages
@@ -1591,9 +1437,8 @@ class videoStream {
     return ((dev & 0xff) << 24) | ((patch & 0xff) << 16) | ((minor & 0xff) << 8) | (major & 0xff);
   }
 
-  // Extract a clean, short model name from a device/still-image ID string, e.g.
-  // /base/soc/i2c0mux/i2c@1/imx415@1a -> imx415, CSI-imx415 -> imx415 (the
-  // latter is a synthetic still-device ID from get_camera_caps.py).
+  // Extract a clean, short model name from a device ID string, e.g.
+  // /base/soc/i2c0mux/i2c@1/imx415@1a -> imx415, CSI-imx415 -> imx415
   extractModelName(devicePath) {
     if (!devicePath) return "Unknown";
     if (devicePath.includes('rtspsource')) {
@@ -1613,15 +1458,7 @@ class videoStream {
 
     const msg = new common.CameraInformation();
 
-    // Get the camera model name, and handle cases where settings might be null
-    let devicePath = null;
-    if (this.cameraMode === 'photo' && this.stillSettings && this.stillSettings.device) {
-      devicePath = this.stillSettings.device;
-    } else if (this.cameraMode === 'video' && this.videoRecordSettings && this.videoRecordSettings.device) {
-      devicePath = this.videoRecordSettings.device;
-    } else if (this.videoSettings && this.videoSettings.device) {
-      devicePath = this.videoSettings.device;
-    }
+    const devicePath = this.videoSettings && this.videoSettings.device ? this.videoSettings.device : null;
     const extractedModel = this.extractModelName(devicePath);
 
     msg.timeBootMs = process.uptime()*1000;
@@ -1637,29 +1474,17 @@ class videoStream {
     msg.gimbalDeviceId = 0; // No gimbal
     msg.cameraDeviceId = 0; // 0 = MAVLink Camera with its own component ID
 
-    // Rpanion can auto-switch modes to service any of these requests, so
-    // advertise the full combined capability set regardless of the mode
-    // it currently happens to be in. Autopilots (e.g. ArduPilot's
-    // AP_Camera_MAVLinkCamV2) gate whether they even send commands like
-    // MAV_CMD_IMAGE_START_CAPTURE on these flags, so reporting only the
-    // current mode's capability would prevent them from ever requesting
-    // a mode switch in the first place.
-    msg.flags = common.CameraCapFlags.CAPTURE_IMAGE | common.CameraCapFlags.CAPTURE_VIDEO | common.CameraCapFlags.HAS_VIDEO_STREAM;
+    // Photos and recordings run beside the stream in the same pipeline, so every
+    // capability is advertised whatever mode the GCS has selected. Autopilots (e.g.
+    // ArduPilot's AP_Camera_MAVLinkCamV2) gate commands like MAV_CMD_IMAGE_START_CAPTURE
+    // on these flags.
+    msg.flags = common.CameraCapFlags.CAPTURE_IMAGE | common.CameraCapFlags.CAPTURE_VIDEO | common.CameraCapFlags.HAS_VIDEO_STREAM |
+      common.CameraCapFlags.HAS_MODES |
+      common.CameraCapFlags.CAN_CAPTURE_IMAGE_IN_VIDEO_MODE | common.CameraCapFlags.CAN_CAPTURE_VIDEO_IN_IMAGE_MODE;
 
-    // Mode-specific Configuration
-    if (this.cameraMode === 'photo') {
-      msg.resolutionH = this.stillSettings?.width || 0;
-      msg.resolutionV = this.stillSettings?.height || 0;
-    }
-    else if (this.cameraMode === 'video') {
-      msg.resolutionH = this.videoRecordSettings?.width || 0;
-      msg.resolutionV = this.videoRecordSettings?.height || 0;
-    }
-    else {
-      // streaming
-      msg.resolutionH = this.videoSettings?.width || 0;
-      msg.resolutionV = this.videoSettings?.height || 0;
-    }
+    // Photos and recordings are in the camera mode resolution
+    msg.resolutionH = this.videoSettings?.width || 0;
+    msg.resolutionV = this.videoSettings?.height || 0;
 
     this.eventEmitter.emit('camerainfo', msg, senderSysId, senderCompId, targetComponent);
   }
@@ -1672,12 +1497,9 @@ class videoStream {
 
     msg.timeBootMs = process.uptime()*1000;
 
-    // Camera modes: 0 = IMAGE, 1 = VIDEO, 2 = IMAGE_SURVEY
-    if (this.cameraMode === 'photo') {
-      msg.modeId = 0
-    } else {
-      msg.modeId = 1
-    }
+    // Camera modes: 0 = IMAGE, 1 = VIDEO, 2 = IMAGE_SURVEY. This is the mode the GCS
+    // selected with SET_CAMERA_MODE, not the recording state.
+    msg.modeId = this.cameraMode === 'image' ? 0 : 1
 
     msg.zoomLevel = null
     msg.focusLevel = null
@@ -1704,8 +1526,8 @@ class videoStream {
   }
 
   populateVideoStreamCommonFields(msg) {
-    // 1 = VIDEO_STREAM_STATUS_FLAGS_RUNNING
-    msg.flags = 1;
+    // 1 = VIDEO_STREAM_STATUS_FLAGS_RUNNING; cleared by VIDEO_STOP_STREAMING
+    msg.flags = this.streamEnabled ? 1 : 0;
     const output = this.streamOutput();
     msg.framerate = output.fps;
     msg.resolutionH = output.width;
@@ -1841,7 +1663,7 @@ class videoStream {
     const msg = new common.CameraCaptureStatus()
     msg.timeBootMs = process.uptime()*1000;
     msg.imageStatus = 0; // Image capture is instantaneous
-    msg.videoStatus = (this.cameraMode === 'video' && this.videoRecordSettings?.isRecording) ? 1 : 0;
+    msg.videoStatus = this.recording ? 1 : 0;
 
     this.eventEmitter.emit('camera_capture_status', msg, senderSysId, senderCompId, targetComponent)
   }
@@ -1862,7 +1684,7 @@ class videoStream {
           console.log(`Responding to MAVLink request for CameraInformation from SysID: ${packet.header.sysid}, CompID: ${packet.header.compid}`)
           this.sendCameraInformation(packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid);
         }
-        else if (requestedMsgId === common.VideoStreamInformation.MSG_ID && this.cameraMode === "streaming") {
+        else if (requestedMsgId === common.VideoStreamInformation.MSG_ID && this.videoSettings) {
           console.log('Responding to MAVLink request for VideoStreamInformation')
           this.sendVideoStreamInformation(packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid);
         }
@@ -1890,7 +1712,7 @@ class videoStream {
       }
       else if (data.command === common.MavCmd['IMAGE_START_CAPTURE']) {
         console.log('Received MAVLink command to start image capture')
-        this.switchCameraModeAndTakeAction('photo', common.MavCmd['IMAGE_START_CAPTURE'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, () => {
+        this.switchCameraModeAndTakeAction(common.MavCmd['IMAGE_START_CAPTURE'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, () => {
           this.captureStillPhoto(packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, currentPosition, common.MavCmd['IMAGE_START_CAPTURE'])
         })
       }
@@ -1904,59 +1726,54 @@ class videoStream {
       }
       else if (data.command === common.MavCmd['VIDEO_START_CAPTURE']) {
         console.log('Received MAVLink command to start video capture')
-        this.switchCameraModeAndTakeAction('video', common.MavCmd['VIDEO_START_CAPTURE'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, () => {
-          if (!this.videoRecordSettings?.isRecording) {
-            this.toggleVideoRecording()
-          }
-          // Already recording, or just started - either way the requested state now holds
-          this.eventEmitter.emit('camera_command_ack', common.MavCmd['VIDEO_START_CAPTURE'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid)
+        this.switchCameraModeAndTakeAction(common.MavCmd['VIDEO_START_CAPTURE'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, () => {
+          // Already recording counts as success: the requested state holds
+          const ok = this.recordingIntent() || this.startVideoRecording()
+          // 4 = MAV_RESULT_FAILED
+          this.eventEmitter.emit('camera_command_ack', common.MavCmd['VIDEO_START_CAPTURE'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, ok ? 0 : 4)
         })
       }
       else if (data.command === common.MavCmd['VIDEO_STOP_CAPTURE']) {
         console.log('Received MAVLink command to stop video capture')
-        if (this.cameraMode === 'video' && this.videoRecordSettings?.isRecording) {
-          this.toggleVideoRecording()
-        }
-        // Not recording (whether because we were never in video mode, or
-        // already stopped) - the requested state already holds either way.
-        // Unlike START, there's nothing sensible to auto-switch mode for here.
-        this.eventEmitter.emit('camera_command_ack', common.MavCmd['VIDEO_STOP_CAPTURE'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid)
+        const ack = () => this.eventEmitter.emit('camera_command_ack', common.MavCmd['VIDEO_STOP_CAPTURE'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid)
+        // Sent whatever the recording state; without a live process the requested state holds
+        this.afterStart(() => {
+          if (this.active && this.hasLiveProcess()) this.stopVideoRecording()
+          ack()
+        }, ack)
       }
       else if (data.command === common.MavCmd['VIDEO_START_STREAMING']) {
         console.log('Received MAVLink command to start video streaming')
-        this.switchCameraModeAndTakeAction('streaming', common.MavCmd['VIDEO_START_STREAMING'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, () => {
-          this.eventEmitter.emit('camera_command_ack', common.MavCmd['VIDEO_START_STREAMING'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid)
+        this.switchCameraModeAndTakeAction(common.MavCmd['VIDEO_START_STREAMING'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, () => {
+          // 4 = MAV_RESULT_FAILED
+          this.eventEmitter.emit('camera_command_ack', common.MavCmd['VIDEO_START_STREAMING'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, this.setStreaming(true) ? 0 : 4)
         })
       }
       else if (data.command === common.MavCmd['VIDEO_STOP_STREAMING']) {
         console.log('Received MAVLink command to stop video streaming')
-        if (this.cameraMode === 'streaming' && this.active) {
-          this.stopCamera(true, () => {
-            this.eventEmitter.emit('camera_command_ack', common.MavCmd['VIDEO_STOP_STREAMING'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid)
-          })
-        } else {
-          // Not streaming - the requested state already holds
-          this.eventEmitter.emit('camera_command_ack', common.MavCmd['VIDEO_STOP_STREAMING'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid)
-        }
+        // Stops sending the stream only; recording, photos and vision continue
+        const ack = (result) => this.eventEmitter.emit('camera_command_ack', common.MavCmd['VIDEO_STOP_STREAMING'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, result)
+        this.afterStart(() => {
+          // 4 = MAV_RESULT_FAILED; without a live process the requested state holds
+          if (this.active && this.hasLiveProcess()) ack(this.setStreaming(false) ? 0 : 4)
+          else ack(0)
+        }, () => ack(0))
       }
       else if (data.command === common.MavCmd['SET_CAMERA_MODE']) {
         console.log('Received MAVLink command to set camera mode')
         const requestedMode = data._param2;
-        let targetMode = null;
+        // No Rpanion equivalent for IMAGE_SURVEY
         if (requestedMode === common.CameraMode.IMAGE) {
-          targetMode = 'photo';
+          this.cameraMode = 'image';
         } else if (requestedMode === common.CameraMode.VIDEO) {
-          targetMode = 'video';
-        }
-        // No Rpanion equivalent for IMAGE_SURVEY. Streaming isn't reachable
-        // via this command - see VIDEO_START_STREAMING/VIDEO_STOP_STREAMING.
-        if (targetMode === null) {
-          this.sendUnsupportedAck(common.MavCmd['SET_CAMERA_MODE'], packet.header.sysid, packet.header.compid)
+          this.cameraMode = 'video';
         } else {
-          this.switchCameraModeAndTakeAction(targetMode, common.MavCmd['SET_CAMERA_MODE'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, () => {
-            this.eventEmitter.emit('camera_command_ack', common.MavCmd['SET_CAMERA_MODE'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid)
-          })
+          this.sendUnsupportedAck(common.MavCmd['SET_CAMERA_MODE'], packet.header.sysid, packet.header.compid)
+          return
         }
+        // Photos and recordings work in either mode, so no process is switched
+        this.saveSettings();
+        this.eventEmitter.emit('camera_command_ack', common.MavCmd['SET_CAMERA_MODE'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid)
       }
       // MAVProxy: responds to DO_DIGICAM_CONFIGURE by requesting our capabilities
       else if (data.command === common.MavCmd['DO_DIGICAM_CONFIGURE']) {
@@ -1965,7 +1782,7 @@ class videoStream {
       }
       else if (data.command === common.MavCmd['DO_DIGICAM_CONTROL']) {
         console.log('Received MAV_CMD_DO_DIGICAM_CONTROL command')
-        this.switchCameraModeAndTakeAction('photo', common.MavCmd['DO_DIGICAM_CONTROL'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, () => {
+        this.switchCameraModeAndTakeAction(common.MavCmd['DO_DIGICAM_CONTROL'], packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, () => {
           this.captureStillPhoto(packet.header.sysid, minimal.MavComponent.CAMERA, packet.header.compid, currentPosition, common.MavCmd['DO_DIGICAM_CONTROL'])
         })
       }
@@ -1976,14 +1793,28 @@ class videoStream {
   }
 }
 
-// Saved photo device and resolution, else the first device with caps and its first cap
-videoStream.selectStillDevice = function (devices, saved) {
-  const withCaps = devices.filter(dev => dev.caps && dev.caps.length > 0);
-  const savedDevice = saved && withCaps.find(dev => dev.id === saved.device || dev.device === saved.device);
-  const selectedDevice = savedDevice || withCaps[0];
-  const savedCap = savedDevice && savedDevice.caps.find(c =>
-    c.width === saved.width && c.height === saved.height && (!saved.format || c.format === saved.format));
-  return { selectedDevice, selectedCap: savedCap || selectedDevice?.caps[0] };
+// MJPEG 1280x720 is the default USB camera mode (docs/video.md, Camera mode of USB cameras)
+videoStream.preferredCap = function (caps) {
+  return (caps || []).find(c => c.format === 'image/jpeg' && Number(c.width) === 1280 && Number(c.height) === 720) || null;
+};
+
+// Highest rate a camera mode offers: its maximum, else the largest listed rate
+videoStream.maxFpsOf = function (cap) {
+  const max = Number(cap.fpsmax);
+  if (max > 0) return max;
+  const listed = (cap.fps || []).map(f => Number(f.value)).filter(v => v > 0);
+  return listed.length > 0 ? Math.max(...listed) : 30;
+};
+
+// MAVLink camera mode: 'image' or 'video'
+videoStream.normalizeCameraMode = function (mode) {
+  return mode === 'image' ? 'image' : 'video';
+};
+
+// Copy of the vehicle position for a photo; null without a fix (0, 0 is the flight controller default)
+videoStream.photoPosition = function (pos) {
+  if (!pos || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon) || (pos.lat === 0 && pos.lon === 0)) return null;
+  return { lat: pos.lat, lon: pos.lon, alt: pos.alt, relAlt: pos.relAlt };
 };
 
 // Delay before restart number `attempt` (1-based): 1, 2, 4 ... seconds up to the cap

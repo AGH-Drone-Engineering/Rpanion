@@ -98,14 +98,10 @@ mediaPath = args.mediaPath
 captureMode = args.captureMode
 minFreeSpace = args.minFreeSpace * 10**6
 
-# Try importing piexif for geotagging, if photo mode was requested
-if captureMode == "photo":
-    try:
-        import piexif
-        HAS_PIEXIF = True
-    except ImportError:
-        HAS_PIEXIF = False
-        print("Warning: 'piexif' module not found. Geotagging will be disabled. Install with: pip3 install piexif", flush=True)
+from pipeline import geotag
+
+if captureMode == "photo" and not geotag.HAS_PIEXIF:
+    print("Warning: 'piexif' module not found. Geotagging will be disabled. Install with: pip3 install piexif", flush=True)
 
 # Set up signals before importing heavy libraries (cv2, picamera2)
 # to prevent the process from being killed if a signal arrives during import.
@@ -158,70 +154,8 @@ except ImportError:
     print("Critical Error: OpenCV-Python (cv2) not found. Exiting.", file=sys.stderr)
     sys.exit(1)
 
-# --- Helper Functions for EXIF ---
-def to_deg(value, loc):
-    """Converts decimal coordinates to EXIF-ready rational (deg, min, sec)"""
-    if value < 0:
-        loc_value = loc[1] # S or W
-    else:
-        loc_value = loc[0] # N or E
-    abs_value = abs(value)
-    deg = int(abs_value)
-    t1 = (deg, 1)
-    min = int((abs_value - deg) * 60)
-    t2 = (min, 1)
-    sec = round((abs_value - deg - min / 60) * 3600 * 100)
-    t3 = (sec, 100)
-    return (t1, t2, t3), loc_value
-
 def geotag_image(filepath):
-    if not HAS_PIEXIF:
-        print("EXIF library not available. Skipping geotag.", flush=True)
-        return
-
-    gps_file = '/tmp/rpanion_gps.json'
-    if not os.path.exists(gps_file):
-        print("GPS coordinate data not found in /tmp/rpanion_gps.json")
-        return
-
-    try:
-        with open(gps_file, 'r') as f:
-            data = json.load(f)
-        
-        # Check if data is valid (non-zero)
-        if data['lat'] == 0 and data['lon'] == 0:
-            print("Warning: GPS Lat/Lon are 0.0 (No Fix). Skipping geotag.", flush=True)
-            return
-
-        lat_deg, lat_ref = to_deg(data['lat'], ["N", "S"])
-        lon_deg, lon_ref = to_deg(data['lon'], ["E", "W"])
-        
-        # Altitude (MSL)
-        alt = data.get('alt', 0)
-        alt_ref = 0 if alt >= 0 else 1
-        alt_rational = (int(abs(alt) * 100), 100)
-
-        exif_dict = piexif.load(filepath)
-        
-        gps_ifd = {
-            piexif.GPSIFD.GPSLatitudeRef: lat_ref,
-            piexif.GPSIFD.GPSLatitude: lat_deg,
-            piexif.GPSIFD.GPSLongitudeRef: lon_ref,
-            piexif.GPSIFD.GPSLongitude: lon_deg,
-            piexif.GPSIFD.GPSAltitudeRef: alt_ref,
-            piexif.GPSIFD.GPSAltitude: alt_rational,
-        }
-
-        exif_dict["GPS"] = gps_ifd
-        exif_bytes = piexif.dump(exif_dict)
-        piexif.insert(exif_bytes, filepath)
-        print(f"Geotagged image with Lat: {data['lat']}, Lon: {data['lon']}", flush=True)
-        
-        # Cleanup
-        os.remove(gps_file)
-
-    except Exception as e:
-        print(f"Error Geotagging: {e}", file=sys.stderr)
+    geotag.geotag_image(filepath, remove=True)
 
 # Main script setup
 picam2_still = None

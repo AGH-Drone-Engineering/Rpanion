@@ -29,7 +29,6 @@ function makeProc (pid) {
 function makeRig () {
   settings.clear()
   const vManager = new VideoStream(settings)
-  vManager.cameraMode = 'streaming'
   vManager.videoSettings = VideoStream.normalizeVideoSettings({
     device: '/dev/video0', width: 1280, height: 720, format: 'image/jpeg', bitrate: 1100, fps: 30, rotation: 0,
     transport: 'RTSP', useUDPIP: '127.0.0.1', useUDPPort: 5600, compression: 'H264', useTimestamp: false, recordLocally: false

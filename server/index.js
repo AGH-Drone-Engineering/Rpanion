@@ -214,41 +214,43 @@ ntripClient.eventEmitter.on('rtcmpacket', (msg, seq) => {
 })
 
 
-// Capture a single still photo when in photo mode
+// Capture a single still photo while the camera pipeline is running
 // This code responds to the button on the web interface
 app.post('/api/capturestillphoto', authenticateToken, function (req, res) {
-  if (vManager.active && vManager.cameraMode === 'photo') {
-    console.log("[API /api/capturestillphoto] Conditions met. Calling vManager.captureStillPhoto()");
-    const currentPosition = fcManager.getSystemStatus().vehiclePosition;
-    
-    // Call without MAVLink sender/target info as it's a UI trigger
-    vManager.captureStillPhoto(null, null, null, currentPosition);
+  if (!vManager.active) {
+    return res.status(400).send({ error: 'Camera is not active.' });
+  }
+  const currentPosition = fcManager.getSystemStatus().vehiclePosition;
+
+  // Call without MAVLink sender/target info as it's a UI trigger
+  if (vManager.captureStillPhoto(null, null, null, currentPosition)) {
     res.status(200).send({ message: 'Capture signal sent.' });
   } else {
-    console.log("[API /api/capturestillphoto] Conditions NOT met. Sending 400.");
-    res.status(400).send({ error: 'Camera not active or not in photo mode.' });
+    res.status(500).send({ error: 'Failed to send the photo command.' });
   }
 })
 
-// Toggle local video recording on/off
+// Start or stop recording while the camera pipeline is running
 // This code responds to the button on the web interface
 app.post('/api/togglevideorecording', authenticateToken, function (req, res) {
-  console.log(`[API /togglevideorecording] Received request. Server state: vManager.active=${vManager.active}, vManager.cameraMode=${vManager.cameraMode}`);
-
-  // Check if active and in the correct mode
-  if (vManager.active && vManager.cameraMode === 'video') {
-    try {
-      vManager.toggleVideoRecording(); // Use the new method name
-      console.log('Toggled video recording via API.');
-      res.status(200).send({ success: true, message: 'Toggle signal sent.' });
-    } catch (err) {
-      console.log('Error toggling video recording:', err);
-      res.status(500).send({ error: 'Failed to send toggle signal.' });
-    }
-  } else {
-    console.log(`[API /togglevideorecording] Condition NOT met (active=${vManager.active}, mode=${vManager.cameraMode}). Sending 400.`);
-    res.status(400).send({ error: 'Camera is not active or not in video recording mode.' });
+  if (!vManager.active) {
+    return res.status(400).send({ error: 'Camera is not active.' });
   }
+  if (vManager.toggleVideoRecording()) {
+    res.status(200).send({ success: true, message: 'Toggle signal sent.' });
+  } else {
+    res.status(500).send({ error: 'Failed to send the recording command.' });
+  }
+})
+
+// Stop or resume sending the stream; the camera keeps running
+app.post('/api/camera/stream', authenticateToken, function (req, res) {
+  if (typeof req.body?.on !== 'boolean') {
+    return res.status(400).send({ error: 'on must be a boolean.' });
+  }
+  const result = vManager.requestStreaming(req.body.on);
+  if (result.error) return res.status(result.status).send({ error: result.error });
+  res.status(200).send({ success: true, streaming: req.body.on });
 })
 
 // General command ack response with optional result code (default 0 = ACCEPTED)
@@ -273,18 +275,6 @@ vManager.eventEmitter.on('camera_capture_status', (msg, senderSysId, senderCompI
     }
   } catch (err) {
     console.log('Error sending CameraCaptureStatus:', err);
-  }
-})
-
-// This function responds to a MAVLink command to capture a photo.
-vManager.eventEmitter.on('digicamcontrol', (senderSysId, senderCompId, targetComponent) => {
-  try {
-    if (fcManager.m) {
-      // Acknowledge the MAV_CMD_DO_DIGICAM_CONTROL command
-      fcManager.m.sendCommandAck(203, 0, senderSysId, senderCompId, targetComponent)
-    }
-  } catch (err) {
-    console.log('Error acknowledging DoDigicamControl:', err);
   }
 })
 
@@ -380,12 +370,22 @@ vManager.eventEmitter.on('cameraimagecaptured', (msg, senderCompId) => {
   }
 })
 
-vManager.eventEmitter.on('filesaved', (filepath) => {
+// kind: 'photo', 'recording_started' or 'recording_saved'
+vManager.eventEmitter.on('filesaved', (filepath, kind) => {
   try {
-    io.sockets.emit('camera:filesaved', { filename: filepath });
+    io.sockets.emit('camera:filesaved', { filename: filepath, kind });
     console.log('Pushed filesaved to clients:', filepath);
   } catch (e) {
     console.error('Failed to emit filesaved:', e);
+  }
+});
+
+// A photo or recording command failed in the camera process: "Photo failed: ..." and the like
+vManager.eventEmitter.on('camerafailure', (message) => {
+  try {
+    io.sockets.emit('camera:failure', { message });
+  } catch (e) {
+    console.error('Failed to emit camera failure:', e);
   }
 });
 
@@ -988,32 +988,11 @@ app.get('/api/videodevices', authenticateToken, (req, res) => {
       return res.status(status).json({
         error: `Failed to get video devices: ${err}`,
         active: vManager.active,
-        cameraMode: vManager.cameraMode,
         networkInterfaces: vManager.scanInterfaces()
       });
     }
     // Send the whole responseData object directly
     res.send(JSON.stringify(responseData));
-  });
-});
-
-// GET Still Camera Device information
-app.get('/api/camera/still_devices', authenticateToken, (req, res) => {
-  vManager.getStillDevices((err, stillData) => {
-    res.setHeader('Content-Type', 'application/json');
-    if (err) {
-      console.error('Error getting still devices:', err);
-      return res.status(500).json({
-        error: `Failed to get still camera devices: ${err}`,
-        devices: []
-      });
-    }
-
-    // stillData contains { devices, selectedDevice, selectedCap }
-    res.send(JSON.stringify({
-      ...stillData,
-      error: null
-    }));
   });
 });
 
@@ -1249,43 +1228,36 @@ io.on('connection', function (socket) {
   }, 1000)
 })
 
-// POST to START a specific camera mode (streaming, photo, video)
+// POST to START the camera pipeline
 app.post('/api/camera/start', authenticateToken, [
-  check('cameraMode').isIn(['streaming', 'photo', 'video']),
   check('useCameraHeartbeat').isBoolean(),
-  // Validation for modes that use a video pipeline ('streaming' or 'video')
-  check('videoDevice').if(check('cameraMode').isIn(['streaming', 'video'])).isString().notEmpty(),
-  check('height').if(check('cameraMode').isIn(['streaming', 'video'])).isInt({ min: 1 }),
-  check('width').if(check('cameraMode').isIn(['streaming', 'video'])).isInt({ min: 1 }),
-  check('bitrate').if(check('cameraMode').isIn(['streaming', 'video'])).isInt({ min: 50, max: 50000 }),
-  check('fps').if(check('cameraMode').isIn(['streaming', 'video'])).isInt({ min: 0, max: 120 }),
-  check('rotation').if(check('cameraMode').isIn(['streaming', 'video'])).isInt().isIn([0, 90, 180, 270]),
-  check('format').if(check('cameraMode').isIn(['streaming', 'video'])).isIn(['video/x-raw', 'video/x-h264', 'video/x-h265', 'image/jpeg']),
-  check('customRTSPSource').if(check('cameraMode').isIn(['streaming', 'video'])).custom((value) => {
+  check('videoDevice').isString().notEmpty(),
+  check('height').isInt({ min: 1 }),
+  check('width').isInt({ min: 1 }),
+  check('bitrate').isInt({ min: 50, max: 50000 }),
+  check('fps').isInt({ min: 0, max: 120 }),
+  check('rotation').isInt().isIn([0, 90, 180, 270]),
+  check('format').isIn(['video/x-raw', 'video/x-h264', 'video/x-h265', 'image/jpeg']),
+  check('customRTSPSource').custom((value) => {
     if (value === '' || value === null || value === undefined) {
       return true;
     }
     return check('customRTSPSource').isURL().run({ body: { customRTSPSource: value } });
   }),
-  // Validation ONLY for 'photo' mode
-  check('stillDevice').if(check('cameraMode').equals('photo')).isString().notEmpty(),
-  check('stillWidth').if(check('cameraMode').equals('photo')).isInt({ min: 1 }),
-  check('stillHeight').if(check('cameraMode').equals('photo')).isInt({ min: 1 }),
-  // Stream and Onboard Vision Output settings for streaming mode (optional)
-  check('transport').if(check('cameraMode').equals('streaming')).optional().isIn(videoStream.TRANSPORTS),
-  check('streamWidth').if(check('cameraMode').equals('streaming')).optional({ nullable: true }).isInt({ min: 1 }),
-  check('streamHeight').if(check('cameraMode').equals('streaming')).optional({ nullable: true }).isInt({ min: 1 }),
-  check('streamFps').if(check('cameraMode').equals('streaming')).optional({ nullable: true }).isInt({ min: 1, max: 120 }),
-  check('visionEnabled').if(check('cameraMode').equals('streaming')).optional().isBoolean(),
-  check('visionWidth').if(check('cameraMode').equals('streaming')).optional().isInt({ min: 1 }),
-  check('visionHeight').if(check('cameraMode').equals('streaming')).optional().isInt({ min: 1 }),
-  check('visionFps').if(check('cameraMode').equals('streaming')).optional().isInt({ min: 1, max: 120 }),
-  check('visionFormat').if(check('cameraMode').equals('streaming')).optional().isIn(videoStream.PIXEL_FORMATS),
-  // Local recording toggle for streaming mode (optional, defaults to off)
-  check('recordLocally').if(check('cameraMode').equals('streaming')).optional().isBoolean(),
-  // Media destination for photo, video, and streaming (local recording) modes (optional, but validate if provided)
+  // Stream and Onboard Vision Output settings (optional)
+  check('transport').optional().isIn(videoStream.TRANSPORTS),
+  check('streamWidth').optional({ nullable: true }).isInt({ min: 1 }),
+  check('streamHeight').optional({ nullable: true }).isInt({ min: 1 }),
+  check('streamFps').optional({ nullable: true }).isInt({ min: 1, max: 120 }),
+  check('visionEnabled').optional().isBoolean(),
+  check('visionWidth').optional().isInt({ min: 1 }),
+  check('visionHeight').optional().isInt({ min: 1 }),
+  check('visionFps').optional().isInt({ min: 1, max: 120 }),
+  check('visionFormat').optional().isIn(videoStream.PIXEL_FORMATS),
+  // Record on Start toggle (optional, defaults to off)
+  check('recordLocally').optional().isBoolean(),
+  // Media destination for photos and recordings (optional, but validate if provided)
   check('mediaDestination')
-    .if(check('cameraMode').isIn(['photo', 'video', 'streaming']))
     .optional({ checkFalsy: true }) // Allow blank inputs (to save to MEDIA_ROOT without a subdir)
     .isString()
     .trim()
@@ -1300,9 +1272,9 @@ app.post('/api/camera/start', authenticateToken, [
       // by mistake, it's converted to a relative path instead of being rejected
       return dest.replace(/^[\/\\]+/, '');
     })
-      // Check for path traversal attemptsa and null characters
+      // Check for path traversal attempts, null characters and line breaks (the path is sent to the camera process on one line)
     .custom(dest => {
-      if (dest.includes('\0')) {
+      if (dest.includes('\0') || /[\r\n]/.test(dest)) {
         throw new Error('Media Destination contains invalid characters');
       }
       if (dest.includes('..')) {
@@ -1320,19 +1292,15 @@ app.post('/api/camera/start', authenticateToken, [
 
   if (!errors.isEmpty()) {
  console.error('Validation failed for /api/camera/start:', errors.array());
-    return res.status(422).json({ error: 'Invalid media destination', details: errors.array() });
+    return res.status(422).json({ error: 'Invalid camera settings', details: errors.array() });
   }
 
-  if (req.body.cameraMode === 'streaming') {
-    const problems = videoStream.validateStreamingRequest(req.body, vManager.visionBuffer);
-    if (problems.length > 0) {
-      console.error('Invalid stream or vision settings in /api/camera/start:', problems);
-      return res.status(422).json({ error: problems.join('. '), details: problems });
-    }
+  const problems = videoStream.validateStreamingRequest(req.body, vManager.visionBuffer);
+  if (problems.length > 0) {
+    console.error('Invalid stream or vision settings in /api/camera/start:', problems);
+    return res.status(422).json({ error: problems.join('. '), details: problems });
   }
 
-  const mode = req.body.cameraMode;
-  vManager.cameraMode = mode;
   vManager.useCameraHeartbeat = req.body.useCameraHeartbeat;
 
 // Sanitize the user-provided media destination
@@ -1360,65 +1328,38 @@ app.post('/api/camera/start', authenticateToken, [
       
     }
 
-  // Map incoming request to the internal settings objects used by videostream.js.
-  // Streaming and Video Recording are independent pipelines/settings objects
-  // (video-server.py/GStreamer vs photovideo.py/Picamera2), so a save in one
-  // mode must not overwrite the other's saved device/resolution/fps/etc.
-  if (mode === 'streaming') {
-    const stream = videoStream.streamFromBody(req.body);
-    vManager.videoSettings = {
-      device: req.body.videoDevice,
-      height: parseInt(req.body.height, 10),
-      width: parseInt(req.body.width, 10),
-      format: req.body.format,
-      bitrate: parseInt(req.body.bitrate, 10),
-      fps: parseInt(req.body.fps, 10),
-      rotation: parseInt(req.body.rotation, 10),
-      transport: videoStream.transportFromBody(req.body),
-      streamWidth: stream.width,
-      streamHeight: stream.height,
-      streamFps: stream.fps,
-      useUDPIP: req.body.useUDPIP,
-      useUDPPort: parseInt(req.body.useUDPPort, 10),
-      useTimestamp: req.body.useTimestamp === true || req.body.useTimestamp === 'true',
-      mavStreamSelected: req.body.mavStreamSelected,
-      compression: req.body.compression,
-      mediaDestination: safeMediaDestination,
-      customRTSPSource: req.body.customRTSPSource,
-      recordLocally: req.body.recordLocally === true || req.body.recordLocally === 'true'
-    };
-    vManager.visionBuffer = videoStream.visionFromBody(req.body, vManager.visionBuffer);
-  } else if (mode === 'video') {
-    vManager.videoRecordSettings = {
-      device: req.body.videoDevice,
-      isRecording: false,
-      height: parseInt(req.body.height, 10),
-      width: parseInt(req.body.width, 10),
-      format: req.body.format,
-      bitrate: parseInt(req.body.bitrate, 10),
-      fps: parseInt(req.body.fps, 10),
-      rotation: parseInt(req.body.rotation, 10),
-      mediaDestination: safeMediaDestination,
-      customRTSPSource: req.body.customRTSPSource
-    };
-  } else if (mode === 'photo') {
-    vManager.stillSettings = {
-      device: req.body.stillDevice,
-      width: parseInt(req.body.stillWidth, 10),
-      height: parseInt(req.body.stillHeight, 10),
-      format: req.body.stillFormat,
-      mediaDestination: safeMediaDestination
-    };
-  }
+  // Map incoming request to the settings object used by videostream.js
+  const stream = videoStream.streamFromBody(req.body);
+  vManager.videoSettings = {
+    device: req.body.videoDevice,
+    height: parseInt(req.body.height, 10),
+    width: parseInt(req.body.width, 10),
+    format: req.body.format,
+    bitrate: parseInt(req.body.bitrate, 10),
+    fps: parseInt(req.body.fps, 10),
+    rotation: parseInt(req.body.rotation, 10),
+    transport: videoStream.transportFromBody(req.body),
+    streamWidth: stream.width,
+    streamHeight: stream.height,
+    streamFps: stream.fps,
+    useUDPIP: req.body.useUDPIP,
+    useUDPPort: parseInt(req.body.useUDPPort, 10),
+    useTimestamp: req.body.useTimestamp === true || req.body.useTimestamp === 'true',
+    mavStreamSelected: req.body.mavStreamSelected,
+    compression: req.body.compression,
+    mediaDestination: safeMediaDestination,
+    customRTSPSource: req.body.customRTSPSource,
+    recordLocally: req.body.recordLocally === true || req.body.recordLocally === 'true'
+  };
+  vManager.visionBuffer = videoStream.visionFromBody(req.body, vManager.visionBuffer);
 
-  // Persist the selected media destination and mode settings immediately.
+  // Persist the selected media destination and settings immediately.
   vManager.saveSettings();
 
   vManager.startCamera((err, result) => {
     res.setHeader('Content-Type', 'application/json');
     if (err) {
-      // Use %s for the mode variable so it is treated as data, not a format string
-      console.error(`Error starting camera in %s mode:`, mode, err);
+      console.error('Error starting camera:', err);
       return res.status(500).json({ error: err.message || err });
     }
     res.send(JSON.stringify({ ...result, error: null }));

@@ -8,7 +8,7 @@ import { Link } from 'react-router-dom';
 import IPAddressInput from './components/IPAddressInput.jsx';
 import {
   sizeKey, parseSize, rotatedSize, resolutionOptions, fitSize, divisorsOf, fitRate, cameraRates, capLabel, isEncodedCap,
-  compressionOptions
+  compressionOptions, defaultCap, defaultFps
 } from './components/video/visionOptions.js';
 
 import basePage from './basePage.jsx';
@@ -44,23 +44,12 @@ class VideoPage extends basePage {
       videoIsRecording: false,
       // Notification text to show when a photo or video file is saved
       notification: '',
-      currentVideoFile: '',
-      
-      // Still Photo State
-      stillDevices: [],
-      stillDeviceSelected: this.props.selectedStillDevice || '',
-      stillCaps: [],
-      stillCapSelected: this.props.selectedStillCap || '',
-      videoMediaDestination: this.props.videoMediaDestination || '',
-      stillMediaDestination: this.props.stillMediaDestination || '',
+      mediaDestination: this.props.mediaDestination || '',
       recordLocally: false,
 
       // Global state
       active: this.props.streamingStatus || false,
-      cameraMode: this.props.cameraMode || 'streaming', // Default to streaming mode; other options are 'photo', 'video'
       streamAddresses: [],
-      photoVideoAvailable: true, // Whether photo/video modes are available based on installed libraries
-      showOpenCVWarning: true, // Whether to show the OpenCV missing libraries warning
 
       // Video options
       rotations: [{ label: "0°", value: 0 }, { label: "90°", value: 90 }, { label: "180°", value: 180 }, { label: "270°", value: 270 }],
@@ -106,6 +95,35 @@ class VideoPage extends basePage {
 
   // The backend ends the restarts of a failed camera with active=false; the start and stop
   // responses own `active` while a request is in flight
+  // kind: 'photo', 'recording_started' or 'recording_saved'
+  handleFileSaved = (data) => {
+    const fname = data && (data.filename || data.file);
+    if (!fname) return;
+    const kind = data.kind || (/\.jpe?g$|\.png$/i.test(fname) ? 'photo' : 'recording_saved');
+    this.setState((state) => {
+      const text = kind === 'photo' ? `Photo saved to ${fname}`
+        : (kind === 'recording_started' ? `Recording started to ${fname}` : `Recording saved to ${fname}`);
+      if (kind === 'photo') return { notification: text };
+      const recording = kind === 'recording_started';
+      return {
+        notification: text,
+        videoIsRecording: recording,
+        pipelineStatus: state.pipelineStatus ? { ...state.pipelineStatus, recording } : state.pipelineStatus
+      };
+    });
+  }
+
+  // "Photo failed: ...", "Recording start failed: ..." and the like from the camera process
+  handleCameraFailure = (data) => {
+    if (data && data.message) this.setState({ error: data.message });
+  }
+
+  // The producer's STREAM status wins; before the first one the last known state is used
+  isRecording() {
+    const reported = this.state.pipelineStatus && this.state.pipelineStatus.recording;
+    return typeof reported === 'boolean' ? reported : this.state.videoIsRecording;
+  }
+
   handlePipelineStatus = (status) => this.setState((state) => (
     state.waiting || typeof status.active !== 'boolean'
       ? { pipelineStatus: status }
@@ -115,6 +133,8 @@ class VideoPage extends basePage {
   componentDidMount() {
     this.socket.on('VisionBufferStatus', this.handleVisionStatus);
     this.socket.on('CameraPipelineStatus', this.handlePipelineStatus);
+    this.socket.on('camera:filesaved', this.handleFileSaved);
+    this.socket.on('camera:failure', this.handleCameraFailure);
 
     // Fetch app root path
     fetch(`/api/approot`, { headers: { Authorization: `Bearer ${this.state.token}` } })
@@ -122,21 +142,14 @@ class VideoPage extends basePage {
       .then(data => {
         this.setState({
           appRoot: data.appRoot,
-          mediaRoot: data.mediaRoot,
-          photoMediaDestination: this.state.photoMediaDestination || '',
-          videoMediaDestination: this.state.videoMediaDestination || ''
+          mediaRoot: data.mediaRoot
         });
       })
       .catch(err => console.error('Failed to fetch app root:', err));
 
-    // Fetch both Video and Still device lists
-    Promise.all([
-      fetch(`/api/videodevices`, { headers: { Authorization: `Bearer ${this.state.token}` } }),
-      fetch(`/api/camera/still_devices`, { headers: { Authorization: `Bearer ${this.state.token}` } })
-    ])
-      .then(async ([videoRes, stillRes]) => {
-        const videoData = await videoRes.json();
-        const stillData = await stillRes.json();
+    fetch(`/api/videodevices`, { headers: { Authorization: `Bearer ${this.state.token}` } })
+      .then((videoRes) => videoRes.json())
+      .then((videoData) => {
 
         // --- Process Network Interfaces ---
         // Prefer a non-loopback interface as the default MAVLink video source IP,
@@ -147,17 +160,7 @@ class VideoPage extends basePage {
         // --- Process Video Data ---
         const vidDevs = videoData.devices || [];
 
-        // --- Process Still Data ---
-        const stillDevs = stillData.devices || [];
-        const selStillDev = stillData.selectedDevice || (stillDevs.length > 0 ? stillDevs[0] : null);
-        const stillCaps = selStillDev ? selStillDev.caps : [];
-        const selStillCap = stillData.selectedCap || (stillCaps.length > 0 ? stillCaps[0] : null);
-
-        // --- Check if photo/video modes are available ---
-        const capabilities = stillData.capabilities || { cv2: false, picamera2: false };
-        const photoVideoAvailable = capabilities.cv2; // cv2 is required for photo and video modes
-
-        // Stream, vision and compression settings saved for Streaming mode
+        // Stream, vision and compression settings saved for the camera
         const streamSel = videoData.streamingSelection || {};
         const vision = videoData.visionSettings || {};
         const compressionOptions = videoData.compressionOptions || DEFAULT_COMPRESSION_OPTIONS;
@@ -165,22 +168,7 @@ class VideoPage extends basePage {
         const compressionReplaced = !!compressionOptions.find(o => o.value === compression && o.disabled);
         if (compressionReplaced) compression = 'H264';
 
-        // If photo/video isn't available, force streaming mode
-        const cameraModeToUse = (!photoVideoAvailable && (videoData.cameraMode === 'photo' || videoData.cameraMode === 'video')) 
-          ? 'streaming' 
-          : (videoData.cameraMode || 'streaming');
-
-        // Streaming and Video Recording have independent saved settings on the
-        // backend - resolve each against the device list, then remember both
-        // for the session so switching the mode radio button later restores
-        // the other mode's own selection instead of resetting to the first
-        // device/cap (see handleCameraModeChange).
-        const streamingResolved = this.resolveModeSelection(videoData.streamingSelection, vidDevs);
-        const videoRecordResolved = this.resolveModeSelection(videoData.videoRecordSelection, vidDevs);
-        this._modeSelectionCache = { streaming: streamingResolved, video: videoRecordResolved };
-
-        const activeResolved = cameraModeToUse === 'video' ? videoRecordResolved : streamingResolved;
-
+        const activeResolved = this.resolveModeSelection(videoData.streamingSelection, vidDevs);
 
         this.setState({
           // Network
@@ -191,19 +179,12 @@ class VideoPage extends basePage {
           vidDeviceSelected: activeResolved.device,
           videoCaps: activeResolved.caps,
           vidCapSelected: activeResolved.cap,
-          videoIsRecording: videoData.selectedIsRecording || false,
-
-          // Still State
-          stillDevices: stillDevs,
-          stillDeviceSelected: selStillDev ? selStillDev.id : '',
-          stillCaps: stillCaps,
-          stillCapSelected: selStillCap ? this.getStillCapValue(selStillCap) : '',
+          // Before the first STREAM status the producer has not reported recording; Record on Start applies
+          videoIsRecording: videoData.selectedIsRecording ?? (!!videoData.active && activeResolved.recordLocally),
 
           // Common
           active: videoData.active || false,
-          cameraMode: cameraModeToUse,
           streamAddresses: videoData.streamAddresses || [],
-          photoVideoAvailable: photoVideoAvailable,
 
           // Options
           transportSelected: videoData.selectedTransport || (videoData.selectedUseUDP === true ? "RTP" : "RTSP"),
@@ -229,43 +210,13 @@ class VideoPage extends basePage {
           compressionOptions: compressionOptions,
           compressionReplaced: compressionReplaced,
 
-          videoMediaDestination: activeResolved.mediaDestination,
-          stillMediaDestination: stillData.stillMediaDestination || '',
+          mediaDestination: activeResolved.mediaDestination,
           customRTSPSource: videoData.customRTSPSource || '',
           recordLocally: activeResolved.recordLocally
         });
 
         if (videoData.selectedUseUDPIP) this.isMulticastUpdateIP(videoData.selectedUseUDPIP);
         this.loadDone();
-
-        // Open socket and listen for file saves
-        this.socket.on('camera:filesaved', (data) => {
-          const fname = data && (data.filename || data.file);
-          if (fname) {
-            // Store the filename in the state
-            this.setState(prevState => {
-              const isRecording = prevState.videoIsRecording;
-              const cameraMode = prevState.cameraMode;
-              let notification = '';
-
-              // Change the notification after recording is stopped
-              if (cameraMode === 'video') {
-                notification = isRecording
-                ? `Recording video to ${fname}`
-                : `Recorded video to ${fname}`
-              } else if (cameraMode === 'streaming') {
-                notification = `Recording stream locally to ${fname}`
-              } else {
-                notification = `Saved photo to ${fname}`
-              }
-
-              return {
-                currentVideoFile: fname,
-                notification: notification
-              };
-            });
-        }
-      });
       })
       .catch(err => {
         console.error("Error loading devices:", err);
@@ -277,24 +228,17 @@ class VideoPage extends basePage {
 // Disconnect the socket that listens for file save events
 componentWillUnmount() {
   if (this.socket) {
-    this.socket.off('camera:filesaved');
+    this.socket.off('camera:filesaved', this.handleFileSaved);
+    this.socket.off('camera:failure', this.handleCameraFailure);
     this.socket.off('VisionBufferStatus', this.handleVisionStatus);
     this.socket.off('CameraPipelineStatus', this.handlePipelineStatus);
   }
   if (super.componentWillUnmount) super.componentWillUnmount();
 }
 
-  // Helper to generate a unique string value for still caps (since they don't always have a 'value' property)
-  getStillCapValue(cap) {
-    if (!cap) return '';
-    if (cap.value) return cap.value;
-    return `${cap.width}x${cap.height}x${cap.format}`;
-  }
-
-  // Resolve a saved per-mode selection (backend's streamingSelection/
-  // videoRecordSelection) against the current device list, falling back to
-  // the first device/resolution/fps if nothing was saved yet or it no longer
-  // matches an available device/capability.
+  // Resolve the saved selection (backend's streamingSelection) against the current
+  // device list, falling back to the first device/resolution/fps if nothing was saved
+  // yet or it no longer matches an available device/capability.
   resolveModeSelection(selection, vidDevs) {
     const savedDeviceValue = selection?.selectedDevice ? selection.selectedDevice.value : null;
     let device = vidDevs.find(d => d.value === savedDeviceValue);
@@ -307,7 +251,7 @@ componentWillUnmount() {
     const caps = device.caps || [];
     const savedCapValue = selection?.selectedCap ? selection.selectedCap.value : null;
     let cap = caps.find(c => c.value === savedCapValue);
-    if (!cap && caps.length > 0) cap = caps[0];
+    if (!cap) cap = defaultCap(caps);
 
     const fpsOptions = cap ? (cap.fps || []) : [];
     const fpsMax = cap ? (cap.fpsmax || 0) : 0;
@@ -319,7 +263,7 @@ componentWillUnmount() {
       (fpsMax > 0 && savedFps >= 1 && savedFps <= fpsMax) ||
       (fpsMax === 0 && fpsOptions.some(f => String(f.value) === String(savedFps)))
     );
-    const fps = savedFpsIsValid ? savedFps : (fpsMax > 0 ? fpsMax : (fpsOptions.length > 0 ? fpsOptions[0].value : 30));
+    const fps = savedFpsIsValid ? savedFps : defaultFps(cap, caps);
 
     return {
       device: device.value,
@@ -335,71 +279,6 @@ componentWillUnmount() {
     };
   }
 
-  handleCameraModeChange = (event) => {
-    const newMode = event.target.value;
-    const prevMode = this.state.cameraMode;
-
-    // Streaming and Video Recording share the same device/cap/rotation/bitrate
-    // UI fields, but should not clobber each other's selection just because
-    // the user flipped the mode radio button. Remember the mode being left,
-    // then restore the target mode's last selection (seeded at load time from
-    // the backend's saved settings, and kept up to date as the user edits
-    // each mode) instead of resetting to the first device/cap.
-    this._modeSelectionCache = this._modeSelectionCache || {};
-    if (prevMode === 'streaming' || prevMode === 'video') {
-      this._modeSelectionCache[prevMode] = {
-        device: this.state.vidDeviceSelected,
-        caps: this.state.videoCaps,
-        cap: this.state.vidCapSelected,
-        fpsOptions: this.state.fpsOptions,
-        fpsMax: this.state.FPSMax,
-        fps: this.state.fpsSelected,
-        rotation: this.state.rotSelected,
-        bitrate: this.state.bitrate,
-        mediaDestination: this.state.videoMediaDestination,
-        recordLocally: this.state.recordLocally
-      };
-    }
-
-    const updates = { cameraMode: newMode };
-    const cached = (newMode === 'streaming' || newMode === 'video') ? this._modeSelectionCache[newMode] : null;
-
-    if (cached) {
-      updates.vidDeviceSelected = cached.device;
-      updates.videoCaps = cached.caps;
-      updates.vidCapSelected = cached.cap;
-      updates.fpsOptions = cached.fpsOptions;
-      updates.FPSMax = cached.fpsMax;
-      updates.fpsSelected = cached.fps;
-      updates.rotSelected = cached.rotation;
-      updates.bitrate = cached.bitrate;
-      updates.videoMediaDestination = cached.mediaDestination;
-      updates.recordLocally = !!cached.recordLocally;
-    } else if (newMode === 'video' || newMode === 'streaming') {
-      // No previous selection for this mode - default to the first available
-      // device/resolution/fps.
-      const firstVidDevice = this.state.videoDevices.length > 0 ? this.state.videoDevices[0] : null;
-      const firstCap = firstVidDevice && firstVidDevice.caps.length > 0 ? firstVidDevice.caps[0] : null;
-
-      updates.vidDeviceSelected = firstVidDevice ? firstVidDevice.value : '';
-      updates.videoCaps = firstVidDevice ? firstVidDevice.caps : [];
-      updates.vidCapSelected = firstCap ? firstCap.value : '';
-      updates.fpsOptions = firstCap ? (firstCap.fps || []) : [];
-      updates.FPSMax = firstCap ? (firstCap.fpsmax || 0) : 0;
-      updates.recordLocally = false;
-      updates.fpsSelected = updates.FPSMax > 0 ? updates.FPSMax : (updates.fpsOptions.length > 0 ? updates.fpsOptions[0].value : 30);
-    }
-    const device = updates.vidDeviceSelected !== undefined && this.state.videoDevices.find(d => d.value === updates.vidDeviceSelected);
-    if (device && device.encoders) {
-      updates.compressionOptions = compressionOptions(device.encoders);
-      if (updates.compressionOptions.some(o => o.value === this.state.compression && o.disabled)) {
-        updates.compression = 'H264';
-      }
-    }
-
-    this.setState(updates);
-  }
-
   // --- Video Device Handlers ---
   handleVideoDeviceChange = (event) => {
     const value = event.target.value;
@@ -407,12 +286,12 @@ componentWillUnmount() {
 
     if (device) {
       const newCaps = device.caps || [];
-      const defaultCap = newCaps.length > 0 ? newCaps[0] : null;
+      const newDefaultCap = defaultCap(newCaps);
 
       // Recalculate FPS
-      const newFpsOpts = defaultCap ? defaultCap.fps : [];
-      const newFpsMax = defaultCap ? defaultCap.fpsmax : 0;
-      const newFps = newFpsMax > 0 ? newFpsMax : (newFpsOpts.length > 0 ? newFpsOpts[0].value : 30);
+      const newFpsOpts = newDefaultCap ? newDefaultCap.fps : [];
+      const newFpsMax = newDefaultCap ? newDefaultCap.fpsmax : 0;
+      const newFps = defaultFps(newDefaultCap, newCaps);
 
       // Encoder labels differ per device (e.g. v4l2h264enc for CSI, x264 for USB on a Pi 4)
       const newCompressionOptions = device.encoders ? compressionOptions(device.encoders) : this.state.compressionOptions;
@@ -421,7 +300,7 @@ componentWillUnmount() {
       this.setState({
         vidDeviceSelected: value,
         videoCaps: newCaps,
-        vidCapSelected: defaultCap ? defaultCap.value : '',
+        vidCapSelected: newDefaultCap ? newDefaultCap.value : '',
         FPSMax: newFpsMax,
         fpsOptions: newFpsOpts,
         fpsSelected: newFps,
@@ -430,7 +309,7 @@ componentWillUnmount() {
       });
 
       // Auto-set compression if H264 native
-      if (defaultCap && defaultCap.format === "video/x-h264") {
+      if (newDefaultCap && newDefaultCap.format === "video/x-h264") {
         this.setState({ compression: 'H264' });
       }
     }
@@ -466,29 +345,6 @@ componentWillUnmount() {
         this.setState({ compression: 'H264' });
       }
     }
-  }
-
-  isH264CapsSelected() {
-    const selectedCap = this.state.videoCaps.find(c => c.value === this.state.vidCapSelected);
-    return selectedCap && selectedCap.format === "video/x-h264";
-  }
-
-  handleStillDeviceChange = (event) => {
-    const id = event.target.value;
-    const device = this.state.stillDevices.find(d => d.id === id);
-
-    if (device) {
-      const newCaps = device.caps || [];
-      this.setState({
-        stillDeviceSelected: id,
-        stillCaps: newCaps,
-        stillCapSelected: newCaps.length > 0 ? this.getStillCapValue(newCaps[0]) : ''
-      });
-    }
-  }
-
-  handleStillCapChange = (event) => {
-    this.setState({ stillCapSelected: event.target.value });
   }
 
   handleRotChange = (event) => {
@@ -530,16 +386,6 @@ componentWillUnmount() {
     this.setState({ useUDPPort: event.target.value });
   }
 
-  handleFPSChange = (event) => {
-    //bitrate spinner new value
-    this.setState({ fpsSelected: event.target.value });
-  }
-
-  handleFPSChangeSelect = (event) => {
-    //fps dropdown new selected value
-    this.setState({ fpsSelected: event.target.value });
-  }
-
   handleTimestampChange = () => {
     //use timestamp new value
     this.setState({ timestamp: !this.state.timestamp });
@@ -555,174 +401,96 @@ componentWillUnmount() {
     this.setState({ mavStreamSelected: event.target.value });
   }
 
-  handleMediaDestinationChange = (event, mode) => {
-    // Update media destination paths for photos and videos. Streaming's
-    // local-recording destination shares the same field/cache slot as Video
-    // Recording's (see the mode-selection cache in handleCameraModeChange).
-    if (mode === 'video' || mode === 'streaming') {
-      this.setState({ videoMediaDestination: event.target.value });
-    } else {
-      this.setState({ stillMediaDestination: event.target.value });
-    }
+  handleMediaDestinationChange = (event) => {
+    this.setState({ mediaDestination: event.target.value });
   }
 
   handleRecordLocallyChange = () => {
     this.setState({ recordLocally: !this.state.recordLocally });
   }
 
-  handleCaptureStill = () => {
-    if (!this.state.active || this.state.cameraMode !== 'photo') {
-      this.setState({ error: "Camera must be active in Photo Mode." });
-      return;
-    }
+  // POST to a camera command endpoint; the server error text is shown when it fails
+  postCameraCommand(url, failureText, body = null) {
     this.setState({ waiting: true, error: null });
-    fetch('/api/capturestillphoto', {
+    return fetch(url, {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${this.state.token}` }
+      headers: body
+        ? { 'Authorization': `Bearer ${this.state.token}`, 'Content-Type': 'application/json' }
+        : { 'Authorization': `Bearer ${this.state.token}` },
+      ...(body ? { body: JSON.stringify(body) } : {})
     })
-      .then(res => { if (!res.ok) throw new Error("Capture failed"); })
-      .catch(err => this.setState({ error: err.message }))
-      .finally(() => this.setState({ waiting: false }));
-  }
-
-  handleToggleVideoRecording = () => {
-    if (!this.state.active || this.state.cameraMode !== 'video') {
-      this.setState({ error: "Camera must be active in Video Mode." });
-      return;
-    }
-    this.setState({ waiting: true, error: null });
-
-    fetch('/api/togglevideorecording', {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${this.state.token}` }
-    })
-      .then(res => { if (!res.ok) throw new Error("Toggle recording failed"); })
-      .then(() => {
-        // Toggle the recording state
-        this.setState(prevState => {
-          const starting = !prevState.videoIsRecording;
-          let newNotification = prevState.notification;
-          if (starting) {
-            // Display an interim notification until the filename is available
-            newNotification = 'Starting video recording...';
-          } else if (prevState.currentVideoFile){
-            // Change the notification to display the filename after recording was stopped
-              newNotification = `Recorded video to ${prevState.currentVideoFile}`;            
-          } else {
-              newNotification = 'Video recording stopped';
-          }
-        return {
-          videoIsRecording: starting,
-          currentVideoFile: starting ? '' : prevState.currentVideoFile,
-          notification: newNotification
-        };
-        });
+      .then(async (res) => {
+        if (res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || failureText);
       })
       .catch(err => this.setState({ error: err.message }))
       .finally(() => this.setState({ waiting: false }));
   }
 
+  handleCaptureStill = () => this.postCameraCommand('/api/capturestillphoto', 'Capture failed');
+
+  handleToggleStream = () => this.postCameraCommand('/api/camera/stream', 'Stream command failed', { on: !this.isStreaming() });
+
+  isStreaming() {
+    return !(this.state.pipelineStatus && this.state.pipelineStatus.streaming === false);
+  }
+
+  handleToggleVideoRecording = () => this.postCameraCommand('/api/togglevideorecording', 'Toggle recording failed');
+
   handleStartCamera = () => {
-    const {
-      cameraMode, vidDeviceSelected, vidCapSelected, videoCaps, videoDevices,
-      stillDeviceSelected, stillCapSelected, stillCaps, stillDevices
-    } = this.state;
+    const { vidDeviceSelected, vidCapSelected, videoDevices } = this.state;
 
     this.setState({ waiting: true, error: null });
 
-    let body = {
-      cameraMode: cameraMode,
-      useCameraHeartbeat: this.state.enableCameraHeartbeat
-    };
-
     try {
-      if (cameraMode === 'streaming') {
-        // Streaming mode: use videoDevices
-        // 1. Find the device
-        const device = videoDevices.find(d => d.value === vidDeviceSelected);
+      // 1. Find the device
+      const device = videoDevices.find(d => d.value === vidDeviceSelected);
 
-        // SAFETY CHECK: If device isn't found
-        if (!device) {
-          throw new Error("Video device not found. Please select a device from the list.");
-        }
-
-        // 2. Find the resolution (capability)
-        const capsObj = device.caps.find(c => c.value === vidCapSelected);
-
-        // SAFETY CHECK: If resolution isn't found
-        if (!capsObj) {
-          throw new Error("Selected resolution is not valid for this device. Please select a Resolution.");
-        }
-
-        const model = this.getStreamingModel();
-        const streamSize = model.passthrough || model.streamSizeValue === 'camera' ? null : parseSize(model.streamSizeValue);
-        const visSize = parseSize(model.visSizeValue);
-
-        body = {
-          ...body,
-          videoDevice: vidDeviceSelected,
-          height: capsObj.height,
-          width: capsObj.width,
-          format: capsObj.format,
-          rotation: model.rotation,
-          fps: model.isIP ? parseInt(this.state.fpsSelected) : model.camFps, // Make sure FPS is an integer
-          bitrate: parseInt(this.state.bitrate), // Make sure bitrate is an integer
-          transport: this.state.transportSelected,
-          streamWidth: streamSize ? streamSize[0] : null,
-          streamHeight: streamSize ? streamSize[1] : null,
-          streamFps: model.passthrough || model.streamRate === model.camFps ? null : model.streamRate,
-          visionEnabled: this.state.visEnabled,
-          visionWidth: visSize ? visSize[0] : undefined,
-          visionHeight: visSize ? visSize[1] : undefined,
-          visionFps: model.visRate,
-          visionFormat: this.state.visFormat,
-          useUDPIP: this.state.useUDPIP,
-          useUDPPort: this.state.useUDPPort,
-          useTimestamp: this.state.timestamp,
-          mavStreamSelected: this.state.mavStreamSelected,
-          compression: this.state.compression,
-          customRTSPSource: this.state.customRTSPSource,
-          recordLocally: this.state.recordLocally,
-          mediaDestination: this.state.videoMediaDestination
-        };
-
-      } else if (cameraMode === 'video') {
-        // Video recording mode now uses videoDevices instead of stillDevices
-        const device = videoDevices.find(d => d.value === vidDeviceSelected);
-        if (!device) throw new Error("Video device not found. Please select a device from the list.");
-
-        const capObj = device.caps.find(c => c.value === vidCapSelected);
-        if (!capObj) throw new Error("Selected resolution is not valid for this device.");
-
-        body = {
-          ...body,
-          videoDevice: vidDeviceSelected,
-          height: capObj.height,
-          width: capObj.width,
-          format: capObj.format,
-          rotation: this.state.rotSelected,
-          fps: parseInt(this.state.fpsSelected),
-          bitrate: parseInt(this.state.bitrate),
-          mediaDestination: this.state.videoMediaDestination
-        };
-
-      } else if (cameraMode === 'photo') {
-
-        const device = stillDevices.find(d => d.id === stillDeviceSelected);
-        if (!device) throw new Error("Photo device not found.");
-
-        const capObj = stillCaps.find(c => this.getStillCapValue(c) === stillCapSelected);
-        if (!capObj) throw new Error("Photo resolution not valid.");
-
-        body = {
-          ...body,
-          stillDevice: stillDeviceSelected,
-          stillWidth: capObj.width,
-          stillHeight: capObj.height,
-          stillFormat: capObj.format,
-          mediaDestination: this.state.stillMediaDestination
-        };
+      // SAFETY CHECK: If device isn't found
+      if (!device) {
+        throw new Error("Video device not found. Please select a device from the list.");
       }
+
+      // 2. Find the resolution (capability)
+      const capsObj = device.caps.find(c => c.value === vidCapSelected);
+
+      // SAFETY CHECK: If resolution isn't found
+      if (!capsObj) {
+        throw new Error("Selected resolution is not valid for this device. Please select a Resolution.");
+      }
+
+      const model = this.getStreamingModel();
+      const streamSize = model.passthrough || model.streamSizeValue === 'camera' ? null : parseSize(model.streamSizeValue);
+      const visSize = parseSize(model.visSizeValue);
+
+      const body = {
+        useCameraHeartbeat: this.state.enableCameraHeartbeat,
+        videoDevice: vidDeviceSelected,
+        height: capsObj.height,
+        width: capsObj.width,
+        format: capsObj.format,
+        rotation: model.rotation,
+        fps: model.isIP ? parseInt(this.state.fpsSelected) : model.camFps, // Make sure FPS is an integer
+        bitrate: parseInt(this.state.bitrate), // Make sure bitrate is an integer
+        transport: this.state.transportSelected,
+        streamWidth: streamSize ? streamSize[0] : null,
+        streamHeight: streamSize ? streamSize[1] : null,
+        streamFps: model.passthrough || model.streamRate === model.camFps ? null : model.streamRate,
+        visionEnabled: this.state.visEnabled,
+        visionWidth: visSize ? visSize[0] : undefined,
+        visionHeight: visSize ? visSize[1] : undefined,
+        visionFps: model.visRate,
+        visionFormat: this.state.visFormat,
+        useUDPIP: this.state.useUDPIP,
+        useUDPPort: this.state.useUDPPort,
+        useTimestamp: this.state.timestamp,
+        mavStreamSelected: this.state.mavStreamSelected,
+        compression: this.state.compression,
+        customRTSPSource: this.state.customRTSPSource,
+        recordLocally: this.state.recordLocally,
+        mediaDestination: this.state.mediaDestination
+      };
 
       console.log("Starting camera with:", body);
 
@@ -741,7 +509,7 @@ componentWillUnmount() {
           this.setState({
             active: data.active,
             streamAddresses: data.addresses || [],
-            videoIsRecording: false
+            videoIsRecording: this.state.recordLocally
           });
 
           // Re-fetch devices to update status if necessary
@@ -766,11 +534,6 @@ componentWillUnmount() {
   handleStopCamera = () => {
     this.setState({ waiting: true, error: null });
 
-    // Before stopping the camera, check if it's chandleStopCameraurrently recording
-    const wasRecording = this.state.videoIsRecording;
-    const lastFile = this.state.currentVideoFile;
-
-
     fetch('/api/camera/stop', {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${this.state.token}` }
@@ -781,17 +544,14 @@ componentWillUnmount() {
           active: data.active,
           streamAddresses: [],
           videoIsRecording: false,
-          // If the camera was recording, update the notification
-          notification: (wasRecording && lastFile)
-            ? `Recorded video to ${lastFile}`
-            : this.state.notification
+          notification: ''
         });
       })
       .catch(err => this.setState({ error: err.message }))
       .finally(() => this.setState({ waiting: false }));
   }
 
-  // Options and effective values of the Streaming mode sections for the selected camera mode
+  // Options and effective values of the Camera, Stream and Onboard Vision Output sections
   getStreamingModel() {
     const { videoCaps, vidCapSelected, rotSelected, fpsSelected, streamSize, streamFps, visSize, visFps, visFormat } = this.state;
     const isIP = this.isrtspSourceSelected();
@@ -896,16 +656,14 @@ componentWillUnmount() {
   }
 
   renderCameraSection(model) {
-    const { active, videoCaps, vidCapSelected, videoDevices, cameraMode } = this.state;
+    const { active, videoCaps, vidCapSelected, videoDevices } = this.state;
     return (
       <Accordion.Item eventKey="cam">
         <Accordion.Header>Camera</Accordion.Header>
         <Accordion.Body>
           <Row label="Video Device">
             <Form.Select disabled={active} onChange={this.handleVideoDeviceChange} value={this.state.vidDeviceSelected}>
-              {videoDevices
-                .filter(d => !(cameraMode === 'video' && d.value.startsWith('rtspsource')))
-                .map((d, idx) => <option key={idx} value={d.value}>{d.label}</option>)}
+              {videoDevices.map((d, idx) => <option key={idx} value={d.value}>{d.label}</option>)}
             </Form.Select>
           </Row>
           {model.isIP ? (
@@ -990,7 +748,7 @@ componentWillUnmount() {
           )}
           <p>Media destination folder (an optional relative sub-folder inside: <i>{this.state.mediaRoot}/</i>)</p>
           <Row label="Media Destination">
-            <Form.Control disabled={active} type="text" value={this.state.videoMediaDestination} placeholder="e.g., flight_01" onChange={(e) => this.handleMediaDestinationChange(e, 'streaming')} />
+            <Form.Control disabled={active} type="text" value={this.state.mediaDestination} placeholder="e.g., flight_01" onChange={this.handleMediaDestinationChange} />
           </Row>
           <Row label="Record on Start">
             <Form.Check type="checkbox" disabled={active} onChange={this.handleRecordLocallyChange} checked={this.state.recordLocally} />
@@ -1057,8 +815,8 @@ componentWillUnmount() {
           <Row label="Enable camera heartbeats" labelCols={5}>
             <Form.Check type="checkbox" disabled={active} checked={this.state.enableCameraHeartbeat} onChange={this.handleUseCameraHeartbeatChange} />
           </Row>
-          {/* Show Source IP only if Heartbeat Enabled AND Streaming Mode AND RTSP (Server) mode */}
-          {(this.state.enableCameraHeartbeat && this.state.cameraMode === 'streaming' && this.state.transportSelected === 'RTSP') && (
+          {/* Show Source IP only if Heartbeat Enabled AND RTSP (Server) mode */}
+          {(this.state.enableCameraHeartbeat && this.state.transportSelected === 'RTSP') && (
             <Row label="Video source IP Address" labelCols={5}>
               <Form.Select disabled={active} onChange={this.handleMavStreamChange} value={this.state.mavStreamSelected}>
                 {this.state.ifaces.map((ip, i) => <option key={i} value={ip}>{ip}</option>)}
@@ -1070,81 +828,6 @@ componentWillUnmount() {
     );
   }
 
-  // Video Recording and Photo modes, unchanged apart from the shared sections
-  renderLegacySections() {
-    const { active, cameraMode } = this.state;
-    const isVideo = cameraMode === 'video';
-    return (
-      <>
-        <p>Media destination folder (an optional relative sub-folder inside: <i>{this.state.mediaRoot}/</i>)</p>
-        <Accordion defaultActiveKey={['config']} alwaysOpen>
-          <Accordion.Item eventKey="config">
-            <Accordion.Header>Configuration</Accordion.Header>
-            <Accordion.Body>
-              {isVideo && (
-                <>
-                  <Row label="Video Device">
-                    <Form.Select disabled={active} onChange={this.handleVideoDeviceChange} value={this.state.vidDeviceSelected}>
-                      {this.state.videoDevices
-                        .filter(d => !d.value.startsWith('rtspsource'))
-                        .map((d, idx) => <option key={idx} value={d.value}>{d.label}</option>)}
-                    </Form.Select>
-                  </Row>
-                  <Row label="Resolution">
-                    <Form.Select disabled={active} onChange={this.handleVideoResChange} value={this.state.vidCapSelected}>
-                      {this.state.videoCaps.map((c, idx) => <option key={idx} value={c.value}>{c.width}x{c.height} ({c.format})</option>)}
-                    </Form.Select>
-                  </Row>
-                  <Row label="Rotation">
-                    <Form.Select disabled={active || this.isH264CapsSelected()} onChange={this.handleRotChange} value={this.state.rotSelected}>
-                      {this.state.rotations.map((r, i) => <option key={i} value={r.value}>{r.label}</option>)}
-                    </Form.Select>
-                  </Row>
-                  <Row label="Max Bitrate">
-                    <Form.Control disabled={active || this.isH264CapsSelected()} type="number" min="50" max="50000" step="100" onChange={this.handleBitrateChange} value={this.state.bitrate} style={{ width: '100px', display: 'inline-block' }} /> kbps
-                  </Row>
-                  <Row label="Framerate">
-                    {this.state.FPSMax === 0 ? (
-                      <Form.Select disabled={active} value={this.state.fpsSelected} onChange={this.handleFPSChange}>
-                        {this.state.fpsOptions.map((f, i) => <option key={i} value={f.value}>{f.label}</option>)}
-                      </Form.Select>
-                    ) : (
-                      <>
-                        <Form.Control disabled={active} type="number" min="1" max={this.state.FPSMax} onChange={this.handleFPSChange} value={this.state.fpsSelected} style={{ width: '80px', display: 'inline-block' }} />
-                        <span> fps (max: {this.state.FPSMax})</span>
-                      </>
-                    )}
-                  </Row>
-                  <Row label="Media Destination">
-                    <Form.Control disabled={active} type="text" onChange={(e) => this.handleMediaDestinationChange(e, 'video')} value={this.state.videoMediaDestination} placeholder="e.g., flight_01" />
-                  </Row>
-                </>
-              )}
-              {cameraMode === 'photo' && (
-                <>
-                  <Row label="Photo Device">
-                    <Form.Select disabled={active} onChange={this.handleStillDeviceChange} value={this.state.stillDeviceSelected}>
-                      {this.state.stillDevices.map((d, i) => <option key={i} value={d.id}>{d.type}: {d.card_name}</option>)}
-                    </Form.Select>
-                  </Row>
-                  <Row label="Resolution">
-                    <Form.Select disabled={active} onChange={this.handleStillCapChange} value={this.state.stillCapSelected}>
-                      {this.state.stillCaps.map((c, i) => <option key={i} value={this.getStillCapValue(c)}>{c.width}x{c.height} ({c.format})</option>)}
-                    </Form.Select>
-                  </Row>
-                  <Row label="Media Destination">
-                    <Form.Control disabled={active} type="text" onChange={(e) => this.handleMediaDestinationChange(e, 'photo')} value={this.state.stillMediaDestination} placeholder="e.g., flight_01" />
-                  </Row>
-                </>
-              )}
-            </Accordion.Body>
-          </Accordion.Item>
-          {this.renderMavlinkSection()}
-        </Accordion>
-      </>
-    );
-  }
-
   renderStreamingStatus(model) {
     const { active, transportSelected, pipelineStatus, visEnabled, visionStatus } = this.state;
     const pipeline = pipelineStatus || {};
@@ -1152,12 +835,13 @@ componentWillUnmount() {
     const restarting = !!pipeline.restarting;
     const clients = pipeline.clients ?? 0;
     const effStream = model.streamSizeValue === 'camera' ? (model.cameraSize ? sizeKey(model.cameraSize) : 'source') : model.streamSizeValue;
+    // streaming: false after MAVLink VIDEO_STOP_STREAMING
     const streamDesc = transportSelected === 'off' ? 'Stream off'
+      : pipeline.streaming === false ? `Stream: ${transportSelected}, stopped`
       : transportSelected === 'RTSP'
         ? `Stream: RTSP, ${clients} ${clients === 1 ? 'client' : 'clients'}, ${model.passthrough ? 'source passthrough' : `${effStream} @ ${model.streamRate} fps, ${this.state.compression === 'H265' ? 'H.265' : 'H.264'}`}`
         : `Stream: RTP to ${this.state.useUDPIP}:${this.state.useUDPPort}`;
-    // Before the first STREAM line the producer has not reported recording
-    const recording = pipeline.recording ?? this.state.recordLocally;
+    const recording = this.isRecording();
     const delaySeconds = Math.ceil((pipeline.restartInMs || 0) / 1000);
 
     return (
@@ -1194,119 +878,58 @@ componentWillUnmount() {
   }
 
   renderContent() {
-    const { active, cameraMode, waiting } = this.state;
-    const isStreaming = cameraMode === 'streaming';
-    const isVideo = cameraMode === 'video';
-    const isPhoto = cameraMode === 'photo';
+    const { active, waiting } = this.state;
     const model = this.getStreamingModel();
+    const recording = this.isRecording();
 
     return (
       <Form style={{ width: 600 }}>
         <p>Locally saved photos and videos can be viewed or deleted from the <Link to="/flightlogs">Flight Logs and Media</Link> page.</p>
-        <p>Use CAMn_TYPE=6 (MAVLinkCamV2) with Photo or Video Recording mode to allow ArduPilot to
-          trigger the camera.
-        </p>
+        <p>Use CAMn_TYPE=6 (MAVLinkCamV2) to allow ArduPilot to trigger photos and recording.</p>
 
-        {/* Camera Mode Selection */}
-        <div className="form-group row" style={{ marginBottom: '15px' }}>
-          <label className="col-sm-4 col-form-label">Camera Mode</label>
-          <div className="col-sm-8">
-            <Form.Check
-              inline
-              type="radio"
-              label="Streaming"
-              name="cameramode"
-              value="streaming"
-              disabled={active}
-              onChange={this.handleCameraModeChange}
-              checked={isStreaming}
-            />
-            <Form.Check
-              inline
-              type="radio"
-              label="Photo"
-              name="cameramode"
-              value="photo"
-              disabled={active || !this.state.photoVideoAvailable}
-              onChange={this.handleCameraModeChange}
-              checked={isPhoto}
-            />
-            <Form.Check
-              inline
-              type="radio"
-              label="Video Recording"
-              name="cameramode"
-              value="video"
-              disabled={active || !this.state.photoVideoAvailable}
-              onChange={this.handleCameraModeChange}
-              checked={isVideo}
-            />
-          </div>
-        </div>
-
-        {!this.state.photoVideoAvailable && this.state.showOpenCVWarning && (
-          <div className="alert alert-warning" role="alert" style={{ marginBottom: '15px' }}>
-            <strong>Photo and Video modes unavailable:</strong> OpenCV is not installed on this system. Only Streaming mode is available.
-            <Button variant="link" onClick={() => this.setState({ showOpenCVWarning: false })} style={{ marginLeft: '8px', padding: 0 }}>Dismiss</Button>
-          </div>
-        )}
-
-        {isStreaming ? (
-          <Accordion defaultActiveKey={['cam', 'stream', 'vis']} alwaysOpen>
-            {this.renderCameraSection(model)}
-            {this.renderStreamSection(model)}
-            {this.renderVisionSection(model)}
-            {this.renderMavlinkSection()}
-          </Accordion>
-        ) : this.renderLegacySections()}
+        <Accordion defaultActiveKey={['cam', 'stream', 'vis']} alwaysOpen>
+          {this.renderCameraSection(model)}
+          {this.renderStreamSection(model)}
+          {this.renderVisionSection(model)}
+          {this.renderMavlinkSection()}
+        </Accordion>
 
         {/* --- Control Buttons --- */}
         <div style={{ marginTop: '15px', display: 'flex', justifyContent: 'center' }}>
           <div style={{ width: '600px', textAlign: 'center' }}>
-
-            {/* Take Photo Button */}
-            {active && isPhoto && (
-              <Button onClick={this.handleCaptureStill} variant="secondary" disabled={waiting} style={{ marginRight: '10px', marginBottom: '10px' }}>
-                Take Photo
-              </Button>
+            {active && (
+              <>
+                <Button onClick={this.handleCaptureStill} variant="secondary" disabled={waiting} style={{ marginRight: '10px', marginBottom: '10px' }}>
+                  Take Photo
+                </Button>
+                <Button onClick={this.handleToggleVideoRecording} variant={recording ? 'warning' : 'secondary'} disabled={waiting} style={{ marginRight: '10px', marginBottom: '10px' }}>
+                  {recording ? 'Stop Recording' : 'Start Recording'}
+                </Button>
+                {this.state.transportSelected !== 'off' && (
+                  <Button onClick={this.handleToggleStream} variant={this.isStreaming() ? 'secondary' : 'warning'} disabled={waiting} style={{ marginRight: '10px', marginBottom: '10px' }}>
+                    {this.isStreaming() ? 'Stop Stream' : 'Start Stream'}
+                  </Button>
+                )}
+              </>
             )}
 
-            {/* Toggle Recording Button */}
-            {active && isVideo && (
-              <Button onClick={this.handleToggleVideoRecording} variant="secondary" disabled={waiting} style={{ marginRight: '10px', marginBottom: '10px' }}>
-                {this.state.videoIsRecording ? 'Stop Recording' : 'Start Recording'}
-              </Button>
-            )}
-
-            {/* Main Start/Stop Button */}
             <Button onClick={active ? this.handleStopCamera : this.handleStartCamera} disabled={waiting} className="btn btn-primary" style={{ marginBottom: '10px' }}>
-              {waiting ? 'Processing...' : (isStreaming
-                ? (active ? 'Stop Camera' : 'Start Camera')
-                : (active
-                  ? `Stop ${isPhoto ? 'Photo Mode' : 'Video Mode'}`
-                  : `Start ${isPhoto ? 'Photo Mode' : 'Video Mode'}`
-                )
-              )}
+              {waiting ? 'Processing...' : (active ? 'Stop Camera' : 'Start Camera')}
             </Button>
-            {/* Photo/video taken notification text box */}
+
             {this.state.notification && (
-              <div
-                className={`alert ${this.state.videoIsRecording ? 'alert-warning' : 'alert-info'}`}
-                role="alert"
-                style={{ marginBottom: '0px' }}
-              >
+              <Alert variant={recording ? 'warning' : 'info'} dismissible onClose={() => this.setState({ notification: '' })}>
                 {this.state.notification}
-                <Button variant="link" onClick={() => this.setState({ notification: '' })} style={{ marginLeft: '8px', padding: 0 }}>Dismiss</Button>
-              </div>
+              </Alert>
             )}
           </div>
           <br />
         </div>
 
-        {isStreaming && this.renderStreamingStatus(model)}
+        {this.renderStreamingStatus(model)}
 
-        {/* --- Connection Strings (Streaming Only) --- */}
-        {active && isStreaming && !(this.state.pipelineStatus && this.state.pipelineStatus.restarting) && (
+        {/* --- Connection Strings --- */}
+        {active && !(this.state.pipelineStatus && this.state.pipelineStatus.restarting) && (
           <>
             <br />
             <h3>Connection strings for video stream</h3>

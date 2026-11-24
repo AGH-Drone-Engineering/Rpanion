@@ -1,4 +1,5 @@
-"""Persistent camera pipeline: valves, RTSP client counting, vision ring, errors and status."""
+"""Persistent camera pipeline: valves, RTSP client counting, vision ring, photos, recording, errors and status."""
+import collections
 import os
 import signal
 import subprocess
@@ -14,7 +15,9 @@ gi.require_version("GstVideo", "1.0")
 from gi.repository import GLib, Gst, GstVideo  # noqa: E402
 
 from . import branches as br  # noqa: E402
+from . import commands  # noqa: E402
 from . import decoders  # noqa: E402
+from . import photo  # noqa: E402
 from . import status  # noqa: E402
 from rpanion_vision import CtlServer, PixelFormat, RingWriter  # noqa: E402
 from rpanion_vision.layout import DEFAULT_CTL_PATH, DEFAULT_PATH  # noqa: E402
@@ -30,6 +33,12 @@ DISK_CHECK_S = 5
 # and NULL together stay within SHUTDOWN_BUDGET_S
 SHUTDOWN_BUDGET_S = 4.0
 SHUTDOWN_EOS_MS = 2000
+# left of the budget for the control socket and NULL after the loop
+SHUTDOWN_TEARDOWN_S = 0.5
+# record branch NULL and removal after its EOS or detach timeout
+DETACH_NULL_S = 0.3
+# photos already in the writer at SIGTERM
+PHOTO_DRAIN_S = 2.0
 TEARDOWN_TIMEOUT = 2.0
 TEARDOWN_MIN_S = 0.3
 # No source buffer for this long while PLAYING exits for a restart (docs/video.md, Process safeguards)
@@ -41,6 +50,10 @@ VISION_STABLE_S = 60.0
 # The relay media is created on DESCRIBE/SETUP and only plays after PLAY
 CLIENT_KEYFRAME_DELAYS_MS = (100, 500, 1500)
 FPS_SAMPLE_FRAMES = 30
+PHOTO_TIMEOUT_S = 5.0
+# encoded sources: the decoder waits for the camera's next keyframe (GOP up to ~4 s)
+PHOTO_ENCODED_TIMEOUT_S = 10.0
+PHOTO_LINGER_MS = 2000
 FPS_SAMPLE_NS = 3 * Gst.SECOND
 
 GST_FORMATS = {"NV12": GstVideo.VideoFormat.NV12, "GRAY8": GstVideo.VideoFormat.GRAY8,
@@ -56,8 +69,11 @@ class ProducerConfig(NamedTuple):
     vision_path: str = DEFAULT_PATH
     vision_ctl_path: str = DEFAULT_CTL_PATH
     info: Optional[dict] = None
-    disk_ok: Optional[Callable[[], bool]] = None
+    # disk_ok(directory): enough free space to record or take a photo there
+    disk_ok: Optional[Callable[[str], bool]] = None
     find: Optional[Callable] = None
+    # control-socket record start
+    media_dir: Optional[str] = None
 
 
 def caps_fields(caps: Gst.Caps) -> dict:
@@ -83,6 +99,16 @@ def _structure_fields(s) -> dict:
     if ok and num > 0 and den > 0:
         f["fps"] = int(round(num / den))
     return f
+
+
+def record_path(directory: str) -> str:
+    """RPN%Y%m%d_%H%M%S.mp4 in directory; a suffix when that name is taken."""
+    base = os.path.join(directory, time.strftime("RPN%Y%m%d_%H%M%S"))
+    path, n = base + ".mp4", 0
+    while os.path.exists(path):
+        n += 1
+        path = "{0}_{1}.mp4".format(base, n)
+    return path
 
 
 def local_addresses() -> List[str]:
@@ -150,7 +176,6 @@ class Producer:
         self.readers = 0
         self.op_open = False
         self.vis_open = False
-        self.recording = False
         self.vision_error: Optional[str] = None
         self.fps_note: Optional[str] = None
         self.vision_fps = cfg.vision.fps if cfg.vision else None
@@ -178,6 +203,31 @@ class Producer:
         self._vision_attached_at = 0.0
         self._vision_retry_timer = None
         self._bus_watch = False
+        self.record_path: Optional[str] = cfg.record.location if cfg.record else None
+        self.media_dir: Optional[str] = cfg.media_dir or (os.path.dirname(cfg.record.location) if cfg.record else None)
+        self._record_stopping = False
+        self._record_stop_end: Optional[float] = None
+        # stream on/off command; recording keeps valve_op open either way
+        self.streaming = True
+        self.out_gate: Optional[br.KeyframeGate] = None
+        self._out_open = True
+        self._disk_timer = None
+        self.photos = photo.PhotoQueue()
+        self.photo_writer: Optional[photo.PhotoWriter] = None
+        self.photo_error: Optional[str] = None
+        self.photo_decoder: Optional[decoders.Decoder] = None
+        self._photo_tried: List[str] = []
+        self._photo_decoded = False
+        self._photo_detaching = False
+        self._photo_linger = None
+        self.photos_saved = 0
+        # submitted to the writer and not yet answered
+        self._photos_writing = 0
+        self._photos_lock = threading.Lock()
+        self._commands = collections.deque()
+        self._commands_lock = threading.Lock()
+        self._commands_scheduled = False
+        self.stdin_reader: Optional[commands.LineReader] = None
 
     # ---- helpers ---------------------------------------------------------
     def log(self, msg: str):
@@ -243,7 +293,8 @@ class Producer:
                 watch = dec.get_static_pad("sink").get_peer() or watch
         watch.add_probe(Gst.PadProbeType.BUFFER, self._count_source_buffer)
 
-        if cfg.stream is not None and (cfg.stream.transport != "off" or cfg.record is not None):
+        if cfg.stream is not None:
+            # with transport off valve_op opens only while recording
             self._build_stream()
         if cfg.vision is not None:
             if cfg.source.fps:
@@ -251,6 +302,15 @@ class Producer:
                 self.info["buffer"] = dict(self.info.get("buffer") or {}, fps=self.vision_fps)
             self._build_vision_ring()
             self._build_vision()
+        if self.gate is not None:
+            self.gate.force = self.photos.waiting
+        self.photo_writer = photo.PhotoWriter(self._on_photo_written)
+        if cfg.source.kind != "encoded":
+            try:
+                self._build_photo()
+            except (RuntimeError, GLib.Error) as exc:
+                self.photo_error = str(exc)
+                self.log("Photo: branch not available: {0}".format(exc))
 
         bus = self.pipeline.get_bus()
         bus.add_signal_watch()
@@ -286,35 +346,71 @@ class Producer:
         if st.transport != "off":
             out = br.make_branch(br.BRANCH_STREAM_OUT, br.stream_out_description(st))
             out.description = br.stream_out_description(st)
+            # after stream on, clients get nothing until a keyframe
+            self.out_gate = br.KeyframeGate(armed=False)
+            out.get_by_name("valve_out").get_static_pad("src").add_probe(br.GATE_PROBE, self.out_gate.probe)
             br.attach(self.pipeline, self.enc_tee, out, sync=False)
             self.bins[br.BRANCH_STREAM_OUT] = out
         # the record branch is attached after PLAYING (start_recording), so a
         # destination that cannot be opened does not stop the pipeline
-        self.recording = cfg.record is not None
 
-    def start_recording(self, rec: br.RecordSpec):
+    @property
+    def recording(self) -> bool:
+        return br.BRANCH_RECORD in self.bins
+
+    def start_recording(self, rec: br.RecordSpec, reply: Optional[commands.Reply] = None) -> bool:
+        """Attach the record branch to enc_t. reply: answer to a command; without it
+        (--record) the outcome is printed as before."""
+        def failed(reason):
+            if reply is not None:
+                reply.send("Recording start failed: {0}".format(reason), ok=False, error=str(reason))
+            else:
+                self.log("Recording not started: {0}".format(reason))
+                print("Recording stopped (cannot start) - live stream continues.", file=self.out, flush=True)
+            return False
+
+        busy = self._record_busy()
+        if busy:
+            return failed(busy)
         desc = br.record_description(rec, self.cfg.stream.codec)
-        b = br.make_branch(br.BRANCH_RECORD, desc)
+        try:
+            b = br.make_branch(br.BRANCH_RECORD, desc)
+        except GLib.Error as exc:
+            return failed(str(exc))
         b.description = desc
         self.bins[br.BRANCH_RECORD] = b
         guard = b.get_by_name("rec_guard")
         guard.arm_keyframe()
         # a leak while the card stalls leaves a gap; the gate waits for the next keyframe
         b.get_by_name("rec_queue").connect("overrun", lambda q: guard.arm_keyframe())
-        self.recording = True
         self._update_valves()
         try:
             br.attach(self.pipeline, self.enc_tee, b, sync=True, isolate_queries=True)
         except RuntimeError as exc:
             self.bins.pop(br.BRANCH_RECORD, None)
-            self.recording = False
             self._update_valves()
-            self.log("Recording not started: {0}".format(exc))
-            print("Recording stopped (cannot start) - live stream continues.", file=self.out, flush=True)
-            return
+            return failed(exc)
+        self.record_path = rec.location
         self.force_keyframe()
-        if br.BRANCH_RECORD in self.bins:
-            print("Recording started to {0}".format(rec.location), file=self.out, flush=True)
+        line = "Recording started to {0}".format(rec.location)
+        if reply is not None:
+            reply.send(line, path=rec.location)
+        else:
+            print(line, file=self.out, flush=True)
+        if self.cfg.disk_ok is not None and self._disk_timer is None:
+            self._disk_timer = GLib.timeout_add_seconds(DISK_CHECK_S, self._check_disk)
+        return True
+
+    def _record_busy(self) -> Optional[str]:
+        if self.enc_tee is None:
+            return "no stream branch"
+        if self.recording:
+            return "already recording to {0}".format(self.record_path)
+        if self._record_stopping:
+            return "previous recording is being finalized"
+        if self._shutting_down:
+            return "shutting down"
+        return None
 
     def _build_vision_ring(self):
         vis = self.cfg.vision
@@ -323,7 +419,7 @@ class Producer:
         # created before the control socket so a reader never takes a ring left by a killed producer as current
         self.ring = RingWriter(self.cfg.vision_path, max_frame_bytes=vinfo.size)
         self.ctl = CtlServer(self.cfg.vision_ctl_path, info=self.info, on_count=self._on_reader_count,
-                             status_fn=lambda: self._on_main(self.vision_status))
+                             status_fn=lambda: self._on_main(self.vision_status), on_record=self._on_ctl_record)
 
     def _build_vision(self, sync: bool = False):
         cfg = self.cfg
@@ -362,9 +458,9 @@ class Producer:
         return self.vision_fps
 
     @staticmethod
-    def _configure_decoder(b: Gst.Bin):
+    def _configure_decoder(b: Gst.Bin, name: str = "vis_dec"):
         """Damaged frames are dropped instead of failing the decoder or reaching the ring (docs/video.md, Process safeguards)."""
-        dec = b.get_by_name("vis_dec")
+        dec = b.get_by_name(name)
         if dec is None:
             return
         for prop, value in (("max-errors", -1), ("output-corrupt", False), ("discard-corrupted-frames", True),
@@ -400,6 +496,7 @@ class Producer:
     def _watchdog(self):
         """Exits when the source stops delivering while PLAYING (a source task
         paused on a flow error posts nothing to the bus)."""
+        self._check_photos()
         n = self.source_buffers
         now = time.monotonic()
         last_n, since = self._watched
@@ -523,12 +620,21 @@ class Producer:
         st = self.cfg.stream
         stream = self.bins.get(br.BRANCH_STREAM)
         if stream is not None:
-            want = len(self.clients) > 0 or st.transport == "RTP" or self.recording
+            sending = self.streaming and (len(self.clients) > 0 or st.transport == "RTP")
+            want = sending or self.recording
             if want != self.op_open:
                 self.op_open = want
                 stream.get_by_name("valve_op").set_property("drop", not want)
                 if want:
                     self.force_keyframe()
+        out = self.bins.get(br.BRANCH_STREAM_OUT)
+        if out is not None and self.streaming != self._out_open:
+            self._out_open = self.streaming
+            if self.streaming:
+                self.out_gate.arm()
+            out.get_by_name("valve_out").set_property("drop", not self.streaming)
+            if self.streaming:
+                self.force_keyframe()
         vision = self.bins.get(br.BRANCH_VISION)
         if vision is not None:
             want = self.readers > 0
@@ -614,12 +720,14 @@ class Producer:
             return
         branch = br.branch_of(src, self.pipeline)
         b = self.bins.get(branch)
-        if branch in (br.BRANCH_VISION, br.BRANCH_RECORD):
+        if branch in (br.BRANCH_VISION, br.BRANCH_RECORD, br.BRANCH_PHOTO):
             if b is None or not br.contains(b, src):
                 return  # from a branch already detached
             self.log("{0} branch error ({1}): {2} ({3})".format(branch, name, err.message, dbg))
             if branch == br.BRANCH_VISION:
                 self._vision_failed("{0}: {1}".format(name, err.message))
+            elif branch == br.BRANCH_PHOTO:
+                self._photo_failed("{0}: {1}".format(name, err.message))
             else:
                 self.stop_recording("write error")
             return
@@ -691,32 +799,323 @@ class Producer:
         return GLib.SOURCE_REMOVE
 
     def stop_recording(self, reason: str = "", done: Optional[Callable[[], None]] = None,
-                       timeout_ms: int = br.DETACH_EOS_TIMEOUT_MS):
-        """Detach the record branch after EOS so mp4mux writes its trailer."""
+                       timeout_ms: int = br.DETACH_EOS_TIMEOUT_MS, reply: Optional[commands.Reply] = None):
+        """Detach the record branch after EOS so mp4mux writes its trailer. The EOS
+        goes into the record branch only; the pipeline keeps running."""
         b = self.bins.pop(br.BRANCH_RECORD, None)
         if b is None:
+            if reply is not None:
+                reply.send("Recording stop failed: not recording", ok=False, error="not recording")
             if done:
                 done()
             return
+        path = self.record_path
+        guard = b.get_by_name("rec_guard")
+        self._record_stopping = True
+        self._record_stop_end = time.monotonic() + timeout_ms / 1000.0
+        if self._disk_timer is not None:
+            GLib.source_remove(self._disk_timer)
+            self._disk_timer = None
 
         def removed():
-            suffix = " ({0})".format(reason) if reason else ""
-            print("Recording stopped{0} - live stream continues.".format(suffix), file=self.out, flush=True)
+            self._record_stopping = False
+            self._record_stop_end = None
+            empty = guard.passed == 0
+            if empty:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            if reply is not None:
+                if empty:
+                    reply.send("Recording stop failed: no frames recorded", ok=False, error="no frames recorded")
+                elif b.eos_reached:
+                    reply.send("Recording saved to {0}".format(path), path=path)
+                else:
+                    reply.send("Recording stop failed: trailer not written in {0} ms ({1})".format(timeout_ms, path),
+                               ok=False, error="trailer not written")
+            else:
+                suffix = " ({0})".format(reason) if reason else ""
+                print("Recording stopped{0} - live stream continues.".format(suffix), file=self.out, flush=True)
             if done:
                 done()
+            self._quit_when_idle()
 
-        self.recording = False
         br.detach(self.pipeline, self.enc_tee, b, eos_sink="rec_sink", done=removed, timeout_ms=timeout_ms)
+        if reply is not None:
+            # control socket: answered now, the trailer follows within timeout_ms
+            reply.send("", final=False, path=path)
         self._update_valves()
 
     def _check_disk(self):
-        if br.BRANCH_RECORD not in self.bins:
+        if not self.recording or self.cfg.disk_ok is None:
+            self._disk_timer = None
             return GLib.SOURCE_REMOVE
-        if self.cfg.disk_ok is not None and not self.cfg.disk_ok():
+        if not self.cfg.disk_ok(os.path.dirname(self.record_path)):
             self.log("Free disk space below the minimum - stopping local recording.")
+            self._disk_timer = None
             self.stop_recording("disk space low")
             return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
+
+    # ---- commands --------------------------------------------------------
+    def watch_stdin(self, fd: int):
+        """Commands from Node, one per line (docs/video.md, Commands on stdin)."""
+        def on_line(line):
+            reply = commands.LineReply(self.out)
+            try:
+                op, directory, position = commands.parse(line)
+            except ValueError as exc:
+                reply.send("Command failed: {0}".format(exc), ok=False)
+                return
+            self.submit(commands.Command(op, directory, reply, position))
+
+        def overlong():
+            commands.LineReply(self.out).send("Command failed: line too long", ok=False)
+
+        self.stdin_reader = commands.LineReader(fd, on_line, self.log, overlong)
+
+    def _on_ctl_record(self, action: str) -> dict:
+        """Control-socket record op (control-socket thread)."""
+        reply = commands.SocketReply(echo=self._print)
+        self.submit(commands.Command("record " + action, None, reply))
+        return reply.wait(MAIN_LOOP_TIMEOUT, self._stopping)
+
+    def _print(self, line: str):
+        print(line, file=self.out, flush=True)
+
+    def submit(self, cmd: commands.Command):
+        """Queue a command for the GLib loop; callable from any thread."""
+        with self._commands_lock:
+            self._commands.append(cmd)
+            if self._commands_scheduled:
+                return
+            self._commands_scheduled = True
+        GLib.idle_add(self._run_commands)
+
+    def _run_commands(self):
+        while True:
+            with self._commands_lock:
+                if not self._commands:
+                    self._commands_scheduled = False
+                    return GLib.SOURCE_REMOVE
+                cmd = self._commands.popleft()
+            if not cmd.reply.claim():
+                self.log("Command {0} dropped: its sender gave up waiting".format(cmd.op))
+                continue
+            try:
+                self._handle(cmd)
+            except Exception as exc:
+                self.log("Command {0} failed: {1}".format(cmd.op, exc))
+                cmd.reply.send("Command failed: {0}: {1}".format(cmd.op, exc), ok=False, error=str(exc))
+
+    def _handle(self, cmd: commands.Command):
+        if cmd.op == "photo":
+            self.take_photo(cmd.directory, cmd.reply, cmd.position)
+        elif cmd.op == "record start":
+            directory = cmd.directory or self.media_dir
+            # a running recording is left untouched
+            err = self._record_busy() or (None if directory else "no directory")
+            if err is None:
+                err = self._prepare_dir(directory)
+            if err is None and not self._disk_ok(directory):
+                err = "free disk space below the minimum"
+            if err is not None:
+                cmd.reply.send("Recording start failed: {0}".format(err), ok=False, error=err)
+                return
+            self.start_recording(br.RecordSpec(record_path(directory)), cmd.reply)
+        elif cmd.op == "record stop":
+            self.stop_recording(reply=cmd.reply)
+        elif cmd.op in ("stream on", "stream off"):
+            self.streaming = cmd.op == "stream on"
+            self._update_valves()
+            cmd.reply.send("Stream on" if self.streaming else "Stream off")
+        else:
+            cmd.reply.send("Command failed: unknown command {0!r}".format(cmd.op), ok=False,
+                           error="unknown command")
+
+    def _disk_ok(self, directory: str) -> bool:
+        return self.cfg.disk_ok is None or self.cfg.disk_ok(directory)
+
+    @staticmethod
+    def _prepare_dir(directory: str) -> Optional[str]:
+        try:
+            os.makedirs(directory, exist_ok=True)
+        except OSError as exc:
+            return str(exc)
+        if not os.access(directory, os.W_OK):
+            return "{0} is not writable".format(directory)
+        return None
+
+    # ---- photos ----------------------------------------------------------
+    def _build_photo(self, sync: bool = False):
+        """Raw sources: attached at start and kept; encoded sources: attached per photo request."""
+        src = self.cfg.source
+        if src.kind == "encoded":
+            self.photo_decoder = decoders.pick_decoder(src.codec, self.cfg.find, exclude=self._photo_tried)
+            if self.photo_decoder is None:
+                self._photo_tried = []
+                raise RuntimeError(decoders.no_decoder_error(src.codec))
+            self._photo_tried.append(self.photo_decoder.name)
+            self._photo_decoded = False
+        desc = br.photo_description(src, self.cfg.stream.rotation if self.cfg.stream else 0, self.photo_decoder,
+                                    self.photos.inflight_limit)
+        b = br.make_branch(br.BRANCH_PHOTO, desc)
+        b.description = desc
+        b.get_by_name("ph_sink").connect("new-sample", self._on_photo_sample)
+        if src.kind == "encoded":
+            self._configure_decoder(b, "ph_dec")
+            guard = b.get_by_name("ph_guard")
+            guard.arm_keyframe()
+            b.get_by_name("ph_queue").connect("overrun", lambda q: guard.arm_keyframe())
+            b.get_by_name("ph_dqueue").get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self._photo_probe)
+        else:
+            b.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self._photo_probe)
+            # NVMM buffers hold only a handle to the frame
+            b.get_by_name("ph_guard").copy_buffers = not src.nvmm
+        br.attach(self.pipeline, self.tee, b, sync=sync, isolate_queries=True)
+        self.bins[br.BRANCH_PHOTO] = b
+        self.photo_error = None
+
+    def take_photo(self, directory: str, reply: commands.Reply, position: Optional[dict] = None):
+        def failed(reason):
+            reply.send("Photo failed: {0}".format(reason), ok=False, error=reason)
+
+        if self._shutting_down:
+            return failed("shutting down")
+        err = self._prepare_dir(directory)
+        if err is not None:
+            return failed(err)
+        if not self._disk_ok(directory):
+            return failed("free disk space below the minimum")
+        req = photo.PhotoRequest(directory, position, reply)
+        if not self.photos.add(req):
+            return failed("{0} photos pending".format(self.photos.max_requests))
+        if self._photo_linger is not None:
+            GLib.source_remove(self._photo_linger)
+            self._photo_linger = None
+        if br.BRANCH_PHOTO not in self.bins and not self._photo_detaching:
+            try:
+                self._build_photo(sync=True)
+            except (RuntimeError, GLib.Error) as exc:
+                self.photo_error = str(exc)
+                self.log("Photo: {0}".format(exc))
+                self._fail_photos(str(exc))
+
+    def _photo_probe(self, pad, info):
+        """Streaming thread: one buffer per pending request."""
+        buf = info.get_buffer()
+        self._photo_decoded = True
+        if buf.has_flags(Gst.BufferFlags.CORRUPTED):
+            return Gst.PadProbeReturn.DROP
+        if self.photos.take(buf.pts) is None:
+            return Gst.PadProbeReturn.DROP
+        return Gst.PadProbeReturn.OK
+
+    def _on_photo_sample(self, sink):
+        sample = sink.emit("pull-sample")
+        if sample is None:
+            return Gst.FlowReturn.OK
+        buf = sample.get_buffer()
+        req = self.photos.complete(buf.pts if buf.pts != Gst.CLOCK_TIME_NONE else None)
+        if req is None:
+            return Gst.FlowReturn.OK
+        ok, mi = buf.map(Gst.MapFlags.READ)
+        if not ok:
+            GLib.idle_add(self._photo_done, req, None, "cannot map JPEG buffer")
+            return Gst.FlowReturn.OK
+        try:
+            data = bytes(mi.data)
+        finally:
+            buf.unmap(mi)
+        with self._photos_lock:
+            self._photos_writing += 1
+        self.photo_writer.submit(req, data)
+        return Gst.FlowReturn.OK
+
+    def _on_photo_written(self, req, path, error):
+        GLib.idle_add(self._photo_written, req, path, error)
+
+    def _photo_written(self, req, path, error):
+        with self._photos_lock:
+            self._photos_writing -= 1
+        self._photo_done(req, path, error)
+        self._quit_when_idle()
+        return GLib.SOURCE_REMOVE
+
+    def _photo_done(self, req, path, error):
+        if not req.done:
+            req.done = True
+            if error is None:
+                self.photos_saved += 1
+                self.log("Photo: frame {0} ms after the request, saved {1} ms later".format(
+                    int((req.taken - req.created) * 1000), int((time.monotonic() - req.taken) * 1000)))
+                req.reply.send("Photo saved to {0}".format(path), path=path)
+            else:
+                req.reply.send("Photo failed: {0}".format(error), ok=False, error=error)
+        self._photo_idle()
+        return GLib.SOURCE_REMOVE
+
+    def _fail_photos(self, reason: str, reqs=None):
+        for req in (self.photos.clear() if reqs is None else reqs):
+            if not req.done:
+                req.done = True
+                req.reply.send("Photo failed: {0}".format(reason), ok=False, error=reason)
+        self._photo_idle()
+
+    def _check_photos(self):
+        timeout = PHOTO_ENCODED_TIMEOUT_S if self.cfg.source.kind == "encoded" else PHOTO_TIMEOUT_S
+        old = self.photos.expire(time.monotonic(), timeout)
+        if old:
+            self._fail_photos("no frame within {0:g} s".format(timeout), old)
+
+    def _photo_idle(self):
+        """Encoded sources: the decoder is detached PHOTO_LINGER_MS after the last request."""
+        if self.cfg.source.kind != "encoded" or not self.photos.empty() or self._photo_linger is not None:
+            return
+        if br.BRANCH_PHOTO in self.bins and not self._shutting_down:
+            self._photo_linger = GLib.timeout_add(PHOTO_LINGER_MS, self._photo_linger_done)
+
+    def _photo_linger_done(self):
+        self._photo_linger = None
+        if self.photos.empty():
+            self._photo_tried = []
+            self._detach_photo()
+        return GLib.SOURCE_REMOVE
+
+    def _detach_photo(self):
+        b = self.bins.pop(br.BRANCH_PHOTO, None)
+        if b is None:
+            return
+        self._photo_detaching = True
+
+        def removed():
+            self._photo_detaching = False
+            if self._shutting_down or self.photos.empty():
+                return
+            try:
+                self._build_photo(sync=True)
+            except (RuntimeError, GLib.Error) as exc:
+                self.photo_error = str(exc)
+                self.log("Photo: {0}".format(exc))
+                self._fail_photos(str(exc))
+
+        br.detach(self.pipeline, self.tee, b, done=removed)
+
+    def _photo_failed(self, reason: str):
+        """Branch error. An encoded-source decoder that failed before its first
+        frame is replaced by the next one; otherwise pending photos fail and
+        the next request attaches the branch again."""
+        if br.BRANCH_PHOTO not in self.bins:
+            return
+        self.photo_error = reason
+        if self.cfg.source.kind == "encoded" and not self._photo_decoded and not self.photos.empty():
+            self.log("Photo: decoder {0} failed before the first frame, trying the next one".format(
+                self.photo_decoder.name if self.photo_decoder else "?"))
+        else:
+            self._photo_tried = []
+            self._fail_photos(reason)
+        self._detach_photo()
 
     # ---- status ----------------------------------------------------------
     def vision_status(self) -> dict:
@@ -734,7 +1133,8 @@ class Producer:
         st = self.cfg.stream
         return status.stream_status(clients=len(self.clients),
                                     encoder=(st.encoder_name if st else None) or "passthrough",
-                                    fallback=bool(st and st.fallback), recording=self.recording)
+                                    fallback=bool(st and st.fallback), recording=self.recording,
+                                    streaming=bool(st and st.transport != "off" and self.streaming))
 
     def _emit_status(self):
         if self.cfg.vision is not None:
@@ -757,8 +1157,6 @@ class Producer:
         self._timeout(WATCHDOG_INTERVAL_MS, self._watchdog)
         if self.cfg.record is not None and self.enc_tee is not None:
             self.start_recording(self.cfg.record)
-        if br.BRANCH_RECORD in self.bins and self.cfg.disk_ok is not None:
-            self._timers.append(GLib.timeout_add_seconds(DISK_CHECK_S, self._check_disk))
         return True
 
     def _drain_errors(self) -> bool:
@@ -776,18 +1174,36 @@ class Producer:
                 encoder = True
 
     def shutdown(self):
-        """SIGTERM/SIGINT: finalize the recording, then leave the loop."""
+        """SIGTERM/SIGINT: finalize the recording and write the photos already
+        encoded, then leave the loop; forced within the shutdown budget."""
         if self._shutting_down:
             return GLib.SOURCE_REMOVE
         self._shutting_down = True
-        self._deadline = time.monotonic() + SHUTDOWN_BUDGET_S
+        now = time.monotonic()
+        self._deadline = now + SHUTDOWN_BUDGET_S
+        self._fail_photos("shutting down")
         if br.BRANCH_RECORD in self.bins:
-            self.stop_recording("shutdown", done=self.loop.quit, timeout_ms=SHUTDOWN_EOS_MS)
-            # the branch reaches NULL in a worker thread, which a stuck sink blocks
-            GLib.timeout_add(SHUTDOWN_EOS_MS + 300, lambda: (self.loop.quit(), GLib.SOURCE_REMOVE)[1])
-        else:
+            self.stop_recording("shutdown", timeout_ms=SHUTDOWN_EOS_MS)
+        if self._shutdown_idle():
             self.loop.quit()
+            return GLib.SOURCE_REMOVE
+        wait = PHOTO_DRAIN_S
+        if self._record_stopping:
+            # a record stop command may have started finalizing before the signal;
+            # the branch reaches NULL in a worker thread, which a stuck sink blocks
+            wait = max(wait, self._record_stop_end - now + DETACH_NULL_S)
+        wait = min(wait, SHUTDOWN_BUDGET_S - SHUTDOWN_TEARDOWN_S)
+        GLib.timeout_add(int(wait * 1000), lambda: (self.loop.quit(), GLib.SOURCE_REMOVE)[1])
         return GLib.SOURCE_REMOVE
+
+    def _shutdown_idle(self) -> bool:
+        with self._photos_lock:
+            writing = self._photos_writing
+        return not self._record_stopping and writing == 0
+
+    def _quit_when_idle(self):
+        if self._shutting_down and self._shutdown_idle():
+            self.loop.quit()
 
     def install_signals(self):
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -801,6 +1217,12 @@ class Producer:
         if self._vision_retry_timer is not None:
             GLib.source_remove(self._vision_retry_timer)
             self._vision_retry_timer = None
+        for attr in ("_disk_timer", "_photo_linger"):
+            if getattr(self, attr) is not None:
+                GLib.source_remove(getattr(self, attr))
+                setattr(self, attr, None)
+        if self.stdin_reader is not None:
+            self.stdin_reader.close()
         self._stopping.set()
         if self.ctl is not None:
             self.ctl.stop()
@@ -821,6 +1243,11 @@ class Producer:
                 self.pipeline.get_bus().remove_signal_watch()
         if self.ring is not None:
             self.ring.close()
+        if self.photo_writer is not None:
+            timeout = 0.5
+            if self._deadline is not None:
+                timeout = min(timeout, max(0.05, self._deadline - time.monotonic()))
+            self.photo_writer.close(timeout)
         return stopped
 
     def description(self) -> str:
