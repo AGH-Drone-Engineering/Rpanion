@@ -65,7 +65,7 @@ Nothing is installed on the drone. The `.deb` adds `.pth` files for `packages/rp
 
 ### Modes and arming
 
-`set_mode(FlightMode.X)` (returns when a heartbeat shows the mode), `arm()`, `disarm()`, `land()`, `rtl()`, `start_mission()` (`MAV_CMD_MISSION_START`, ArduCopter switches to AUTO), `precision_loiter(on)` (`MAV_CMD_DO_AUX_FUNCTION`, function 39).
+`set_mode(FlightMode.X)` (returns when a heartbeat shows the mode), `arm()`, `disarm()`, `land()`, `rtl()`, `start_mission()` (`MAV_CMD_MISSION_START`, ArduCopter switches to AUTO), `precision_loiter(on)` (`MAV_CMD_DO_AUX_FUNCTION`, function 39; ArduCopter applies it in LOITER only, not in AUTO).
 
 Commands wait for `COMMAND_ACK` matched by command. `IN_PROGRESS` extends the wait, any rejection raises `FcError`, and a timeout is retried 3 times at 1 s.
 
@@ -75,7 +75,7 @@ These require `EXTERNAL` and raise `FcError` in another mode:
 
 - `takeoff(alt)`: metres above home.
 - `goto_local(north, east, down, yaw=None)`: `SET_POSITION_TARGET_LOCAL_NED` in `MAV_FRAME_LOCAL_NED`; `yaw` is absolute, `None` keeps the current heading.
-- `move(forward, right, up, yaw=None)`: `MAV_FRAME_BODY_OFFSET_NED`; `yaw` turns relative to the current heading, `None` means no turn.
+- `move(forward=0, right=0, up=0, yaw=None)`: `MAV_FRAME_BODY_OFFSET_NED`; `yaw` turns relative to the current heading, `None` means no turn. `move(up=2)` climbs 2 m, `move(yaw=math.pi / 2)` turns 90° clockwise in place.
 
 Yaw is always sent so ArduPilot does not turn the drone towards the target.
 
@@ -84,6 +84,9 @@ If the flight mode is changed by someone else (RC, Mission Planner), the next mo
 ### Sensors
 
 `landing_target(angle_x, angle_y, distance=None)`: `LANDING_TARGET` in `MAV_FRAME_BODY_FRD` (radians, metres). It is a measurement and works in any mode.
+
+- Angles are image angles of a downward camera with the top of the image towards the nose, not rotations about the FRD axes. ArduPilot takes the direction to the target as `(-tan(angle_y), tan(angle_x), 1)` in body FRD: `angle_x > 0` is right of the drone, `angle_y < 0` is ahead of it.
+- `distance` is the line-of-sight distance to the target. Without a downward rangefinder it is required: `None` is sent as 0 and ArduPilot drops the measurement without an error.
 
 ### Missions
 
@@ -97,7 +100,7 @@ If the flight mode is changed by someone else (RC, Mission Planner), the next mo
 
 Rpanion and the facade do not change autopilot parameters and do not send `REQUEST_DATA_STREAM` or `SET_MESSAGE_INTERVAL`. The user configures:
 
-- `SRn_*` stream rates: `SR0_*` when the autopilot is on USB, otherwise the `SRn` of the TELEM port in use. Without them `pose_at`, the Flight Controller page status and photo geotags have no data. `LOCAL_POSITION_NED`, `ATTITUDE`, `GLOBAL_POSITION_INT`, `SYS_STATUS` and `MISSION_CURRENT` are used.
+- Stream rates: `SRn_*` up to ArduCopter 4.6 (`n` is the serial port: `SR0_*` on USB, `SR1_*` on TELEM1), `MAVn_*` from 4.7 (`n` counts the MAVLink ports from 1 in serial port order: `MAV1_*` on USB). A firmware update to 4.7 converts the stored values; `SRn_*` lines in a parameter file are skipped by 4.7 without a warning. Without them `pose_at`, the Flight Controller page status and photo geotags have no data. `LOCAL_POSITION_NED`, `ATTITUDE`, `GLOBAL_POSITION_INT`, `SYS_STATUS` and `MISSION_CURRENT` are used.
 - Mission Planner and QGroundControl connected through the router also request streams and override these rates while they are connected.
 - `PLND_*` for precision landing (`landing_target`, `precision_loiter`).
 - `GUID_TIMEOUT` and `FS_*` (see below).
