@@ -746,7 +746,7 @@ componentWillUnmount() {
               </Row>
             </>
           )}
-          <p>Media destination folder (an optional relative sub-folder inside: <i>{this.state.mediaRoot}/</i>)</p>
+          <p>Media destination folder (relative to <i>{this.state.mediaRoot}/</i>)</p>
           <Row label="Media Destination">
             <Form.Control disabled={active} type="text" value={this.state.mediaDestination} placeholder="e.g., flight_01" onChange={this.handleMediaDestinationChange} />
           </Row>
