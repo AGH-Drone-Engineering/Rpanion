@@ -23,7 +23,9 @@ case "$1" in
         /usr/share/rpanion-server/app/server/migrate-logs.sh
 
         # Set permissions
-        chown -R rpanion /usr/share/rpanion-server
+        # Application directory is root-owned: python3 of every user imports from it through rpanion.pth
+        chown -R root:root /usr/share/rpanion-server
+        chmod -R go-w,a+rX /usr/share/rpanion-server
         chown -R rpanion /etc/rpanion-server
         chown -R rpanion /etc/wireguard || true    # wireguard may not be installed yet
         # Terminal logs: written by user 1000 (group access), listed and deleted by rpanion
@@ -33,12 +35,17 @@ case "$1" in
             chmod 2770 /etc/rpanion-server/logs/terminal
         fi
         chmod +x /usr/share/rpanion-server/app/server/index.js
+
+        # Makes the venv packages (pymavlink) importable by system python3
+        VENV=/usr/share/rpanion-server/app/python/.venv
+        VENV_SITE=$("$VENV/bin/python" -c 'import site; print(site.getsitepackages()[0])')
+        echo "$VENV_SITE" > /usr/lib/python3/dist-packages/rpanion_venv.pth
+        chmod 644 /usr/lib/python3/dist-packages/rpanion_venv.pth
         systemctl daemon-reload
         systemctl enable rpanion-server
         systemctl start rpanion-server
 
         # Root helper for hostname and SSH password changes from the web UI.
-        # Root-owned copy: the rpanion user can write to the application directory.
         install -o root -g root -m 755 /usr/share/rpanion-server/app/server/rpanion-system.sh /usr/local/sbin/rpanion-system
 
         # Allow relevant services to be disabled or enabled without password

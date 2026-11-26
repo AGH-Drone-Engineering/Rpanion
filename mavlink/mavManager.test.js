@@ -1,6 +1,7 @@
 const assert = require('assert')
 const mavManager = require('./mavManager')
 const udp = require('dgram')
+const { minimal, MavLinkProtocolV2 } = require('node-mavlink')
 
 describe('MAVLink Functions', function () {
   it('#startup()', function () {
@@ -64,28 +65,6 @@ describe('MAVLink Functions', function () {
     })
 
     udpStream.send(Buffer.from([0xfd, 0x06]), 16000, '127.0.0.1', (error) => {
-      if (error) {
-        console.error(error)
-      }
-    })
-  })
-
-  it('#dsSend()', function (done) {
-    const m = new mavManager(2, '127.0.0.1', 15000)
-    const udpStream = udp.createSocket('udp4')
-
-    m.eventEmitter.on('linkready', () => {
-      m.sendDSRequest()
-    })
-
-    udpStream.on('message', (msg) => {
-      assert.deepStrictEqual(msg, Buffer.from([253, 6, 0, 0, 0, 0, 191, 66, 0, 0, 4, 0, 0, 0, 0, 1, 171, 220]))
-      m.close()
-      udpStream.close()
-      done()
-    })
-
-    udpStream.send(Buffer.from([0xfd, 0x06]), 15000, '127.0.0.1', (error) => {
       if (error) {
         console.error(error)
       }
@@ -453,5 +432,31 @@ describe('MAVLink Functions', function () {
     })
 
     udpStream.send(Buffer.from([0xfd, 0x06]), 16300, '127.0.0.1')
+  })
+
+  it('#heartbeatAgeMs()', function () {
+    const m = new mavManager(2, '127.0.0.1', 15010)
+    const heartbeat = (sysid, compid, type) => {
+      const hb = new minimal.Heartbeat()
+      hb.type = type
+      hb.autopilot = 3
+      hb.baseMode = 0
+      hb.customMode = 0
+      hb.systemStatus = 4
+      hb.mavlinkVersion = 3
+      m.inStream.write(new MavLinkProtocolV2(sysid, compid).serialize(hb, 0))
+    }
+
+    assert.strictEqual(m.heartbeatAgeMs(1, 192), null)
+
+    // vehicle first, then an onboard computer: only the vehicle counts as a packet
+    heartbeat(1, 1, minimal.MavType.QUADROTOR)
+    heartbeat(1, 192, minimal.MavType.ONBOARD_CONTROLLER)
+
+    assert.strictEqual(m.statusNumRxPackets, 1)
+    assert.ok(m.heartbeatAgeMs(1, 192) >= 0 && m.heartbeatAgeMs(1, 192) < 1000)
+    assert.ok(m.heartbeatAgeMs(1, 1) >= 0)
+    assert.strictEqual(m.heartbeatAgeMs(1, 193), null)
+    m.close()
   })
 })

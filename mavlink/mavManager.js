@@ -13,7 +13,7 @@ const REGISTRY = {
 }
 
 class mavManager {
-  constructor (version, inudpIP, inudpPort, enableDSRequest) {
+  constructor (version, inudpIP, inudpPort) {
     this.mav = null
     this.mavmsg = null
     this.version = version
@@ -30,6 +30,8 @@ class mavManager {
     this.statusVehType = ''
     this.fcVersion = ''
     this.timeofLastPacket = 0
+    // time of the last heartbeat from each system/component pair, keyed "sysid/compid"
+    this.heartbeatTimes = new Map()
     this.statusText = ''
     this.statusArmed = 0
     this.seq = 0
@@ -40,8 +42,6 @@ class mavManager {
     // the vehicle
     this.targetSystem = null
     this.targetComponent = null
-
-    this.enableDSRequest = enableDSRequest
 
     // udp input
     this.udpStream = udp.createSocket('udp4')
@@ -66,6 +66,11 @@ class mavManager {
       }
       const data = packet.protocol.data(packet.payload, clazz)
       // console.log(packet)
+
+      // recorded before the filter below, which drops other components
+      if (packet.header.msgid === minimal.Heartbeat.MSG_ID) {
+        this.heartbeatTimes.set(packet.header.sysid + '/' + packet.header.compid, Date.now())
+      }
 
       // set the target system/comp ID if needed
       // ensure it's NOT a GCS, as mavlink-router will sometimes route
@@ -158,6 +163,12 @@ class mavManager {
     return `${major}.${minor}.${patch}-${fwStr}`
   }
 
+  heartbeatAgeMs (sysid, compid) {
+    // ms since the last heartbeat from sysid/compid, null if none was seen
+    const last = this.heartbeatTimes.get(sysid + '/' + compid)
+    return last === undefined ? null : Date.now() - last
+  }
+
   close () {
     // close cleanly
     if (this.udpStream) {
@@ -167,15 +178,11 @@ class mavManager {
 
   _bindUdp () {
     this.udpStream.on('message', (msg, rinfo) => {
-      // calculate bytes/sec rate (once per 2 sec) and do DS requests
+      // calculate bytes/sec rate (once per 2 sec)
       if ((this.statusBytesPerSec.lastTime + 2000) < Date.now().valueOf()) {
         this.statusBytesPerSec.avgBytesSec = Math.round(1000 * this.statusBytesPerSec.bytes / (Date.now().valueOf() - this.statusBytesPerSec.lastTime))
         this.statusBytesPerSec.bytes = 0
         this.statusBytesPerSec.lastTime = Date.now().valueOf()
-
-        if (this.enableDSRequest && this.targetSystem != null && this.targetComponent != null) {
-          this.sendDSRequest()
-        }
       } else {
         this.statusBytesPerSec.bytes += msg.length
       }
@@ -361,17 +368,6 @@ class mavManager {
     command.autopilot = 1
     this.isRebooting = true
     this.sendData(command)
-  }
-
-  sendDSRequest () {
-    // send datastream request
-    const msg = new common.RequestDataStream()
-    msg.targetSystem = this.targetSystem
-    msg.targetComponent = this.targetComponent
-    msg.reqStreamId = common.MavDataStream.ALL
-    msg.reqMessageRate = 4
-    msg.startStop = 1
-    this.sendData(msg)
   }
 
   sendVersionRequest () {

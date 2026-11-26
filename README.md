@@ -51,6 +51,25 @@ Rpanion-server allows the user to configure:
 - NTRIP Streaming
 - Logging (tlog, bin and terminal session logs)
 
+## Drone facade
+
+`rpanion_drone` is a Python package for scripts on the drone: `d.fc` controls the autopilot over MAVLink (pymavlink) and `d.camera` reads frames from the onboard vision buffer. No installation is needed; the `.deb` makes `python3 script.py` work in any directory.
+
+```python
+from rpanion_drone import Drone, FlightMode
+
+with Drone() as d:
+    d.fc.set_mode(FlightMode.EXTERNAL)
+    d.fc.arm()
+    d.fc.takeoff(5)
+    frame = d.camera.read(timeout=1.0)
+    pose = d.fc.pose_at(frame.stamp)
+    d.fc.move(forward=2, right=0, up=0)
+    d.fc.land()
+```
+
+See [docs/drone-facade.md](docs/drone-facade.md) for the API and autopilot setup, and [docs/video.md](docs/video.md) for the video pipeline and vision buffer.
+
 ## Log directories
 
 Logs and media are stored in ``/etc/rpanion-server/logs/``: ``telemetry`` (.tlog), ``bin`` (.bin), ``kmz``,

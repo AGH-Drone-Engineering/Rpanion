@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rpanion-drone"
+version = "0.1.0"
+description = "Drone facade for Rpanion-server: d.fc (ArduCopter over MAVLink) and d.camera (shared-memory frame buffer)"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "pymavlink"]
+
+[project.optional-dependencies]
+camera = ["rpanion-vision"]
+calibration = ["pyyaml"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

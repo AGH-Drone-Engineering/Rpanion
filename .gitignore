@@ -37,3 +37,5 @@ settingsTest.json
 
 /media
 __pycache__/
+
+*.egg-info/
