@@ -7,7 +7,7 @@ const si = require('systeminformation')
 
 const { standard } = require('node-mavlink')
 const GLOBAL_POS_MSG_ID = standard.GlobalPositionInt.MSG_ID
-const mavManager = require('../mavlink/mavManager.js')
+const mavManager = require('./mavManager.js')
 const logpaths = require('./paths.js')
 const { detectSerialDevices, isModemManagerInstalled, isPi, getSerialPathFromValue } = require('./serialDetection.js')
 const { buildRouterConfig, RPANION_ENDPOINT, DFLOGGER_ENDPOINT, FACADE_ENDPOINT } = require('./routerConfig.js')
