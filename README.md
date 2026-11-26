@@ -68,7 +68,7 @@ with Drone() as d:
     d.fc.land()
 ```
 
-See [docs/drone-facade.md](docs/drone-facade.md) for the API and autopilot setup, and [docs/video.md](docs/video.md) for the video pipeline and vision buffer.
+See [packages/rpanion-drone/README.md](packages/rpanion-drone/README.md) for the API and autopilot setup, and [docs/video.md](docs/video.md) for the video pipeline and vision buffer.
 
 ## Log directories
 
