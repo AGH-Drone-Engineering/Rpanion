@@ -70,7 +70,7 @@ class DetectionTest(FcCase):
         with self.assertRaisesRegex(FcError, "not a multicopter"):
             self.fc.arm()
         with self.assertRaises(FcError):
-            self.fc.landing_target(0.1, 0.1)
+            self.fc.landing_target(0.1, 0.1, distance=3.0)
         self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
     def test_non_ardupilot_autopilot_is_refused(self):

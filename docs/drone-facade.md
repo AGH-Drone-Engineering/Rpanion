@@ -83,10 +83,20 @@ If the flight mode is changed by someone else (RC, Mission Planner), the next mo
 
 ### Sensors
 
-`landing_target(angle_x, angle_y, distance=None)`: `LANDING_TARGET` in `MAV_FRAME_BODY_FRD` (radians, metres). It is a measurement and works in any mode.
+`d.landing_target_pixel(u, v, distance=None)` sends `LANDING_TARGET` for the target centre at pixel `(u, v)` of the buffer image (`d.camera.read()` frames; x right, y down). `d.fc.landing_target(angle_x, angle_y, distance=None)` takes angles from another source. Both use `MAV_FRAME_BODY_FRD` (radians, metres), are measurements and work in any mode, and return the distance source.
 
+- `landing_target_pixel` needs a calibration file (`Drone(calibration=...)`) that fits the buffer: otherwise `CalibrationError`, and `CameraError` before the camera info is available. There is no fallback to the image centre or a field of view. The top of the buffer image must point to the nose (set the rotation on the Video page).
 - Angles are image angles of a downward camera with the top of the image towards the nose, not rotations about the FRD axes. ArduPilot takes the direction to the target as `(-tan(angle_y), tan(angle_x), 1)` in body FRD: `angle_x > 0` is right of the drone, `angle_y < 0` is ahead of it.
-- `distance` is the line-of-sight distance to the target. Without a downward rangefinder it is required: `None` is sent as 0 and ArduPilot drops the measurement without an error.
+- Do not correct for `PLND_YAW_ALIGN` or `PLND_CAM_POS_*` in the script; ArduPilot applies them. `PLND_LAG` covers the camera latency.
+
+| Distance source | Condition | Sent | Returns |
+|---|---|---|---|
+| given | `distance` is not `None` | `distance` | `"given"` |
+| rangefinder | downward `DISTANCE_SENSOR` (`MAV_SENSOR_ROTATION_PITCH_270`), last message < 0.5 s old, readings between min and max distance for the last 0.5 s | 0 (ArduPilot uses its rangefinder) | `"rangefinder"` |
+| altitude | otherwise | line-of-sight distance from `GLOBAL_POSITION_INT.relative_alt` and `ATTITUDE` | `"altitude"` |
+
+- The altitude source assumes the target at home elevation. On a roof or a slope pass `distance`. It raises `FcError` when altitude or attitude is older than 1 s, or when the target is not below the drone.
+- The facade sends distance 0 only for `"rangefinder"`.
 
 ### Missions
 
@@ -100,7 +110,7 @@ If the flight mode is changed by someone else (RC, Mission Planner), the next mo
 
 Rpanion and the facade do not change autopilot parameters and do not send `REQUEST_DATA_STREAM` or `SET_MESSAGE_INTERVAL`. The user configures:
 
-- Stream rates: `SRn_*` up to ArduCopter 4.6 (`n` is the serial port: `SR0_*` on USB, `SR1_*` on TELEM1), `MAVn_*` from 4.7 (`n` counts the MAVLink ports from 1 in serial port order: `MAV1_*` on USB). A firmware update to 4.7 converts the stored values; `SRn_*` lines in a parameter file are skipped by 4.7 without a warning. Without them `pose_at`, the Flight Controller page status and photo geotags have no data. `LOCAL_POSITION_NED`, `ATTITUDE`, `GLOBAL_POSITION_INT`, `SYS_STATUS` and `MISSION_CURRENT` are used.
+- Stream rates: `SRn_*` up to ArduCopter 4.6 (`n` is the serial port: `SR0_*` on USB, `SR1_*` on TELEM1), `MAVn_*` from 4.7 (`n` counts the MAVLink ports from 1 in serial port order: `MAV1_*` on USB). A firmware update to 4.7 converts the stored values; `SRn_*` lines in a parameter file are skipped by 4.7 without a warning. Without them `pose_at`, the Flight Controller page status and photo geotags have no data. `LOCAL_POSITION_NED`, `ATTITUDE`, `GLOBAL_POSITION_INT`, `SYS_STATUS`, `MISSION_CURRENT` and `DISTANCE_SENSOR` (`MAVn_EXTRA3` / `SRn_EXTRA3`, rangefinder) are used.
 - Mission Planner and QGroundControl connected through the router also request streams and override these rates while they are connected.
 - `PLND_*` for precision landing (`landing_target`, `precision_loiter`).
 - `GUID_TIMEOUT` and `FS_*` (see below).

@@ -3,7 +3,12 @@ import unittest
 import numpy as np
 
 from rpanion_drone import CalibrationError
-from rpanion_drone.calibration import CalibrationFile, fit_calibration, parse_calibration
+from rpanion_drone.calibration import CalibrationFile, fit_calibration, parse_calibration, pixel_angles
+
+try:
+    import cv2
+except ImportError:
+    cv2 = None
 
 try:
     import yaml  # noqa: F401
@@ -123,6 +128,42 @@ class ParseTest(unittest.TestCase):
     def test_not_a_mapping(self):
         with self.assertRaises(CalibrationError):
             parse_calibration("- 1\n- 2\n")
+
+
+@unittest.skipUnless(cv2, "OpenCV is not installed")
+class PixelAnglesTest(unittest.TestCase):
+    K = np.array([[500.0, 0.0, 300.0], [0.0, 510.0, 250.0], [0.0, 0.0, 1.0]])
+    DIRECTIONS = ((0.1, -0.2, 1.0), (-0.3, 0.25, 1.0), (0.0, 0.0, 1.0), (0.5, 0.4, 1.0))
+
+    def cal(self, D, model):
+        return fit_calibration(file(K=self.K, D=D, model=model), 640, 480)
+
+    def test_zero_distortion(self):
+        cal = self.cal(np.zeros(5), "plumb_bob")
+        for u, v in ((300.0, 250.0), (100.0, 400.0), (600.0, 20.0)):
+            ax, ay = pixel_angles(cal, u, v)
+            self.assertAlmostEqual(ax, np.arctan((u - cal.K[0, 2]) / cal.K[0, 0]), places=12)
+            self.assertAlmostEqual(ay, np.arctan((v - cal.K[1, 2]) / cal.K[1, 1]), places=12)
+
+    def check_projection(self, cal, project_points):
+        for d in self.DIRECTIONS:
+            X = np.array([[d]], dtype=np.float64)
+            uv = project_points(X, cal).reshape(2)
+            ax, ay = pixel_angles(cal, uv[0], uv[1])
+            self.assertAlmostEqual(ax, np.arctan(d[0] / d[2]), delta=1e-4)
+            self.assertAlmostEqual(ay, np.arctan(d[1] / d[2]), delta=1e-4)
+
+    def test_plumb_bob(self):
+        cal = self.cal(D0, "plumb_bob")
+        self.check_projection(cal, lambda X, c: cv2.projectPoints(X, np.zeros(3), np.zeros(3), c.K, c.D)[0])
+
+    def test_equidistant(self):
+        cal = self.cal(np.array([0.05, -0.01, 0.002, -0.0005]), "equidistant")
+        self.check_projection(cal, lambda X, c: cv2.fisheye.projectPoints(X, np.zeros(3), np.zeros(3), c.K, c.D)[0])
+
+    def test_package_imports_without_cv2_at_module_level(self):
+        import rpanion_drone.calibration as module
+        self.assertFalse(hasattr(module, "cv2"))
 
 
 if __name__ == "__main__":

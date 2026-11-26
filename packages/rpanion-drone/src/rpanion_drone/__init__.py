@@ -83,6 +83,21 @@ class Drone:
                 self._camera = Camera(self._vision_path, self._vision_ctl_path, self._calibration)
             return self._camera
 
+    def landing_target_pixel(self, u: float, v: float, distance: Optional[float] = None) -> str:
+        """Landing target at buffer pixel (u, v); see FlightController.landing_target for the return value.
+
+        CalibrationError without a fitting calibration, CameraError before the camera info is available.
+        """
+        from .calibration import pixel_angles
+
+        info = self.camera.info
+        if info is None:
+            raise CameraError("camera info not available yet, the producer has not been read")
+        cal = info.calibration
+        if cal is None:
+            raise CalibrationError("no calibration file, pass Drone(calibration=...)")
+        return self.fc.landing_target(*pixel_angles(cal, u, v), distance)
+
     def close(self) -> None:
         with self._camera_lock:
             camera, self._camera = self._camera, None

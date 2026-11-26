@@ -1,6 +1,6 @@
 """Calibration files (OpenCV FileStorage or camera_info YAML) and fitting to the buffer image.
 
-No OpenCV imports; PyYAML is imported on the first file load.
+OpenCV is imported only by pixel_angles; PyYAML is imported on the first file load.
 """
 
 from __future__ import annotations
@@ -151,3 +151,13 @@ def fit_calibration(cal: CalibrationFile, width: int, height: int, rotation: int
     K.setflags(write=False)
     D.setflags(write=False)
     return Calibration(K=K, D=D, size=(width, height), source_size=cal.size, model=cal.model)
+
+
+def pixel_angles(cal: Calibration, u: float, v: float) -> Tuple[float, float]:
+    """Image angles (atan(X/Z), atan(Y/Z)) of buffer pixel (u, v), x right, y down."""
+    import cv2
+
+    pts = np.array([[[u, v]]], dtype=np.float64)
+    undistort = cv2.fisheye.undistortPoints if cal.model in _FISHEYE_MODELS else cv2.undistortPoints
+    x, y = undistort(pts, np.array(cal.K, dtype=np.float64), np.array(cal.D, dtype=np.float64))[0, 0]
+    return float(np.arctan(x)), float(np.arctan(y))
