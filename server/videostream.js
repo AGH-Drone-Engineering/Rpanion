@@ -14,6 +14,17 @@ function spawnLowPriority (command, args) {
   return spawn('nice', ['-n', '10', command, ...args])
 }
 
+const PID_FILE = '/dev/shm/rpanion-video.pid'
+const PIXEL_FORMATS = ['NV12', 'GRAY8', 'BGR']
+const TRANSPORTS = ['off', 'RTSP', 'RTP']
+const VISION_DEFAULTS = { enabled: false, width: 640, height: 360, fps: 15, pixelFormat: 'NV12' }
+// Exit code of video-server.py when the hardware encoder fails
+const ENCODER_FAILED_CODE = 3
+// Relative difference allowed between aspect ratios (1640x922 is not exactly 16:9)
+const ASPECT_TOLERANCE = 0.01
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
+
 class videoStream {
   constructor (settings) {
     this.settings = settings
@@ -25,6 +36,38 @@ class videoStream {
     this.cameraMode = null; // 'streaming', 'photo', or 'video'
     this.photoSeq = 0;
     this.modeSwitchInProgress = false; // true while switchCameraModeAndTakeAction() is mid-switch
+
+    // Pipeline state reported by video-server.py and by the restart logic
+    this.visionStatus = null;
+    this.streamStatus = null;
+    this.encoders = null;          // {H264, H265}: 'hardware' | 'software' | null
+    this.restarts = 0;
+    this.lastError = null;
+    this.restarting = false;
+    this.restartTimer = null;
+    this.restartAttempts = 0;      // consecutive failures, drives the backoff
+    this.restartDueAt = 0;
+    this.restartCallback = null;   // first-start callback carried by a pending restart
+    this.restartAbandoned = false; // a restart could not start a process and the restarts ended
+    this.startGeneration = 0;      // incremented by every start and by stopCamera
+    this.softwareEncoder = false;  // set after the hardware encoder failed
+
+    // Replaceable in tests
+    this.spawnProcess = spawnLowPriority;
+    this.pidFile = PID_FILE;
+    this.stopTimeoutMs = 5000;     // SIGTERM to SIGKILL
+    this.killGraceMs = 2000;       // wait for 'close' after SIGKILL
+    this.restartPolicy = { baseMs: 1000, maxMs: 30000, stableMs: 60000 };
+    this.setTimer = setTimeout;
+    this.clearTimer = clearTimeout;
+    this.now = Date.now;
+    this.isVideoServerProcess = (pid) => {
+      try {
+        return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('video-server.py');
+      } catch (e) {
+        return false;
+      }
+    };
 
     // Interval to send camera heartbeat events
     this.intervalObj = null;
@@ -47,7 +90,8 @@ class videoStream {
     // separate pipelines (video-server.py/GStreamer vs photovideo.py/Picamera2)
     // and are kept as independent settings objects so configuring one (e.g.
     // resolution/fps) doesn't overwrite the other's saved values.
-    this.videoSettings = this.settings.value('camera.videoSettings', null);
+    this.videoSettings = videoStream.normalizeVideoSettings(this.settings.value('camera.videoSettings', null));
+    this.visionBuffer = videoStream.normalizeVision(this.settings.value('camera.visionBuffer', null));
     this.videoRecordSettings = this.settings.value('camera.videoRecordSettings', null);
     this.stillSettings = this.settings.value('camera.stillSettings', null);
 
@@ -174,6 +218,8 @@ class videoStream {
     // set up the avail addresses
     this.ifaces = this.scanInterfaces()
     this.deviceAddresses = []
+    // Nothing is served on the RTSP port when the transport is off
+    if (this.videoSettings && videoStream.transportOf(this.videoSettings) === 'off') return
 
     // Remove leading slash if it exists to prevent double slashes
     let mountPoint = factory.toString();
@@ -247,7 +293,12 @@ class videoStream {
       selectedBitrate: 1100,
       selectedRotation: { label: '0°', value: 0 },
       mediaDestination: '',
-      recordLocally: false
+      recordLocally: false,
+      compression: 'H264',
+      transport: 'RTSP',
+      streamWidth: null,
+      streamHeight: null,
+      streamFps: null
     };
     if (!settingsObj || !devices) return result;
 
@@ -264,7 +315,31 @@ class videoStream {
     result.selectedRotation = { label: (settingsObj.rotation || 0) + '°', value: (settingsObj.rotation || 0) };
     result.mediaDestination = this.toRelativePath(settingsObj.mediaDestination || '');
     result.recordLocally = !!settingsObj.recordLocally;
+    result.compression = settingsObj.compression || 'H264';
+    result.transport = videoStream.transportOf(settingsObj);
+    result.streamWidth = settingsObj.streamWidth ?? null;
+    result.streamHeight = settingsObj.streamHeight ?? null;
+    result.streamFps = settingsObj.streamFps ?? null;
     return result;
+  }
+
+  // Fields of the /api/videodevices response for the streaming pipeline
+  videoExtras () {
+    const transport = videoStream.transportOf(this.videoSettings);
+    const encoders = this.encodersFor(this.videoSettings?.device);
+    return {
+      visionSettings: { ...this.visionBuffer },
+      selectedTransport: transport,
+      selectedUseUDP: transport === 'RTP',
+      encoders: encoders || { H264: null, H265: null },
+      compressionOptions: videoStream.compressionOptions(encoders)
+    };
+  }
+
+  // Encoder labels of a device as gstcaps.py reports them per device, else the system-wide ones
+  encodersFor (device) {
+    const dev = (this.devices || []).find(d => d.value === device);
+    return (dev && dev.encoders) || this.encoders;
   }
 
   // video streaming
@@ -326,7 +401,6 @@ class videoStream {
         responseData.selectedIsRecording = this.videoRecordSettings?.isRecording || false;
         responseData.selectedBitrate = activeSettings.bitrate || 1100;
         responseData.selectedFps = activeSettings.fps || 30;
-        responseData.selectedUseUDP = this.videoSettings?.useUDP || false;
         responseData.selectedUseUDPIP = this.videoSettings?.useUDPIP || '127.0.0.1';
         responseData.selectedUseUDPPort = this.videoSettings?.useUDPPort || 5600;
         responseData.selectedUseTimestamp = this.videoSettings?.useTimestamp || false;
@@ -341,7 +415,9 @@ class videoStream {
       // pre-populate BOTH the Streaming and Video Recording tabs even though
       // only one of them is actually running right now.
       responseData.streamingSelection = this.buildModeSelection(this.videoSettings, this.devices);
+      responseData.streamSelection = responseData.streamingSelection;
       responseData.videoRecordSelection = this.buildModeSelection(this.videoRecordSettings, this.devices);
+      Object.assign(responseData, this.videoExtras());
 
       return callback(null, responseData);
     }
@@ -350,6 +426,7 @@ class videoStream {
     const pythonPath = logpaths.getPythonPath();
     exec(`${pythonPath} ./python/gstcaps.py`, (error, stdout, stderr) => {
       const responseData = {
+        ...this.videoExtras(),
         devices: [],
         networkInterfaces: networkInterfaces,
         active: false,
@@ -360,7 +437,6 @@ class videoStream {
         selectedRotation: { label: '0°', value: 0 },
         selectedBitrate: 1100,
         selectedFps: null,
-        selectedUseUDP: this.videoSettings?.useUDP || false,
         selectedUseUDPIP: this.videoSettings?.useUDPIP || '127.0.0.1',
         selectedUseUDPPort: this.videoSettings?.useUDPPort || 5600,
         selectedIsRecording: false,
@@ -382,7 +458,10 @@ class videoStream {
       }
 
       try {
-        const devices = JSON.parse(stdout);
+        const parsed = JSON.parse(stdout);
+        // gstcaps.py returns {devices, encoders}; older versions returned the device list only
+        const devices = Array.isArray(parsed) ? parsed : parsed.devices;
+        if (!Array.isArray(parsed) && parsed.encoders) this.encoders = parsed.encoders;
         // Add RTSP source
         devices.push({ label: 'RTSP Source (H.264)', value: 'rtspsourceh264', caps: [{ label: 'Custom RTSP Source', value: '1x1xx-h264', width: 1, height: 1, format: 'video/x-h264', fps: [{ label: 'N/A', value: 1 }], fpsmax: 0 }] });
         devices.push({ label: 'RTSP Source (H.265)', value: 'rtspsourceh265', caps: [{ label: 'Custom RTSP Source', value: '1x1xx-h265', width: 1, height: 1, format: 'video/x-h265', fps: [{ label: 'N/A', value: 1 }], fpsmax: 0 }] });
@@ -405,7 +484,9 @@ class videoStream {
         // both the Streaming and Video Recording tabs from their own saved
         // settings, even while the camera isn't currently running.
         responseData.streamingSelection = this.buildModeSelection(this.videoSettings, devices);
+        responseData.streamSelection = responseData.streamingSelection;
         responseData.videoRecordSelection = this.buildModeSelection(this.videoRecordSettings, devices);
+        Object.assign(responseData, this.videoExtras());
 
         return callback(null, responseData);
       } catch (e) {
@@ -457,6 +538,7 @@ class videoStream {
       this.settings.setValue('camera.mode', this.cameraMode);
       this.settings.setValue('camera.useHeartbeat', this.useCameraHeartbeat);
       this.settings.setValue('camera.videoSettings', this.videoSettings);
+      this.settings.setValue('camera.visionBuffer', this.visionBuffer);
       this.settings.setValue('camera.videoRecordSettings', this.videoRecordSettings);
       this.settings.setValue('camera.stillSettings', this.stillSettings);
     } catch (e) {
@@ -467,12 +549,14 @@ class videoStream {
   resetCamera() {
     this.active = false;
     this.videoSettings = null;
+    this.visionBuffer = videoStream.normalizeVision(null);
     this.videoRecordSettings = null;
     this.stillSettings = null;
     try {
       this.settings.setValue('camera.active', false);
       this.settings.setValue('camera.mode', 'streaming');
       this.settings.setValue('camera.videoSettings', null);
+      this.settings.setValue('camera.visionBuffer', null);
       this.settings.setValue('camera.videoRecordSettings', null);
       this.settings.setValue('camera.stillSettings', null);
       this.settings.setValue('camera.useHeartbeat', false);
@@ -505,12 +589,21 @@ class videoStream {
     return iface
   }
 
-  startCamera(callback) {
+  startCamera(callback, opts = {}) {
     console.log(`Attempting to start camera in mode: ${this.cameraMode}`);
+    if (!opts.restart) {
+      // A start requested by the user begins with a clean restart history
+      this.restarts = 0;
+      this.restartAttempts = 0;
+      this.lastError = null;
+      this.softwareEncoder = false;
+      this.restartAbandoned = false;
+      this.cancelPendingRestart('Superseded by a new start');
+    }
     try {
       if (this.cameraMode === 'streaming') {
         // startVideoStreaming is async, so we must catch rejections
-        this.startVideoStreaming(callback).catch(err => {
+        this.startVideoStreaming(callback, opts).catch(err => {
           console.error("Async Start Error:", err);
           callback(err);
         });
@@ -631,7 +724,10 @@ class videoStream {
         bitrate: 1100,
         fps: this.defaultFpsFor(cap),
         rotation: 0,
-        useUDP: false,
+        transport: 'RTSP',
+        streamWidth: null,
+        streamHeight: null,
+        streamFps: null,
         useUDPIP: '127.0.0.1',
         useUDPPort: 5600,
         useTimestamp: false,
@@ -645,7 +741,59 @@ class videoStream {
     }
   }
 
-  async startVideoStreaming(callback) {
+  // Arguments for python/video-server.py in streaming mode. ipSource is true for the RTSP source devices.
+  buildStreamingArgs(device, format, ipSource = false) {
+    const vs = this.videoSettings;
+    const transport = videoStream.transportOf(vs);
+    const args = [
+      '-u', // force the stdout and stderr streams to be unbuffered
+      './python/video-server.py',
+      '--video=' + device,
+      '--height=' + vs.height,
+      '--width=' + vs.width,
+      '--format=' + format,
+      '--bitrate=' + vs.bitrate,
+      '--rotation=' + vs.rotation,
+      '--fps=' + vs.fps,
+      '--transport=' + transport,
+      '--udp=' + (transport === 'RTP' ? `${vs.useUDPIP}:${vs.useUDPPort}` : '0'),
+      '--compression=' + vs.compression
+    ];
+
+    if (vs.useTimestamp) args.push('--timestamp');
+
+    // Encoded sources are streamed without re-encoding, so there is no stream size or rate to set
+    const passthrough = ipSource || format === 'video/x-h264' || format === 'video/x-h265';
+    // A stream size or rate equal to the camera mode is the default and is not passed
+    if (!passthrough) {
+      const bounds = videoStream.outputBounds(vs);
+      if (vs.streamWidth && vs.streamHeight &&
+          !(Number(vs.streamWidth) === bounds.w && Number(vs.streamHeight) === bounds.h)) {
+        args.push('--stream-width=' + vs.streamWidth, '--stream-height=' + vs.streamHeight);
+      }
+      if (vs.streamFps && Number(vs.streamFps) !== Number(vs.fps)) args.push('--stream-fps=' + vs.streamFps);
+    }
+
+    const vision = this.visionBuffer;
+    if (vision && vision.enabled) {
+      args.push(
+        '--vision',
+        '--vision-width=' + vision.width,
+        '--vision-height=' + vision.height,
+        '--vision-fps=' + vision.fps,
+        '--vision-format=' + vision.pixelFormat
+      );
+    }
+
+    if (this.softwareEncoder) args.push('--encoder=software');
+    return args;
+  }
+
+  // opts.restart: start made by the restart logic. opts.retryEarlyExit: an exit before the
+  // first output schedules another restart instead of returning an error.
+  async startVideoStreaming(callback, opts = {}) {
+    const generation = ++this.startGeneration;
+    const superseded = () => generation !== this.startGeneration;
     if (!this.videoSettings) return callback(new Error('No video settings provided'));
 
     let device = this.videoSettings.device;
@@ -656,31 +804,18 @@ class videoStream {
       device = '/dev/video0';
       format = 'video/x-raw';
     }
+    if (superseded()) return callback(new Error('Start cancelled'));
+    if (this.hasLiveProcess()) return callback(new Error('Camera process is already running'));
 
     //format rtsp source differently
-    if (device === 'rtspsourceh264' || device === 'rtspsourceh265') {
+    const ipSource = device === 'rtspsourceh264' || device === 'rtspsourceh265';
+    if (ipSource) {
       device = this.videoSettings.customRTSPSource;
     }
 
     this.populateAddresses(device);
 
-    const args = [
-      '-u', // force the stdout and stderr streams to be unbuffered
-      './python/video-server.py',
-      '--video=' + device,
-      '--height=' + this.videoSettings.height,
-      '--width=' + this.videoSettings.width,
-      '--format=' + format,
-      '--bitrate=' + this.videoSettings.bitrate,
-      '--rotation=' + this.videoSettings.rotation,
-      '--fps=' + this.videoSettings.fps,
-      '--transport=' + (this.videoSettings.useUDP ? 'RTP' : 'RTSP'),
-      '--udp=' + (this.videoSettings.useUDP ? `${this.videoSettings.useUDPIP}:${this.videoSettings.useUDPPort}` : '0'),
-      '--compression=' + this.videoSettings.compression,
-      '--transport=' + (this.videoSettings.useUDP ? 'RTP' : 'RTSP')
-    ];
-
-    if (this.videoSettings.useTimestamp) args.push('--timestamp');
+    const args = this.buildStreamingArgs(device, format, ipSource);
 
     if (this.videoSettings.recordLocally) {
       const dest = this.toAbsolutePath(this.videoSettings.mediaDestination);
@@ -690,8 +825,18 @@ class videoStream {
       args.push('--record=' + dest);
     }
 
+    await this.cleanupStaleProcess();
+    if (superseded()) return callback(new Error('Start cancelled'));
+    if (opts.restart && !this.restarting) return callback(new Error('Restart cancelled'));
+    if (this.hasLiveProcess()) return callback(new Error('Camera process is already running'));
+
     const pythonPath = logpaths.getPythonPath()
-    this.deviceStream = spawnLowPriority(pythonPath, args)
+    const proc = this.spawnProcess(pythonPath, args)
+    this.deviceStream = proc
+    proc.startedAt = this.now()
+    proc.restartAttempt = !!opts.restart
+    proc.retryEarlyExit = !!opts.retryEarlyExit
+    this.writePidFile(proc.pid)
     this.setupStreamEvents('Streaming', callback);
 
     // Start MAVLink heartbeats if enabled
@@ -707,6 +852,11 @@ class videoStream {
       this.sendCameraSettings(null, minimal.MavComponent.CAMERA, null);
       this.sendVideoStreamInformation(null, minimal.MavComponent.CAMERA, null);
     }
+  }
+
+  hasLiveProcess() {
+    const proc = this.deviceStream;
+    return !!proc && !proc.closed && proc.exitCode == null && proc.signalCode == null;
   }
 
   buildPhotoArgs() {
@@ -795,6 +945,50 @@ class videoStream {
     }
   }
 
+  // Removes VISION and STREAM status lines from a stdout chunk and stores them.
+  // Returns the remaining text. An unterminated status line waits in proc.statusTail.
+  consumeStatusLines(proc, chunk) {
+    const lines = ((proc.statusTail || '') + chunk).split('\n');
+    proc.statusTail = '';
+    let tail = lines.pop();
+    if (tail && (/^(VISION|STREAM) /.test(tail) || 'VISION '.startsWith(tail) || 'STREAM '.startsWith(tail))) {
+      proc.statusTail = tail;
+      tail = '';
+    }
+
+    let text = '';
+    for (const line of lines) {
+      const m = /^(VISION|STREAM) (\{.*\})\s*$/.exec(line);
+      if (!m) {
+        text += line + '\n';
+        continue;
+      }
+      try {
+        const status = JSON.parse(m[2]);
+        if (this.deviceStream === proc) {
+          if (m[1] === 'VISION') this.visionStatus = status;
+          else this.streamStatus = status;
+        }
+      } catch (e) {
+        console.error(`Ignoring malformed ${m[1]} status line`);
+      }
+    }
+    return text + tail;
+  }
+
+  // Keep the most recent error line of the process for the restart status
+  noteProcessError(proc, text) {
+    for (const line of text.split('\n')) {
+      const trimmed = line.trim();
+      if (/^ENCODER_FAILED\b/.test(trimmed)) {
+        proc.encoderFailed = trimmed.replace(/^ENCODER_FAILED\s*/, '') || true;
+        proc.lastError = trimmed;
+      } else if (/error|fail|could not|cannot/i.test(trimmed)) {
+        proc.lastError = trimmed.slice(0, 300);
+      }
+    }
+  }
+
   setupStreamEvents(modeName, callback) {
     // Capture the specific process this setup call is for. A process killed
     // during a mode switch (stopCamera() followed immediately by
@@ -806,6 +1000,15 @@ class videoStream {
     let callbackCalled = false;
     let stdoutBuffer = ''; // Buffer for accumulating data chunks
 
+    const markActive = () => {
+      proc.ready = true;
+      if (this.deviceStream === proc) {
+        this.active = true;
+        this.restarting = false;
+        this.saveSettings();
+      }
+    };
+
     // Importing cv2 and Picamera2 on a Pi can take a minute or more
     // Safety Timeout: If nothing happens in 90 seconds, unblock the UI
     const timeout = setTimeout(() => {
@@ -813,10 +1016,7 @@ class videoStream {
       if (!callbackCalled) {
         callbackCalled = true;
         console.log(`${modeName}: No response from script after 90s, assuming start.`);
-        if (this.deviceStream === proc) {
-          this.active = true;
-          this.saveSettings();
-        }
+        markActive();
         callback(null, { active: true, addresses: this.deviceAddresses });
       }
     }, 90000);
@@ -824,6 +1024,7 @@ class videoStream {
     proc.on('error', (err) => {
       clearTimeout(timeout);
       console.error(`Failed to spawn ${modeName}:`, err);
+      proc.lastError = err.message;
       if (!callbackCalled) {
         callbackCalled = true;
         callback(err);
@@ -834,8 +1035,9 @@ class videoStream {
     // or in streaming mode
     proc.stdout.on('data', (data) => {
 
-      const chunk = data.toString();
+      const chunk = this.consumeStatusLines(proc, data.toString());
       stdoutBuffer += chunk;
+      this.noteProcessError(proc, chunk);
 
       // Detect recording start/stop from photovideo.py's output - only if this
       // is still the current process, and only in Video Recording mode (Streaming's
@@ -897,10 +1099,7 @@ class videoStream {
         if (isReady) {
           clearTimeout(timeout);
           console.log(`${modeName} process is fully initialized.`);
-          if (this.deviceStream === proc) {
-            this.active = true;
-            this.saveSettings();
-          }
+          markActive();
           callbackCalled = true;
           callback(null, { active: true, addresses: this.deviceAddresses });
         }
@@ -909,21 +1108,35 @@ class videoStream {
 
     proc.stderr.on('data', (data) => {
       const msg = data.toString().trim();
-      if (msg) console.error(`${modeName} error: ${msg}`);
+      if (msg) {
+        console.error(`${modeName} error: ${msg}`);
+        proc.lastError = msg.split('\n').pop().slice(0, 300);
+      }
     });
 
     proc.on('close', (code) => {
       clearTimeout(timeout);
+      proc.closed = true;
       console.log(`${modeName} exited with code ${code}`);
+      this.removePidFile(proc.pid);
       // Only update shared state if this is still the current process - a
       // stale, already-superseded process exiting late must not clobber the
       // new mode's state (see comment at the top of this method).
-      if (this.deviceStream === proc) {
-        this.active = false;
+      const current = this.deviceStream === proc;
+      let restartScheduled = false;
+      if (current && !proc.stopRequested && modeName === 'Streaming') {
+        restartScheduled = this.handleUnexpectedExit(proc, code, callbackCalled ? null : callback);
+        if (restartScheduled) callbackCalled = true;
+      }
+      if (current) {
+        this.deviceStream = null;
+        if (!restartScheduled) this.active = false;
         if (this.intervalObj) {
           clearInterval(this.intervalObj);
           this.intervalObj = null;
         }
+        this.visionStatus = null;
+        this.streamStatus = null;
         // Clear the video recording flag
         if (this.cameraMode === 'video' && this.videoRecordSettings) {
           this.setRecordingFlag(false);
@@ -937,16 +1150,178 @@ class videoStream {
     });
   }
 
+  // Restart policy (docs/video.md, Process safeguards) for a streaming process that exited without a stop request.
+  // Returns true when a restart was scheduled. pendingCallback is the start callback
+  // when the process exited before reporting ready.
+  handleUnexpectedExit(proc, code, pendingCallback) {
+    const encoderFailed = (proc.encoderFailed || code === ENCODER_FAILED_CODE) && !this.softwareEncoder;
+    if (!encoderFailed && !proc.ready && !proc.retryEarlyExit) return false;
+
+    this.lastError = proc.lastError || `video-server.py exited with code ${code}`;
+
+    if (encoderFailed) {
+      this.softwareEncoder = true;
+      this.lastError = 'Hardware encoder failed' + (typeof proc.encoderFailed === 'string' ? `: ${proc.encoderFailed}` : '');
+      // A pending start callback gets the result of the software encoder start
+      this.scheduleRestart(0, { callback: pendingCallback, retryEarlyExit: !pendingCallback });
+      return true;
+    }
+
+    if (this.now() - proc.startedAt >= this.restartPolicy.stableMs) this.restartAttempts = 0;
+    this.restartAttempts++;
+    this.scheduleRestart(videoStream.restartDelayMs(this.restartAttempts, this.restartPolicy), { retryEarlyExit: true });
+    return true;
+  }
+
+  scheduleRestart(delayMs, { callback = null, retryEarlyExit = true } = {}) {
+    this.restarts++;
+    this.restarting = true;
+    this.restartDueAt = this.now() + delayMs;
+    console.log(`Camera restart ${this.restarts} in ${delayMs} ms. Last error: ${this.lastError}`);
+    if (this.restartTimer) this.clearTimer(this.restartTimer);
+    this.restartCallback = callback || this.restartCallback;
+    this.restartTimer = this.setTimer(() => {
+      this.restartTimer = null;
+      callback = this.restartCallback;
+      this.restartCallback = null;
+      if (!this.restarting) return;
+      this.startCamera((err, result) => {
+        if (callback) callback(err, result);
+        // An early exit is handled by the close listener, which schedules the next restart.
+        // Anything else that fails before a process runs ends the restarts.
+        if (err && this.restarting && !this.restartTimer && !this.deviceStream) {
+          this.restarting = false;
+          this.active = false;
+          this.lastError = err.message || String(err);
+          this.restartAbandoned = true;
+          console.error('Camera restart abandoned:', this.lastError);
+        }
+      }, { restart: true, retryEarlyExit });
+    }, delayMs);
+  }
+
+  // Cancels a restart that has not started yet. A first-start callback it carries gets an error.
+  cancelPendingRestart(reason) {
+    this.restarting = false;
+    if (this.restartTimer) {
+      this.clearTimer(this.restartTimer);
+      this.restartTimer = null;
+    }
+    const callback = this.restartCallback;
+    this.restartCallback = null;
+    if (callback) callback(new Error(reason));
+  }
+
+  writePidFile(pid) {
+    if (!pid) return;
+    try {
+      fs.writeFileSync(this.pidFile, String(pid));
+    } catch (e) {
+      console.error('Could not write video process pid file:', e.message);
+    }
+  }
+
+  removePidFile(pid) {
+    if (!pid) return;
+    try {
+      if (fs.readFileSync(this.pidFile, 'utf8').trim() === String(pid)) fs.unlinkSync(this.pidFile);
+    } catch (e) {
+      // missing file, or one that belongs to a newer process
+    }
+  }
+
+  // Ends a video-server.py left over from a previous run (started without systemd, or orphaned)
+  async cleanupStaleProcess() {
+    let pid;
+    try {
+      pid = parseInt(fs.readFileSync(this.pidFile, 'utf8'), 10);
+    } catch (e) {
+      return;
+    }
+    try {
+      fs.unlinkSync(this.pidFile);
+    } catch (e) {
+      // already removed
+    }
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || !this.isVideoServerProcess(pid)) return;
+
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (e) {
+        return e.code === 'EPERM';
+      }
+    };
+    const waitGone = async (ms) => {
+      const end = Date.now() + ms;
+      while (alive() && Date.now() < end) await sleep(50);
+    };
+
+    if (!alive()) return;
+    console.log(`Stopping stale video process ${pid}`);
+    try {
+      process.kill(pid, 'SIGTERM');
+      await waitGone(this.stopTimeoutMs);
+      if (alive()) {
+        process.kill(pid, 'SIGKILL');
+        await waitGone(this.killGraceMs);
+      }
+    } catch (e) {
+      console.error('Could not stop stale video process:', e.message);
+    }
+  }
+
+  // SIGTERM, then SIGKILL after stopTimeoutMs. done() runs after the 'close' event, or
+  // killGraceMs after SIGKILL if the process still has not closed.
+  terminateProcess(proc, done) {
+    if (proc.closed || proc.exitCode != null || proc.signalCode != null) return done();
+
+    let finished = false;
+    let killTimer = null;
+    let graceTimer = null;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      this.clearTimer(killTimer);
+      this.clearTimer(graceTimer);
+      done();
+    };
+
+    proc.once('close', finish);
+    killTimer = this.setTimer(() => {
+      console.log('Camera process did not exit after SIGTERM, sending SIGKILL');
+      try {
+        proc.kill('SIGKILL');
+      } catch (e) {
+        // already gone
+      }
+      graceTimer = this.setTimer(finish, this.killGraceMs);
+    }, this.stopTimeoutMs);
+
+    try {
+      proc.kill('SIGTERM'); // Clean kill
+    } catch (e) {
+      finish();
+    }
+  }
+
+  // Calls callback after the process has closed, so a new process does not start
+  // while the old one still holds the camera and the RTSP port
   stopCamera(save=true, callback) {
     if (this.intervalObj) {
       clearInterval(this.intervalObj);
       this.intervalObj = null;
     }
 
-    if (this.deviceStream) {
-      this.deviceStream.kill('SIGTERM'); // Clean kill
-      this.deviceStream = null;
-    }
+    this.startGeneration++;
+    this.restartAbandoned = false;
+    this.cancelPendingRestart('Camera stopped');
+    this.visionStatus = null;
+    this.streamStatus = null;
+
+    const proc = this.deviceStream;
+    this.deviceStream = null;
 
     if (save) {
       this.active = false;
@@ -958,7 +1333,14 @@ class videoStream {
       this.saveSettings();
     }
 
-    if (callback) callback(null, false);
+    if (!proc) {
+      if (callback) callback(null, false);
+      return;
+    }
+    proc.stopRequested = true;
+    this.terminateProcess(proc, () => {
+      if (callback) callback(null, false);
+    });
   }
 
   async isUbuntu () {
@@ -976,8 +1358,13 @@ class videoStream {
 
   getStreamingStatus () {
     // return the current streaming status
+    if (this.restarting) {
+      return `Camera is restarting (attempt ${this.restarts})`
+    }
     if (this.active) {
-      if (this.cameraMode === 'streaming' && this.videoSettings?.recordLocally) {
+      if (this.cameraMode === 'streaming' && videoStream.transportOf(this.videoSettings) === 'off') {
+        return this.videoSettings?.recordLocally ? 'Camera is recording video locally' : 'Camera is active, stream is off'
+      } else if (this.cameraMode === 'streaming' && this.videoSettings?.recordLocally) {
         return 'Camera is streaming and recording video locally'
       } else if (this.cameraMode === 'streaming') {
         return 'Camera is streaming video'
@@ -991,6 +1378,44 @@ class videoStream {
     } else {
       return 'Camera is inactive'
     }
+  }
+
+  // socket.io VisionBufferStatus: the last VISION line plus the saved enabled flag.
+  // note is informational (e.g. the IP camera frame rate fitted), error is a failure
+  getVisionBufferStatus () {
+    const vision = this.visionBuffer;
+    return {
+      active: false,
+      readers: 0,
+      fps: 0,
+      width: vision.width,
+      height: vision.height,
+      format: vision.pixelFormat,
+      decoder: null,
+      error: null,
+      note: null,
+      ...(this.visionStatus || {}),
+      enabled: vision.enabled
+    };
+  }
+
+  // socket.io CameraPipelineStatus: the last STREAM line plus the restart state
+  getPipelineStatus () {
+    const stream = this.streamStatus || {};
+    return {
+      // recording stays null until the producer reports it
+      active: this.active,
+      clients: 0,
+      encoder: null,
+      recording: null,
+      ...stream,
+      fallback: !!stream.fallback || this.softwareEncoder,
+      restarts: this.restarts,
+      lastError: this.lastError,
+      restarting: this.restarting,
+      abandoned: this.restartAbandoned,
+      restartInMs: this.restartTimer ? Math.max(0, this.restartDueAt - this.now()) : 0
+    };
   }
 
   startHeartbeatInterval () {
@@ -1264,12 +1689,27 @@ class videoStream {
   // regardless of which address/stream_id it's advertised under. Does NOT include
   // `name` - when advertising multiple addresses, each needs its own distinguishing
   // name so a GCS's stream picker doesn't show several identical-looking entries.
+  // Size and rate of the stream: the stream settings when set, else the camera mode.
+  // Encoded and IP sources are streamed as they are, so their stream settings do not apply.
+  streamOutput() {
+    const vs = this.videoSettings;
+    const passthrough = vs.device === 'rtspsourceh264' || vs.device === 'rtspsourceh265' ||
+      vs.format === 'video/x-h264' || vs.format === 'video/x-h265';
+    const sized = !passthrough && vs.streamWidth && vs.streamHeight;
+    return {
+      width: sized ? vs.streamWidth : vs.width,
+      height: sized ? vs.streamHeight : vs.height,
+      fps: !passthrough && vs.streamFps ? vs.streamFps : vs.fps
+    };
+  }
+
   populateVideoStreamCommonFields(msg) {
     // 1 = VIDEO_STREAM_STATUS_FLAGS_RUNNING
     msg.flags = 1;
-    msg.framerate = this.videoSettings.fps;
-    msg.resolutionH = this.videoSettings.width;
-    msg.resolutionV = this.videoSettings.height;
+    const output = this.streamOutput();
+    msg.framerate = output.fps;
+    msg.resolutionH = output.width;
+    msg.resolutionV = output.height;
     // Convert bitrate from kbps (shown in Web UI) to bps (as per MAVLink spec)
     msg.bitrate = this.videoSettings.bitrate * 1000;
     msg.rotation = this.videoSettings.rotation;
@@ -1281,12 +1721,15 @@ class videoStream {
     // Log the SysID and CompID of the requester
     console.log(`Responding to MAVLink request for VideoStreamInformation from SysID: ${senderSysId}, CompID: ${targetComponent}`)
 
+    // Without RTSP or RTP there is no stream to advertise
+    if (this.videoSettings && videoStream.transportOf(this.videoSettings) === 'off') return
+
     const modelName = this.extractModelName(this.videoSettings && this.videoSettings.device);
 
     // RTP push mode has exactly one meaningful destination (useUDPIP), so there's
     // only ever a single stream to advertise - unlike RTSP, a GCS can't just try
     // a different address, since Rpanion is the one pushing to a fixed destination.
-    if (this.videoSettings && this.videoSettings.useUDP) {
+    if (this.videoSettings && videoStream.transportOf(this.videoSettings) === 'RTP') {
       const msg = new common.VideoStreamInformation()
       msg.streamId = 1
       msg.count = 1
@@ -1541,6 +1984,170 @@ videoStream.selectStillDevice = function (devices, saved) {
   const savedCap = savedDevice && savedDevice.caps.find(c =>
     c.width === saved.width && c.height === saved.height && (!saved.format || c.format === saved.format));
   return { selectedDevice, selectedCap: savedCap || selectedDevice?.caps[0] };
+};
+
+// Delay before restart number `attempt` (1-based): 1, 2, 4 ... seconds up to the cap
+videoStream.restartDelayMs = function (attempt, policy) {
+  return Math.min(policy.maxMs, policy.baseMs * 2 ** (attempt - 1));
+};
+
+videoStream.PIXEL_FORMATS = PIXEL_FORMATS;
+videoStream.TRANSPORTS = TRANSPORTS;
+videoStream.VISION_DEFAULTS = VISION_DEFAULTS;
+videoStream.PID_FILE = PID_FILE;
+
+// Streaming settings carry 'transport'; older saved settings have 'useUDP'
+videoStream.transportOf = function (vs) {
+  if (vs && TRANSPORTS.includes(vs.transport)) return vs.transport;
+  return vs && vs.useUDP ? 'RTP' : 'RTSP';
+};
+
+videoStream.normalizeVideoSettings = function (vs) {
+  if (!vs) return vs;
+  const rest = { ...vs };
+  delete rest.useUDP;
+  return {
+    ...rest,
+    transport: videoStream.transportOf(vs),
+    streamWidth: vs.streamWidth ?? null,
+    streamHeight: vs.streamHeight ?? null,
+    streamFps: vs.streamFps ?? null
+  };
+};
+
+videoStream.normalizeVision = function (vision) {
+  const merged = { ...VISION_DEFAULTS, ...(vision || {}) };
+  if (!PIXEL_FORMATS.includes(merged.pixelFormat)) merged.pixelFormat = VISION_DEFAULTS.pixelFormat;
+  merged.enabled = merged.enabled === true;
+  return merged;
+};
+
+videoStream.compressionOptions = function (encoders) {
+  const h265 = encoders ? encoders.H265 : undefined;
+  const h264 = encoders ? encoders.H264 : undefined;
+  const suffix = (kind) => kind ? ` (${kind})` : '';
+  return [
+    { value: 'H264', label: 'H.264', encoder: h264 ?? null, disabled: false },
+    h265 === null
+      ? { value: 'H265', label: 'H.265 (not available)', encoder: null, disabled: true }
+      : { value: 'H265', label: 'H.265' + suffix(h265), encoder: h265 ?? null, disabled: false }
+  ];
+};
+
+// Camera modes from IP sources are reported as 1x1
+videoStream.isIpCap = function (cap) {
+  return !!cap && (cap.ip === true || (cap.width <= 1 && cap.height <= 1));
+};
+
+videoStream.aspectMatches = function (w, h, camW, camH) {
+  const camRatio = camW / camH;
+  return Math.abs(w / h - camRatio) / camRatio <= ASPECT_TOLERANCE;
+};
+
+// Camera dimensions as seen by the outputs (swapped for 90/270 degree rotation)
+videoStream.outputBounds = function (cap) {
+  const rot = Number(cap.rotation) || 0;
+  return rot === 90 || rot === 270 ? { w: cap.height, h: cap.width } : { w: cap.width, h: cap.height };
+};
+
+videoStream.validateOutputSize = function (cap, width, height, label, requireEven) {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
+    return [`${label} resolution must be whole numbers`];
+  }
+  const errors = [];
+  if (requireEven && (width % 2 !== 0 || height % 2 !== 0)) {
+    errors.push(`${label} resolution ${width}x${height} must have even dimensions`);
+  }
+  if (videoStream.isIpCap(cap)) return errors;
+  const bounds = videoStream.outputBounds(cap);
+  if (width > bounds.w || height > bounds.h) {
+    errors.push(`${label} resolution ${width}x${height} is larger than the camera mode ${bounds.w}x${bounds.h}`);
+  } else if (!videoStream.aspectMatches(width, height, bounds.w, bounds.h)) {
+    errors.push(`${label} resolution ${width}x${height} has a different aspect ratio than the camera mode ${bounds.w}x${bounds.h}`);
+  }
+  return errors;
+};
+
+// A rate other than a divisor of the camera rate gives uneven frame spacing with videorate drop-only
+videoStream.validateOutputRate = function (cap, fps, label) {
+  if (!Number.isInteger(fps) || fps < 1) return [`${label} framerate must be a whole number`];
+  if (videoStream.isIpCap(cap)) return [];
+  const camFps = Number(cap.fps);
+  if (!(camFps >= 1)) return [];
+  if (fps > camFps) return [`${label} framerate ${fps} is higher than the camera framerate ${camFps}`];
+  if (camFps % fps !== 0) return [`${label} framerate ${fps} must divide the camera framerate ${camFps}`];
+  return [];
+};
+
+// cap: {width, height, fps, rotation, ip?}. Returns a list of error messages.
+videoStream.validateVisionSettings = function (cap, vision) {
+  if (!vision || typeof vision !== 'object') return ['Onboard vision settings are missing'];
+  if (!vision.enabled) return [];
+  const errors = [];
+  if (!PIXEL_FORMATS.includes(vision.pixelFormat)) {
+    errors.push(`Vision pixel format must be one of ${PIXEL_FORMATS.join(', ')}`);
+  }
+  errors.push(...videoStream.validateOutputSize(cap, vision.width, vision.height, 'Vision', vision.pixelFormat === 'NV12'));
+  errors.push(...videoStream.validateOutputRate(cap, vision.fps, 'Vision'));
+  return errors;
+};
+
+// stream: {width, height, fps}, null values mean the camera mode
+videoStream.validateStreamSettings = function (cap, stream) {
+  if (!stream || cap.passthrough || videoStream.isIpCap(cap)) return [];
+  const errors = [];
+  const hasW = stream.width != null;
+  const hasH = stream.height != null;
+  if (hasW !== hasH) {
+    errors.push('Stream width and height must be set together');
+  } else if (hasW) {
+    errors.push(...videoStream.validateOutputSize(cap, stream.width, stream.height, 'Stream', true));
+  }
+  if (stream.fps != null) errors.push(...videoStream.validateOutputRate(cap, stream.fps, 'Stream'));
+  return errors;
+};
+
+const toBool = (v, fallback) => (v === undefined ? fallback : v === true || v === 'true');
+const toIntOrNull = (v) => (v === undefined || v === null || v === '' ? null : Number(v));
+
+videoStream.streamFromBody = function (body) {
+  return {
+    width: toIntOrNull(body.streamWidth),
+    height: toIntOrNull(body.streamHeight),
+    fps: toIntOrNull(body.streamFps)
+  };
+};
+
+videoStream.visionFromBody = function (body, previous = VISION_DEFAULTS) {
+  return {
+    enabled: toBool(body.visionEnabled, previous.enabled),
+    width: body.visionWidth === undefined ? previous.width : Number(body.visionWidth),
+    height: body.visionHeight === undefined ? previous.height : Number(body.visionHeight),
+    fps: body.visionFps === undefined ? previous.fps : Number(body.visionFps),
+    pixelFormat: body.visionFormat === undefined ? previous.pixelFormat : body.visionFormat
+  };
+};
+
+videoStream.transportFromBody = function (body) {
+  return TRANSPORTS.includes(body.transport) ? body.transport : (toBool(body.useUDP, false) ? 'RTP' : 'RTSP');
+};
+
+// Validates the stream and vision fields of a POST /api/camera/start body in streaming mode
+videoStream.validateStreamingRequest = function (body, previousVision = VISION_DEFAULTS) {
+  const width = parseInt(body.width, 10);
+  const height = parseInt(body.height, 10);
+  const cap = {
+    width,
+    height,
+    fps: parseInt(body.fps, 10),
+    rotation: parseInt(body.rotation, 10) || 0,
+    ip: String(body.videoDevice || '').startsWith('rtspsource') || (width <= 1 && height <= 1),
+    passthrough: body.format === 'video/x-h264' || body.format === 'video/x-h265'
+  };
+  return [
+    ...videoStream.validateStreamSettings(cap, videoStream.streamFromBody(body)),
+    ...videoStream.validateVisionSettings(cap, videoStream.visionFromBody(body, previousVision))
+  ];
 };
 
 module.exports = videoStream

@@ -14,6 +14,8 @@ import re
 gi.require_version('Gst', '1.0')
 from gi.repository import Gst
 
+from pipeline.encoders import device_encoders
+
 # Get list of vals in cap
 def getcapval(caps):
     allval = []
@@ -49,6 +51,25 @@ def is_jetson() -> int:
             return 0
     else:
         return 0
+
+def detect_encoders(find=None) -> dict:
+    """Report the encoder available per codec: 'hardware', 'software' or None."""
+    if find is None:
+        find = Gst.ElementFactory.find
+    candidates = {
+        'H264': (['nvv4l2h264enc', 'v4l2h264enc'], ['x264enc']),
+        'H265': (['nvv4l2h265enc'], ['x265enc']),
+    }
+    result = {}
+    for codec, (hardware, software) in candidates.items():
+        if any(find(name) for name in hardware):
+            result[codec] = 'hardware'
+        elif any(find(name) for name in software):
+            result[codec] = 'software'
+        else:
+            result[codec] = None
+    return result
+
 
 def gstObjToList(gstobj, field: str) -> list:
     """Convert a GStreamer object to a list."""
@@ -362,4 +383,8 @@ if __name__ == "__main__":
     for dev in retDevices:
         dev['caps'].sort(key=lambda c: (c['width'], c['height']), reverse=True)
 
-    print(json.dumps(retDevices))
+    # Encoder the producer uses for each device (USB and test sources never use v4l2h264enc)
+    for dev in retDevices:
+        dev['encoders'] = device_encoders(dev['value'], find=Gst.ElementFactory.find)
+
+    print(json.dumps({'devices': retDevices, 'encoders': detect_encoders()}))

@@ -142,11 +142,10 @@ async function gracefulShutdown(signal, exitCode = 0) {
     // Stop all managed services
     console.log('Stopping managed services...')
 
-    // Stop camera processes cleanly
-    if (vManager) {
-      vManager.stopCamera(false);
-      console.log('Camera processes stopped');
-    }
+    // The camera stop can take up to stopTimeoutMs + killGraceMs; it runs alongside the other services
+    const cameraStopped = vManager
+      ? new Promise((resolve) => vManager.stopCamera(false, resolve)).then(() => console.log('Camera processes stopped'))
+      : Promise.resolve()
 
     fcManager.stopDFLogger()
     await new Promise((resolve) => fcManager.closeLink(resolve))
@@ -159,6 +158,7 @@ async function gracefulShutdown(signal, exitCode = 0) {
     pppConnectionManager.quitting()
     cloud.quitting()
     logConversion.quitting()
+    await cameraStopped
     console.log('All services stopped')
     
     clearTimeout(forceShutdownTimer)
@@ -1244,6 +1244,8 @@ io.on('connection', function (socket) {
     io.sockets.emit('LogConversionStatus', logConversion.conStatusLogStr())
     io.sockets.emit('PPPStatus', pppConnectionManager.conStatusStr())
     io.sockets.emit('VideoStreamStatus', vManager.getStreamingStatus())
+    io.sockets.emit('VisionBufferStatus', vManager.getVisionBufferStatus())
+    io.sockets.emit('CameraPipelineStatus', vManager.getPipelineStatus())
   }, 1000)
 })
 
@@ -1269,6 +1271,16 @@ app.post('/api/camera/start', authenticateToken, [
   check('stillDevice').if(check('cameraMode').equals('photo')).isString().notEmpty(),
   check('stillWidth').if(check('cameraMode').equals('photo')).isInt({ min: 1 }),
   check('stillHeight').if(check('cameraMode').equals('photo')).isInt({ min: 1 }),
+  // Stream and Onboard Vision Output settings for streaming mode (optional)
+  check('transport').if(check('cameraMode').equals('streaming')).optional().isIn(videoStream.TRANSPORTS),
+  check('streamWidth').if(check('cameraMode').equals('streaming')).optional({ nullable: true }).isInt({ min: 1 }),
+  check('streamHeight').if(check('cameraMode').equals('streaming')).optional({ nullable: true }).isInt({ min: 1 }),
+  check('streamFps').if(check('cameraMode').equals('streaming')).optional({ nullable: true }).isInt({ min: 1, max: 120 }),
+  check('visionEnabled').if(check('cameraMode').equals('streaming')).optional().isBoolean(),
+  check('visionWidth').if(check('cameraMode').equals('streaming')).optional().isInt({ min: 1 }),
+  check('visionHeight').if(check('cameraMode').equals('streaming')).optional().isInt({ min: 1 }),
+  check('visionFps').if(check('cameraMode').equals('streaming')).optional().isInt({ min: 1, max: 120 }),
+  check('visionFormat').if(check('cameraMode').equals('streaming')).optional().isIn(videoStream.PIXEL_FORMATS),
   // Local recording toggle for streaming mode (optional, defaults to off)
   check('recordLocally').if(check('cameraMode').equals('streaming')).optional().isBoolean(),
   // Media destination for photo, video, and streaming (local recording) modes (optional, but validate if provided)
@@ -1311,6 +1323,14 @@ app.post('/api/camera/start', authenticateToken, [
     return res.status(422).json({ error: 'Invalid media destination', details: errors.array() });
   }
 
+  if (req.body.cameraMode === 'streaming') {
+    const problems = videoStream.validateStreamingRequest(req.body, vManager.visionBuffer);
+    if (problems.length > 0) {
+      console.error('Invalid stream or vision settings in /api/camera/start:', problems);
+      return res.status(422).json({ error: problems.join('. '), details: problems });
+    }
+  }
+
   const mode = req.body.cameraMode;
   vManager.cameraMode = mode;
   vManager.useCameraHeartbeat = req.body.useCameraHeartbeat;
@@ -1345,6 +1365,7 @@ app.post('/api/camera/start', authenticateToken, [
   // (video-server.py/GStreamer vs photovideo.py/Picamera2), so a save in one
   // mode must not overwrite the other's saved device/resolution/fps/etc.
   if (mode === 'streaming') {
+    const stream = videoStream.streamFromBody(req.body);
     vManager.videoSettings = {
       device: req.body.videoDevice,
       height: parseInt(req.body.height, 10),
@@ -1353,7 +1374,10 @@ app.post('/api/camera/start', authenticateToken, [
       bitrate: parseInt(req.body.bitrate, 10),
       fps: parseInt(req.body.fps, 10),
       rotation: parseInt(req.body.rotation, 10),
-      useUDP: req.body.useUDP === true || req.body.useUDP === 'true',
+      transport: videoStream.transportFromBody(req.body),
+      streamWidth: stream.width,
+      streamHeight: stream.height,
+      streamFps: stream.fps,
       useUDPIP: req.body.useUDPIP,
       useUDPPort: parseInt(req.body.useUDPPort, 10),
       useTimestamp: req.body.useTimestamp === true || req.body.useTimestamp === 'true',
@@ -1363,6 +1387,7 @@ app.post('/api/camera/start', authenticateToken, [
       customRTSPSource: req.body.customRTSPSource,
       recordLocally: req.body.recordLocally === true || req.body.recordLocally === 'true'
     };
+    vManager.visionBuffer = videoStream.visionFromBody(req.body, vManager.visionBuffer);
   } else if (mode === 'video') {
     vManager.videoRecordSettings = {
       device: req.body.videoDevice,
