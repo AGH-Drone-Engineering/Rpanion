@@ -1,6 +1,6 @@
 # Drone facade
 
-`rpanion_drone` is a Python package for scripts that run on the drone. `d.fc` talks to the autopilot through the Rpanion MAVLink router (pymavlink). `d.camera` reads frames from the onboard vision buffer (see [video.md](video.md)).
+`rpanion_drone` is a Python package for scripts that run on the drone. `d.fc` talks to the autopilot through the Rpanion MAVLink router (pymavlink). `d.camera` reads frames from the onboard vision buffer (see [video.md](../../docs/video.md)).
 
 ```python
 from rpanion_drone import Drone, FlightMode
@@ -28,7 +28,7 @@ Contents:
 
 ## Running scripts
 
-Nothing is installed on the drone. The `.deb` adds `.pth` files for `packages/rpanion-drone/src` and `packages/rpanion-vision/src` under `/usr/share/rpanion-server/app`, so `python3 script.py` imports `rpanion_drone` in any directory. Dependencies (`python3-numpy`, `python3-opencv`, `python3-yaml`, pymavlink) come from apt and the `.deb`; `cv2` is imported only when `Frame.bgr()` or `Frame.gray()` is called.
+Nothing is installed on the drone. The `.deb` adds `.pth` files for `packages/rpanion-drone/src` and `packages/rpanion-vision/src` under `/usr/share/rpanion-server/app`, so `python3 script.py` imports `rpanion_drone` in any directory. Dependencies (`python3-numpy`, `python3-opencv`, `python3-yaml`, pymavlink) come from apt and the `.deb`; `cv2` is imported only when `Frame.bgr()`, `Frame.gray()` or `d.landing_target_pixel()` is called.
 
 ## Connection and exclusivity
 
@@ -133,6 +133,8 @@ The last uploaded mission wins, including uploads from Mission Planner.
 Anyone on the drone's Wi-Fi can already command it over MAVLink through the router. The facade adds no access control; change the default passwords (see the README).
 
 ## Working from a repository checkout
+
+From the repository root:
 
 ```bash
 export PYTHONPATH=packages/rpanion-drone/src:packages/rpanion-vision/src

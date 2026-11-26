@@ -5,6 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "rpanion-drone"
 version = "0.1.0"
+readme = "README.md"
 description = "Drone facade for Rpanion-server: d.fc (ArduCopter over MAVLink) and d.camera (shared-memory frame buffer)"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "pymavlink"]
