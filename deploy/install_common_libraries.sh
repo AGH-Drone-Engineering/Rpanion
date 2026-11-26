@@ -13,7 +13,7 @@ sudo apt install -y network-manager python3 python3-gst-1.0 python3-pip dnsmasq 
 sudo apt install -y python3-opencv v4l-utils
 
 ## Pymavlink
-sudo apt install -y python3-lxml python3-numpy 
+sudo apt install -y python3-lxml python3-numpy python3-yaml
 
 sudo apt purge -y modemmanager
 sudo apt remove -y nodejs nodejs-doc

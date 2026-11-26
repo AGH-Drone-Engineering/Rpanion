@@ -1293,7 +1293,7 @@ class videoStream {
 
     const position = videoStream.photoPosition(positionData);
     if (!position) {
-      console.log('No GPS position for the geotag. Check that "Enable datastream requests" is enabled on the Flight Controller page.');
+      console.log('No GPS position for the geotag.');
     }
     const num = (v) => (position && Number.isFinite(v) ? String(v) : 'nan');
     const proc = this.deviceStream;

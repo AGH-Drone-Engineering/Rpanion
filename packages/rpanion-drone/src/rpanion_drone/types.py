@@ -1,0 +1,175 @@
+"""Value types shared by d.fc and d.camera."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, ClassVar, Dict, Optional, Tuple
+
+import numpy as np
+
+_NS = 1_000_000_000
+
+
+@dataclass(frozen=True)
+class Stamp:
+    """Point in time as CLOCK_MONOTONIC nanoseconds."""
+
+    mono_ns: int
+
+    @classmethod
+    def now(cls) -> "Stamp":
+        return cls(time.monotonic_ns())
+
+    @property
+    def mono(self) -> float:
+        return self.mono_ns / _NS
+
+    def __sub__(self, other: "Stamp") -> float:
+        return (self.mono_ns - other.mono_ns) / _NS
+
+
+@dataclass(frozen=True)
+class Pose:
+    """Local NED position (metres) and attitude (radians); yaw is clockwise from north."""
+
+    stamp: Stamp
+    north: float
+    east: float
+    down: float
+    roll: float
+    pitch: float
+    yaw: float
+
+
+@dataclass(frozen=True)
+class GeoPoint:
+    lat: float
+    lon: float
+    alt_msl: float
+    alt_rel: float  # above home
+
+
+@dataclass(frozen=True)
+class FlightMode:
+    """ArduCopter flight mode; modes without a name here are OTHER with the raw number."""
+
+    name: str
+    number: int
+
+    EXTERNAL: ClassVar["FlightMode"]
+    AUTO: ClassVar["FlightMode"]
+    LOITER: ClassVar["FlightMode"]
+    RTL: ClassVar["FlightMode"]
+    LAND: ClassVar["FlightMode"]
+
+    @classmethod
+    def from_number(cls, number: int) -> "FlightMode":
+        return _MODES.get(number) or cls("OTHER", number)
+
+    def __str__(self) -> str:
+        return self.name if self.name != "OTHER" else "OTHER({0})".format(self.number)
+
+
+FlightMode.EXTERNAL = FlightMode("EXTERNAL", 4)  # GUIDED
+FlightMode.AUTO = FlightMode("AUTO", 3)
+FlightMode.LOITER = FlightMode("LOITER", 5)
+FlightMode.RTL = FlightMode("RTL", 6)
+FlightMode.LAND = FlightMode("LAND", 9)
+_MODES = {m.number: m for m in (FlightMode.EXTERNAL, FlightMode.AUTO, FlightMode.LOITER, FlightMode.RTL,
+                                FlightMode.LAND)}
+
+
+@dataclass(frozen=True)
+class Battery:
+    voltage: Optional[float]
+    percentage: Optional[float]  # 0..1
+
+
+@dataclass(frozen=True)
+class FcState:
+    connected: bool
+    armed: bool
+    mode: Optional[FlightMode]  # None before the first autopilot heartbeat
+    battery: Optional[Battery]
+
+
+class FcError(RuntimeError):
+    """A flight controller command failed or was refused."""
+
+
+class ControlLost(FcError):
+    """Someone else changed the flight mode. set_mode() takes control again."""
+
+
+@dataclass(frozen=True)
+class Source:
+    kind: Optional[str] = None  # "usb", "csi", "ip", ...
+    device: Optional[str] = None
+    name: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class VideoMode:
+    width: Optional[int] = None
+    height: Optional[int] = None
+    fps: Optional[float] = None
+    format: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class StreamInfo:
+    width: Optional[int] = None
+    height: Optional[int] = None
+    fps: Optional[float] = None
+    codec: Optional[str] = None
+    bitrate_kbps: Optional[int] = None
+    transport: Optional[str] = None
+    urls: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, eq=False)
+class Calibration:
+    """Pinhole intrinsics for the buffer image.
+
+    K (3x3) and D are already scaled and rotated to `size`, the buffer resolution
+    (width, height). `source_size` is the resolution the calibration file was made for.
+    """
+
+    K: np.ndarray
+    D: np.ndarray
+    size: Tuple[int, int]
+    source_size: Tuple[int, int]
+    model: str = "plumb_bob"
+
+
+@dataclass(frozen=True, eq=False)
+class CameraInfo:
+    """Producer description of the camera, from the control-socket register reply.
+
+    Fields the producer does not report are None. `calibration` is None without a calibration
+    file and raises CalibrationError when the file does not fit the buffer.
+    """
+
+    source: Optional[Source] = None
+    capture: Optional[VideoMode] = None
+    buffer: Optional[VideoMode] = None
+    stream: Optional[StreamInfo] = None
+    rotation: int = 0  # degrees clockwise already applied to the buffer image
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+    _calibration: Optional[Calibration] = field(default=None, repr=False)
+    _calibration_error: Optional[Exception] = field(default=None, repr=False)
+
+    @property
+    def calibration(self) -> Optional[Calibration]:
+        if self._calibration_error is not None:
+            raise self._calibration_error
+        return self._calibration
+
+
+class CameraError(RuntimeError):
+    """A camera control request failed or the producer is not reachable."""
+
+
+class CalibrationError(CameraError):
+    """The calibration file is unreadable or does not fit the buffer image."""

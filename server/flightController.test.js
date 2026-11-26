@@ -24,7 +24,7 @@ describe('Flight Controller Functions', function () {
     const FC = new FCManagerClass(settings)
 
     await FC.getDeviceSettings((err, devices, bauds, seldevice, selbaud, mavers, selmav,
-    active, enableHeartbeat, enableTCP, enableUDPB, UDPBPort, enableDSRequest, enableTimesync, enableComputerStatus, tlogging,
+    active, enableHeartbeat, enableTCP, enableUDPB, UDPBPort, enableTimesync, enableComputerStatus, tlogging,
     udpInputPort, selInputType, inputTypes) => {
       assert.equal(err, null)
       assert.equal(devices.length, 0)
@@ -38,7 +38,6 @@ describe('Flight Controller Functions', function () {
       assert.equal(enableTCP, false)
       assert.equal(enableUDPB, true)
       assert.equal(UDPBPort, 14550)
-      assert.equal(enableDSRequest, false)
       assert.equal(enableTimesync, false)
       assert.equal(enableComputerStatus, false)
       assert.equal(tlogging, false)
@@ -79,14 +78,14 @@ describe('Flight Controller Functions', function () {
   it('#fcStartStop()', function (done) {
     settings.clear()
     const FC = new FCManagerClass(settings)
-    FC.serialDevices.push({ value: '/dev/ttyS0', label: '/dev/ttyS0', pnpId: '456' })
+    FC.serialDevices.push({ value: '/dev/ttyS0', label: '/dev/ttyS0', path: '/dev/ttyS0', pnpId: '456' })
 
-    FC.startStopTelemetry('/dev/ttyS0', 115200, 2, false, true, false, 0, false, false, false, false,
+    FC.startStopTelemetry('/dev/ttyS0', 115200, 2, false, true, false, 0, false, false, false,
       'UART', 9000, (err, isSuccess) => {
       assert.equal(err, null)
       assert.equal(isSuccess, true)
 
-      FC.startStopTelemetry('/dev/ttyS0', 115200, 2 , false, true, false, 0, false, false, false, false,
+      FC.startStopTelemetry('/dev/ttyS0', 115200, 2 , false, true, false, 0, false, false, false,
         'UART', 9000, (err, isSuccess) => {
         assert.equal(err, null)
         assert.equal(isSuccess, false)
@@ -252,12 +251,239 @@ describe('Flight Controller Functions', function () {
       FC.active = true
       FC.m = { close: () => {} }
       sinon.stub(FC, 'saveSerialSettings')
-      FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, false, true, 'UART', 9000, (err) => {
+      FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, true, 'UART', 9000, (err) => {
         assert.strictEqual(err, null)
         assert.ok(logger.kill.calledOnce)
         assert.strictEqual(FC.dflogger, null)
         done()
       })
+    })
+  })
+
+  describe('UDP output descriptions', function () {
+    function fakeSettings (initial = {}) {
+      const store = new Map(Object.entries(initial))
+      return {
+        store,
+        value: (key, fallback) => (store.has(key) ? store.get(key) : fallback),
+        setValue: (key, value) => { store.set(key, value) },
+        delete: (key) => { store.delete(key) }
+      }
+    }
+
+    it('stores and returns a description, trimmed and limited to 64 characters', function () {
+      const FC = new FCManagerClass(fakeSettings())
+      FC.addUDPOutput('10.0.0.2', 15000, '  laptop  ')
+      FC.addUDPOutput('10.0.0.3', 15000, 'x'.repeat(100))
+      FC.addUDPOutput('10.0.0.4', 15000)
+      const outputs = FC.getUDPOutputs()
+      assert.deepStrictEqual(outputs[0], { IPPort: '10.0.0.2:15000', desc: 'laptop' })
+      assert.strictEqual(outputs[1].desc.length, 64)
+      assert.deepStrictEqual(outputs[2], { IPPort: '10.0.0.4:15000', desc: '' })
+      assert.strictEqual(FC.UDPoutputs[2].desc, undefined)
+    })
+
+    it('ignores a description that is not a string', function () {
+      const FC = new FCManagerClass(fakeSettings())
+      FC.addUDPOutput('10.0.0.2', 15000, { a: 1 })
+      assert.strictEqual(FC.getUDPOutputs()[0].desc, '')
+    })
+
+    it('loads old saved entries without a description', function () {
+      const FC = new FCManagerClass(fakeSettings({ 'flightcontroller.outputs': [{ IP: '10.0.0.2', port: 15000 }] }))
+      assert.deepStrictEqual(FC.getUDPOutputs(), [{ IPPort: '10.0.0.2:15000', desc: '' }])
+      FC.addUDPOutput('10.0.0.3', 15001, 'tag')
+      FC.removeUDPOutput('10.0.0.2', 15000)
+      assert.deepStrictEqual(FC.getUDPOutputs(), [{ IPPort: '10.0.0.3:15001', desc: 'tag' }])
+    })
+
+    it('saves the description in the settings', function () {
+      const fake = fakeSettings()
+      const FC = new FCManagerClass(fake)
+      FC.addUDPOutput('10.0.0.2', 15000, 'laptop')
+      assert.deepStrictEqual(fake.store.get('flightcontroller.outputs'), [{ IP: '10.0.0.2', port: 15000, desc: 'laptop' }])
+    })
+
+    it('drops saved fixed outputs at start and saves the remaining ones', function () {
+      const fake = fakeSettings({
+        'flightcontroller.outputs': [
+          { IP: '127.0.0.1', port: 14542, desc: 'old' },
+          { IP: '10.0.0.2', port: 15000 },
+          { IP: '127.0.0.1', port: 14540 }
+        ]
+      })
+      const FC = new FCManagerClass(fake)
+      assert.deepStrictEqual(FC.getUDPOutputs(), [{ IPPort: '10.0.0.2:15000', desc: '' }])
+      assert.deepStrictEqual(fake.store.get('flightcontroller.outputs'), [{ IP: '10.0.0.2', port: 15000 }])
+    })
+
+    it('does not save the outputs at start when none is dropped', function () {
+      const fake = fakeSettings({ 'flightcontroller.outputs': [{ IP: '10.0.0.2', port: 15000 }] })
+      let saved = 0
+      fake.setValue = () => { saved++ }
+      const FC = new FCManagerClass(fake)
+      assert.strictEqual(FC.getUDPOutputs().length, 1)
+      assert.strictEqual(saved, 0)
+    })
+
+    it('does not add or remove the fixed 14540 and 14542 outputs', function () {
+      const FC = new FCManagerClass(fakeSettings())
+      FC.addUDPOutput('127.0.0.1', 14540, 'a')
+      FC.addUDPOutput('127.0.0.1', 14542, 'b')
+      assert.strictEqual(FC.getUDPOutputs().length, 0)
+      FC.UDPoutputs.push({ IP: '127.0.0.1', port: 14542 })
+      FC.removeUDPOutput('127.0.0.1', 14542)
+      assert.strictEqual(FC.getUDPOutputs().length, 1)
+    })
+  })
+
+  describe('drone facade', function () {
+    function fakeSettings (initial = {}) {
+      const store = new Map(Object.entries(initial))
+      return {
+        store,
+        value: (key, fallback) => (store.has(key) ? store.get(key) : fallback),
+        setValue: (key, value) => { store.set(key, value) },
+        delete: (key) => { store.delete(key) }
+      }
+    }
+
+    function fakeMav (ages) {
+      return {
+        heartbeatAgeMs: (sys, comp) => (sys + '/' + comp in ages ? ages[sys + '/' + comp] : null),
+        statusNumRxPackets: 0,
+        statusBytesPerSec: { avgBytesSec: 0 },
+        autopilotFromID: () => '',
+        vehicleFromID: () => '',
+        conStatusStr: () => 'Connected',
+        statusText: '',
+        fcVersion: ''
+      }
+    }
+
+    it('deletes the settings of removed options at start', function () {
+      const fake = fakeSettings({
+        'flightcontroller.enableDSRequest': true,
+        'flightcontroller.enableMavros': true,
+        'flightcontroller.enableTCP': true
+      })
+      const FC = new FCManagerClass(fake)
+      assert.strictEqual(fake.store.has('flightcontroller.enableDSRequest'), false)
+      assert.strictEqual(fake.store.has('flightcontroller.enableMavros'), false)
+      assert.strictEqual(fake.store.get('flightcontroller.enableTCP'), true)
+      assert.strictEqual(FC.enableTCP, true)
+    })
+
+    it('does not save the removed settings when telemetry is saved', function () {
+      const fake = fakeSettings()
+      const FC = new FCManagerClass(fake)
+      FC.saveSerialSettings()
+      assert.strictEqual(fake.store.has('flightcontroller.enableDSRequest'), false)
+      assert.strictEqual(fake.store.has('flightcontroller.enableMavros'), false)
+    })
+
+    it('is not connected without a link', function () {
+      const FC = new FCManagerClass(fakeSettings())
+      assert.strictEqual(FC.getSystemStatus().facadeConnected, false)
+    })
+
+    it('reports connected only for recent 1/192 heartbeats', function () {
+      const FC = new FCManagerClass(fakeSettings())
+      const ages = {}
+      FC.m = fakeMav(ages)
+      assert.strictEqual(FC.getSystemStatus().facadeConnected, false)
+      ages['1/192'] = 900
+      assert.strictEqual(FC.getSystemStatus().facadeConnected, true)
+      ages['1/192'] = 5000
+      assert.strictEqual(FC.getSystemStatus().facadeConnected, false)
+      delete ages['1/192']
+      ages['1/1'] = 100
+      assert.strictEqual(FC.getSystemStatus().facadeConnected, false)
+    })
+
+    it('writes the facade endpoint into the router configuration', function (done) {
+      const FC = new FCManagerClass(fakeSettings())
+      FC.serialDevices.push({ value: '/dev/ttyS0', label: '/dev/ttyS0', path: '/dev/ttyS0', pnpId: '456' })
+      // no real router or MAVLink input socket: /bin/true exits at once
+      FC.validMavlinkRouter = () => { FC.mavlinkRouterPath = '/bin/true'; return true }
+      FC.m = { close: () => {}, eventEmitter: new (require('events').EventEmitter)() }
+
+      FC.startStopTelemetry('/dev/ttyS0', 115200, 2, false, false, true, 14550, false, false, false,
+        'UART', 9000, (err, isSuccess) => {
+        assert.equal(err, null)
+        assert.equal(isSuccess, true)
+
+        const conf = fs.readFileSync(path.join(os.tmpdir(), 'rpanion-router-' + process.getuid(), 'mavlink-router.conf'), 'utf8')
+        assert.ok(conf.includes('[UdpEndpoint facade]\nMode = Server\nAddress = 127.0.0.1\nPort = 14542'))
+
+        FC.startStopTelemetry('/dev/ttyS0', 115200, 2, false, false, true, 14550, false, false, false,
+          'UART', 9000, (err, isSuccess) => {
+          assert.equal(err, null)
+          assert.equal(isSuccess, false)
+          done()
+        })
+      })
+    })
+
+    it('rejects UDP input ports 14540 to 14542', function () {
+      for (const port of [14540, 14541, 14542, '14541']) {
+        const FC = new FCManagerClass(fakeSettings())
+        let result = null
+        FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, false, 'UDP', port, (err, ok) => { result = { err, ok } })
+        assert.ok(result.err instanceof Error, 'port ' + port)
+        assert.match(result.err.message, /14540-14542/)
+        assert.strictEqual(result.ok, false)
+        assert.strictEqual(FC.activeDevice, null)
+      }
+    })
+
+    it('rejects a UDP server port on 14540 to 14542 when the server is enabled', function () {
+      for (const port of [14540, 14541, 14542, '14541']) {
+        const FC = new FCManagerClass(fakeSettings())
+        let result = null
+        FC.startStopTelemetry(null, 57600, 2, false, false, true, port, false, false, false, 'UDP', 9000, (err, ok) => { result = { err, ok } })
+        assert.ok(result.err instanceof Error, 'port ' + port)
+        assert.match(result.err.message, /UDP server ports 14540-14542/)
+        assert.strictEqual(result.ok, false)
+        assert.strictEqual(FC.activeDevice, null)
+        assert.strictEqual(FC.UDPBPort, 14550)
+      }
+    })
+
+    it('reports a saved reserved UDP input port as a link error on autostart', function (done) {
+      const FC = new FCManagerClass(fakeSettings({
+        'flightcontroller.active': true,
+        'flightcontroller.activeDevice': { serial: null, baud: null, inputType: 'UDP', mavversion: 2, udpInputPort: 14541 }
+      }))
+      FC.validMavlinkRouter = () => { FC.mavlinkRouterPath = '/bin/true'; return true }
+      FC.startLink((err, ok) => {
+        assert.match(err, /14540-14542/)
+        assert.strictEqual(ok, false)
+        done()
+      })
+    })
+
+    it('accepts UDP input ports next to the reserved range', function (done) {
+      const FC = new FCManagerClass(fakeSettings())
+      FC.validMavlinkRouter = () => { FC.mavlinkRouterPath = '/bin/true'; return true }
+      FC.m = { close: () => {}, eventEmitter: new (require('events').EventEmitter)() }
+      FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, false, 'UDP', 14543, (err, ok) => {
+        assert.equal(err, null)
+        assert.strictEqual(ok, true)
+        FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, false, 'UDP', 14543, (err, ok) => {
+          assert.equal(err, null)
+          assert.strictEqual(ok, false)
+          done()
+        })
+      })
+    })
+
+    it('writes the router configuration file readable by the owner only', function () {
+      const FC = new FCManagerClass(fakeSettings())
+      const confPath = FC.writeRouterConfig('[General]\nTcpServerPort = 0\n')
+      assert.strictEqual(fs.readFileSync(confPath, 'utf8'), '[General]\nTcpServerPort = 0\n')
+      assert.strictEqual(fs.statSync(confPath).mode & 0o777, 0o600)
+      assert.strictEqual(fs.statSync(path.dirname(confPath)).mode & 0o777, 0o700)
     })
   })
 })

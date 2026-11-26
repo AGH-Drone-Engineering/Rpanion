@@ -1,0 +1,233 @@
+"""ArduCopter stand-in on an ephemeral localhost UDP port, written with pymavlink."""
+
+import logging
+import os
+import shutil
+import socket
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from pymavlink.dialects.v20 import ardupilotmega as mavlink
+
+from rpanion_drone import mavlink_link
+from rpanion_drone.fc import FlightController
+
+ACCEPTED = mavlink.MAV_RESULT_ACCEPTED
+DROP = "drop"  # no COMMAND_ACK
+FOREIGN = "foreign"  # ACCEPTED addressed to 255/190
+OTHER_COMMAND = "other"  # ACCEPTED for a different command
+
+
+def in_progress(duration, accept=True):
+    """IN_PROGRESS every 0.1 s for `duration` seconds, then ACCEPTED."""
+    return ("progress", duration, accept)
+
+
+class FakeAutopilot:
+    def __init__(self, sysid=1, mav_type=mavlink.MAV_TYPE_QUADROTOR, autopilot=mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA,
+                 mode=4, heartbeat_period=0.1, request_type="MISSION_REQUEST_INT"):
+        self.sysid = sysid
+        self.mav_type = mav_type
+        self.autopilot = autopilot
+        self.mode = mode
+        self.armed = False
+        self.request_type = request_type
+        self.heartbeats = True
+        self.apply_modes = True
+        self.stale_heartbeats = 0  # heartbeats with the old mode sent after a mode change ACK
+        self.results = {}  # command -> list of replies, consumed in order; ACCEPTED when empty
+        self.drop_mission_count = 0
+        self.drop_items = set()  # seq of MISSION_ITEM_INT ignored once
+        self.drop_final_ack = False  # the MISSION_ACK after the last item is not sent
+        self.list_count = None  # MISSION_COUNT answer to MISSION_REQUEST_LIST; stored item count when None
+        self.mission_result = mavlink.MAV_MISSION_ACCEPTED
+        self.mission_count = 0
+        self.mission_items = {}
+        self.boot_ns = time.monotonic_ns()
+
+        self.lock = threading.Lock()
+        self.received = []
+        self.raw = []
+        self.peer = None
+        self.mav = mavlink.MAVLink(None, sysid, 1)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.settimeout(0.05)
+        self.port = self.sock.getsockname()[1]
+        self.url = "udpout:127.0.0.1:%d" % self.port
+        self._heartbeat_period = heartbeat_period
+        self._stop = threading.Event()
+        self._threads = [threading.Thread(target=self._rx_loop, daemon=True),
+                         threading.Thread(target=self._heartbeat_loop, daemon=True)]
+        for t in self._threads:
+            t.start()
+
+    def close(self):
+        self._stop.set()
+        for t in self._threads:
+            t.join(2.0)
+        self.sock.close()
+
+    # -- sending --
+
+    def send(self, msg, sysid=None, compid=None):
+        if self.peer is None:
+            return
+        mav = self.mav if sysid is None else mavlink.MAVLink(None, sysid, compid)
+        try:
+            self.sock.sendto(msg.pack(mav), self.peer)
+        except OSError:
+            pass  # closed by the test
+
+    def heartbeat(self, mode=None, **kw):
+        base_mode = mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | (mavlink.MAV_MODE_FLAG_SAFETY_ARMED if self.armed else 0)
+        self.send(self.mav.heartbeat_encode(self.mav_type, self.autopilot, base_mode,
+                                            self.mode if mode is None else mode, mavlink.MAV_STATE_ACTIVE), **kw)
+
+    def boot_ms(self):
+        return (time.monotonic_ns() - self.boot_ns) // 1_000_000
+
+    def send_attitude(self, roll, pitch, yaw, boot_ms=None):
+        self.send(self.mav.attitude_encode(self.boot_ms() if boot_ms is None else boot_ms, roll, pitch, yaw, 0, 0, 0))
+
+    def send_position(self, north, east, down, boot_ms=None):
+        self.send(self.mav.local_position_ned_encode(self.boot_ms() if boot_ms is None else boot_ms,
+                                                     north, east, down, 0, 0, 0))
+
+    def _heartbeat_loop(self):
+        while not self._stop.wait(self._heartbeat_period):
+            if self.heartbeats:
+                self.heartbeat()
+
+    # -- receiving --
+
+    def _rx_loop(self):
+        while not self._stop.is_set():
+            try:
+                data, addr = self.sock.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            self.peer = addr
+            msgs = self.mav.parse_buffer(data) or []
+            with self.lock:
+                self.raw.append(data)
+                self.received.extend(msgs)
+            for m in msgs:
+                handler = getattr(self, "_on_" + m.get_type().lower(), None)
+                if handler is not None:
+                    handler(m)
+
+    def messages(self, mtype):
+        with self.lock:
+            return [m for m in self.received if m.get_type() == mtype]
+
+    def wait_for(self, predicate, timeout=3.0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return predicate()
+
+    def _ack(self, m, result, target=None):
+        ts, tc = target or (m.get_srcSystem(), m.get_srcComponent())
+        self.send(self.mav.command_ack_encode(m.command, result, 0, 0, ts, tc))
+
+    def _on_command_long(self, m):
+        replies = self.results.get(m.command)
+        reply = replies.pop(0) if replies else ACCEPTED
+        if reply == DROP:
+            return
+        if reply == FOREIGN:
+            self._ack(m, ACCEPTED, (255, 190))
+        elif reply == OTHER_COMMAND:
+            self.send(self.mav.command_ack_encode(m.command + 1, ACCEPTED, 0, 0, 1, 192))
+        elif isinstance(reply, tuple):
+            threading.Thread(target=self._progress, args=(m,) + reply[1:], daemon=True).start()
+        elif reply == ACCEPTED:
+            self._accept(m)
+        else:
+            self._ack(m, reply)
+
+    def _progress(self, m, duration, accept):
+        end = time.monotonic() + duration
+        self._ack(m, mavlink.MAV_RESULT_IN_PROGRESS)
+        while time.monotonic() < end and not self._stop.wait(0.1):
+            self._ack(m, mavlink.MAV_RESULT_IN_PROGRESS)
+        if accept:
+            self._accept(m)
+
+    def _accept(self, m):
+        self._ack(m, ACCEPTED)
+        if m.command == mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
+            self.armed = m.param1 == 1
+        elif m.command in (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_CMD_MISSION_START) and self.apply_modes:
+            new = int(m.param2) if m.command == mavlink.MAV_CMD_DO_SET_MODE else 3
+            for _ in range(self.stale_heartbeats):
+                self.heartbeat()
+            self.mode = new
+
+    def _request(self, seq):
+        encode = (self.mav.mission_request_encode if self.request_type == "MISSION_REQUEST"
+                  else self.mav.mission_request_int_encode)
+        self.send(encode(1, 192, seq, 0))
+
+    def _on_mission_count(self, m):
+        if self.drop_mission_count:
+            self.drop_mission_count -= 1
+            return
+        if self.mission_result != mavlink.MAV_MISSION_ACCEPTED:
+            self.send(self.mav.mission_ack_encode(1, 192, self.mission_result, 0))
+            return
+        self.mission_count = m.count
+        self.mission_items = {}
+        self._request(0)
+
+    def _on_mission_item_int(self, m):
+        if m.seq in self.drop_items:
+            self.drop_items.discard(m.seq)
+            return
+        self.mission_items[m.seq] = m
+        if m.seq + 1 < self.mission_count:
+            self._request(m.seq + 1)
+        elif not self.drop_final_ack:
+            self.send(self.mav.mission_ack_encode(1, 192, mavlink.MAV_MISSION_ACCEPTED, 0))
+
+    def _on_mission_request_list(self, m):
+        count = len(self.mission_items) if self.list_count is None else self.list_count
+        self.send(self.mav.mission_count_encode(m.get_srcSystem(), m.get_srcComponent(), count, m.mission_type))
+
+
+class FcCase(unittest.TestCase):
+    """FlightController against a FakeAutopilot, with short protocol timeouts and a private lock file."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="rpd-fc-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.lock_path = os.path.join(self.dir, "fc.lock")
+        quiet = logging.NullHandler()
+        logging.getLogger("rpanion_drone").addHandler(quiet)
+        self.addCleanup(logging.getLogger("rpanion_drone").removeHandler, quiet)
+        for name, value in (("ACK_TIMEOUT", 0.2), ("MISSION_TIMEOUT", 0.2), ("FIRST_HEARTBEAT_WAIT", 0.5)):
+            patcher = mock.patch.object(mavlink_link, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def start(self, wait=True, **kw):
+        self.ap = FakeAutopilot(**kw)
+        self.addCleanup(self.ap.close)
+        if not wait:
+            self.ap.heartbeats = False
+        self.fc = FlightController(self.ap.url, self.lock_path)
+        self.addCleanup(self.fc.close)
+        if wait:
+            self.assertTrue(self.ap.wait_for(lambda: self.fc.state.connected), "no autopilot heartbeat")
+        return self.fc
+
+    def commands(self):
+        return [(m.command, m.confirmation) for m in self.ap.messages("COMMAND_LONG")]

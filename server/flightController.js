@@ -10,6 +10,16 @@ const GLOBAL_POS_MSG_ID = standard.GlobalPositionInt.MSG_ID
 const mavManager = require('../mavlink/mavManager.js')
 const logpaths = require('./paths.js')
 const { detectSerialDevices, isModemManagerInstalled, isPi, getSerialPathFromValue } = require('./serialDetection.js')
+const { buildRouterConfig, RPANION_ENDPOINT, DFLOGGER_ENDPOINT, FACADE_ENDPOINT } = require('./routerConfig.js')
+
+// The drone facade identifies itself as 1/192 (MAV_COMP_ID_ONBOARD_COMPUTER2)
+const FACADE_SYSID = 1
+const FACADE_COMPID = 192
+// Heartbeats are sent at 1 Hz
+const FACADE_HEARTBEAT_TIMEOUT_MS = 3500
+// UDP input ports that collide with the fixed loopback endpoints
+const RESERVED_INPUT_PORTS = [RPANION_ENDPOINT.port, DFLOGGER_ENDPOINT.port, FACADE_ENDPOINT.port]
+const DESC_MAX_LENGTH = 64
 
 class FCDetails {
   constructor (settings) {
@@ -64,9 +74,6 @@ class FCDetails {
     this.enableUDPB = true
     this.UDPBPort = 14550
 
-    // Send datastream requests to flight controller?
-    this.enableDSRequest = false
-
     // Send TIMESYNC messages to flight controller?
     this.enableTimesync = false
     this.lastTimesyncSent = 0
@@ -101,17 +108,25 @@ class FCDetails {
 
     // load settings
     this.settings = settings
+    // Keys of removed options
+    this.settings.delete('flightcontroller.enableDSRequest')
+    this.settings.delete('flightcontroller.enableMavros')
     this.activeDevice = this.settings.value('flightcontroller.activeDevice', null)
     this.UDPoutputs = this.settings.value('flightcontroller.outputs', [])
     this.enableHeartbeat = this.settings.value('flightcontroller.enableHeartbeat', false)
     this.enableTCP = this.settings.value('flightcontroller.enableTCP', false)
     this.enableUDPB = this.settings.value('flightcontroller.enableUDPB', true)
     this.UDPBPort = this.settings.value('flightcontroller.UDPBPort', 14550)
-    this.enableDSRequest = this.settings.value('flightcontroller.enableDSRequest', false)
     this.enableTimesync = this.settings.value('flightcontroller.enableTimesync', false)
     this.enableComputerStatus = this.settings.value('flightcontroller.enableComputerStatus', false)
     this.doLogging = this.settings.value('flightcontroller.doLogging', false)
     this.active = this.settings.value('flightcontroller.active', false)
+
+    const savedOutputs = this.UDPoutputs.length
+    this.UDPoutputs = this.UDPoutputs.filter((out) => !this.isFixedOutput(out.IP, out.port))
+    if (this.UDPoutputs.length !== savedOutputs) {
+      this.settings.setValue('flightcontroller.outputs', this.UDPoutputs)
+    }
 
     if (this.active) {
       // restart link if saved serial device is found
@@ -181,12 +196,16 @@ class FCDetails {
     // get list of current UDP outputs
     const ret = []
     for (let i = 0, len = this.UDPoutputs.length; i < len; i++) {
-      ret.push({ IPPort: this.UDPoutputs[i].IP + ':' + this.UDPoutputs[i].port })
+      ret.push({ IPPort: this.UDPoutputs[i].IP + ':' + this.UDPoutputs[i].port, desc: this.UDPoutputs[i].desc || '' })
     }
     return ret
   }
 
-  addUDPOutput (newIP, newPort) {
+  isFixedOutput (ip, port) {
+    return ip === RPANION_ENDPOINT.IP && (port === RPANION_ENDPOINT.port || port === FACADE_ENDPOINT.port)
+  }
+
+  addUDPOutput (newIP, newPort, desc) {
     // add a new udp output, if not already in
     // check if this ip:port is already in the list
     for (let i = 0, len = this.UDPoutputs.length; i < len; i++) {
@@ -195,13 +214,18 @@ class FCDetails {
       }
     }
 
-    // check that it's not the internal 127.0.0.1:14540
-    if (newIP === '127.0.0.1' && newPort === 14540) {
+    // check that it's not the internal 127.0.0.1:14540 or the facade 127.0.0.1:14542
+    if (this.isFixedOutput(newIP, newPort)) {
       return this.getUDPOutputs()
     }
 
     // add it in
-    this.UDPoutputs.push({ IP: newIP, port: newPort })
+    const entry = { IP: newIP, port: newPort }
+    const cleanDesc = typeof desc === 'string' ? desc.trim().slice(0, DESC_MAX_LENGTH) : ''
+    if (cleanDesc !== '') {
+      entry.desc = cleanDesc
+    }
+    this.UDPoutputs.push(entry)
     console.log('Added UDP Output ' + newIP + ':' + newPort)
 
     // restart mavlink-router, if link active
@@ -228,8 +252,8 @@ class FCDetails {
   removeUDPOutput (remIP, remPort) {
     // remove new udp output
 
-    // check that it's not the internal 127.0.0.1:14540
-    if (remIP === '127.0.0.1' && remPort === 14540) {
+    // check that it's not the internal 127.0.0.1:14540 or the facade 127.0.0.1:14542
+    if (this.isFixedOutput(remIP, remPort)) {
       return this.getUDPOutputs()
     }
 
@@ -265,10 +289,20 @@ class FCDetails {
     return this.getUDPOutputs()
   }
 
+  // True while facade (1/192) heartbeats arrive on the 14540 endpoint
+  isFacadeConnected () {
+    if (this.m === null) {
+      return false
+    }
+    const age = this.m.heartbeatAgeMs(FACADE_SYSID, FACADE_COMPID)
+    return age !== null && age < FACADE_HEARTBEAT_TIMEOUT_MS
+  }
+
   getSystemStatus () {
     // get the system status
     if (this.m !== null) {
       return {
+        facadeConnected: this.isFacadeConnected(),
         numpackets: this.m.statusNumRxPackets,
         FW: this.m.autopilotFromID(),
         vehType: this.m.vehicleFromID(),
@@ -281,6 +315,7 @@ class FCDetails {
       }
     } else {
       return {
+        facadeConnected: false,
         numpackets: 0,
         FW: '',
         vehType: '',
@@ -410,6 +445,19 @@ class FCDetails {
     }
   }
 
+  // Writes the router configuration to a per-user 0700 directory in the temp folder
+  writeRouterConfig (config) {
+    const dir = path.join(os.tmpdir(), 'rpanion-router-' + process.getuid())
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const st = fs.lstatSync(dir)
+    if (!st.isDirectory() || st.uid !== process.getuid()) {
+      throw new Error('Unsafe router configuration directory ' + dir)
+    }
+    const confPath = path.join(dir, 'mavlink-router.conf')
+    fs.writeFileSync(confPath, config, { mode: 0o600 })
+    return confPath
+  }
+
   startLink (callback) {
     // start the serial link
     if (this.activeDevice.inputType === 'UDP') {
@@ -419,33 +467,6 @@ class FCDetails {
     }
     // this.outputs.push({ IP: newIP, port: newPort })
 
-    // build up the commandline for mavlink-router
-    const cmd = ['-e', '127.0.0.1:14540', '-e', '127.0.0.1:14541', '--tcp-port']
-    if (this.enableTCP === true) {
-      cmd.push('5760')
-    } else {
-      cmd.push('0')
-    }
-    for (let i = 0, len = this.UDPoutputs.length; i < len; i++) {
-      cmd.push('-e')
-      cmd.push(this.UDPoutputs[i].IP + ':' + this.UDPoutputs[i].port)
-    }
-    //cmd.push('--log')
-    //cmd.push(logpaths.logsDir)
-    //if (this.doLogging === true) {
-    //  cmd.push('--telemetry-log')
-    //}
-    if (this.enableUDPB === true) {
-      cmd.push('0.0.0.0:' + this.UDPBPort)
-    }
-    if (this.activeDevice.inputType === 'UART') {
-      const serialPath = getSerialPathFromValue(this.activeDevice.serial, this.serialDevices)
-      cmd.push(serialPath + ':' + this.activeDevice.baud)
-    } else if (this.activeDevice.inputType === 'UDP') {
-      cmd.push('0.0.0.0:' + this.activeDevice.udpInputPort)
-    }
-    console.log(cmd)
-
     // check mavlink-router exists
     if (!this.validMavlinkRouter()) {
       console.log('Could not find mavlink-routerd')
@@ -453,8 +474,29 @@ class FCDetails {
       return callback('Could not find mavlink-routerd', false)
     }
 
+    // build up the configuration file for mavlink-router
+    let confPath = null
+    try {
+      const config = buildRouterConfig({
+        inputType: this.activeDevice.inputType,
+        serialPath: this.activeDevice.inputType === 'UART' ? getSerialPathFromValue(this.activeDevice.serial, this.serialDevices) : null,
+        baud: this.activeDevice.baud,
+        udpInputPort: this.activeDevice.udpInputPort,
+        outputs: this.UDPoutputs,
+        enableTCP: this.enableTCP,
+        enableUDPB: this.enableUDPB,
+        UDPBPort: this.UDPBPort
+      })
+      console.log(config)
+      confPath = this.writeRouterConfig(config)
+    } catch (e) {
+      console.log('Could not create mavlink-router configuration: ' + e.message)
+      this.active = false
+      return callback(e.message, false)
+    }
+
     // start mavlink-router
-    this.router = spawn(this.mavlinkRouterPath, cmd)
+    this.router = spawn(this.mavlinkRouterPath, ['-c', confPath])
     this.router.stdout.on('data', (data) => {
       console.log(`stdout: ${data}`)
     })
@@ -474,7 +516,7 @@ class FCDetails {
     // only restart the mavlink processor if it's a new link,
     // not a reconnect attempt
     if (this.m === null) {
-      this.m = new mavManager(this.activeDevice.mavversion, '127.0.0.1', 14540, this.enableDSRequest)
+      this.m = new mavManager(this.activeDevice.mavversion, '127.0.0.1', 14540)
       this.m.eventEmitter.on('gotMessage', (packet, data) => {
         // got valid message - send on to attached classes
         this.previousConnection = true
@@ -559,18 +601,18 @@ class FCDetails {
     if (this.active && this.activeDevice && this.activeDevice.inputType === 'UART') {
       return callback(retError, this.serialDevices, this.baudRates, this.activeDevice.serial,
         this.activeDevice.baud, this.mavlinkVersions, this.activeDevice.mavversion,
-        this.active, this.enableHeartbeat, this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableDSRequest, this.enableTimesync, this.enableComputerStatus, this.doLogging, this.activeDevice.udpInputPort,
+        this.active, this.enableHeartbeat, this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus, this.doLogging, this.activeDevice.udpInputPort,
         this.inputTypes[0].value, this.inputTypes)
     } else if (this.active && this.activeDevice && this.activeDevice.inputType === 'UDP') {
       return callback(retError, this.serialDevices, this.baudRates, this.serialDevices.length > 0 ? this.serialDevices[0].value : [], this.baudRates[3].value,
         this.mavlinkVersions, this.activeDevice.mavversion, this.active, this.enableHeartbeat,
-        this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableDSRequest, this.enableTimesync, this.enableComputerStatus, this.doLogging, this.activeDevice.udpInputPort,
+        this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus, this.doLogging, this.activeDevice.udpInputPort,
         this.inputTypes[1].value, this.inputTypes)
     } else {
       // no connection
       return callback(retError, this.serialDevices, this.baudRates, this.serialDevices.length > 0 ? this.serialDevices[0].value : [],
         this.baudRates[3].value, this.mavlinkVersions, this.mavlinkVersions[1].value, this.active, this.enableHeartbeat,
-        this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableDSRequest, this.enableTimesync, this.enableComputerStatus, this.doLogging, 9000, this.inputTypes[0].value, this.inputTypes)
+        this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus, this.doLogging, 9000, this.inputTypes[0].value, this.inputTypes)
     }
   }
 
@@ -646,23 +688,23 @@ class FCDetails {
     }, 1000)
   }
 
-  startStopTelemetry (device, baud, mavversion, enableHeartbeat, enableTCP, enableUDPB, UDPBPort, enableDSRequest,
+  startStopTelemetry (device, baud, mavversion, enableHeartbeat, enableTCP, enableUDPB, UDPBPort,
                       enableTimesync, enableComputerStatus, doLogging, inputType, udpInputPort, callback) {
     // user wants to start or stop telemetry
     // callback is (err, isSuccessful)
+
+    if (!this.active && enableUDPB === true && RESERVED_INPUT_PORTS.includes(Number(UDPBPort))) {
+      this.activeDevice = null
+      return callback(new Error('UDP server ports 14540-14542 are reserved'), false)
+    }
 
     this.enableHeartbeat = enableHeartbeat
     this.enableTCP = enableTCP
     this.enableUDPB = enableUDPB
     this.UDPBPort = UDPBPort
-    this.enableDSRequest = enableDSRequest
     this.enableTimesync = enableTimesync
     this.enableComputerStatus = enableComputerStatus
     this.doLogging = doLogging
-
-    if (this.m) {
-      this.m.enableDSRequest = enableDSRequest
-    }
 
     // check port, mavversion and baud are valid (if starting telem)
     if (!this.active) {
@@ -710,6 +752,10 @@ class FCDetails {
         this.activeDevice.baud = null
         this.activeDevice.mavversion = mavversion
         this.activeDevice.udpInputPort = udpInputPort
+        if (RESERVED_INPUT_PORTS.includes(Number(udpInputPort))) {
+          this.activeDevice = null
+          return callback(new Error('UDP input ports 14540-14542 are reserved'), false)
+        }
       } else {
         // unknown input type
         this.activeDevice = null
@@ -752,7 +798,6 @@ class FCDetails {
       this.settings.setValue('flightcontroller.enableTCP', this.enableTCP)
       this.settings.setValue('flightcontroller.enableUDPB', this.enableUDPB)
       this.settings.setValue('flightcontroller.UDPBPort', this.UDPBPort)
-      this.settings.setValue('flightcontroller.enableDSRequest', this.enableDSRequest)
       this.settings.setValue('flightcontroller.enableTimesync', this.enableTimesync)
       this.settings.setValue('flightcontroller.enableComputerStatus', this.enableComputerStatus)
       this.settings.setValue('flightcontroller.doLogging', this.doLogging)

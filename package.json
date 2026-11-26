@@ -60,7 +60,7 @@
     "start": "vite",
     "build": "vite build",
     "testfront": "NODE_ENV=development vitest --run ./src",
-    "testpython": "PY=${RPANION_PYTHON:-$([ -x python/.venv/bin/python3 ] && echo python/.venv/bin/python3 || echo python3)}; rc=0; for d in python/tests packages/rpanion-vision/tests; do PYTHONPATH=\"$PWD/packages/rpanion-vision/src\" \"$PY\" -m unittest discover -s $d -t ${d%/tests} || rc=1; done; exit $rc",
+    "testpython": "PY=${RPANION_PYTHON:-$([ -x python/.venv/bin/python3 ] && echo python/.venv/bin/python3 || echo python3)}; rc=0; for d in python/tests packages/rpanion-vision/tests packages/rpanion-drone/tests; do PYTHONPATH=\"$PWD/packages/rpanion-vision/src:$PWD/packages/rpanion-drone/src\" \"$PY\" -m unittest discover -s $d -t ${d%/tests} || rc=1; done; exit $rc",
     "testback": "NODE_ENV=development mocha --exit ./server/*.test.js ./server/routes/*.test.js ./mavlink/*.test.js",
     "mocha": "NODE_ENV=development _mocha --exit ./server/*.test.js ./server/routes/*.test.js ./mavlink/*.test.js",
     "test-cov": "nyc npm run mocha && nyc report --reporter=text-lcov",
@@ -70,14 +70,14 @@
     "serviceDev": "npm run build && NODE_ENV=development node ./server/index.js",
     "dev": "NODE_ENV=development run-p server start",
     "preview": "vite preview",
-    "package": "rm -rf ./python/.venv && mkdir -p ./additional/etc/rpanion-server/config && cp ./config/user.json ./additional/etc/rpanion-server/config && mkdir -p ./additional/usr/share/rpanion-server/app/server && node-deb --verbose --extra-files additional -- server mavlink build python packages/rpanion-vision/src && rm -r ./additional"
+    "package": "rm -rf ./python/.venv && find packages \\( -name __pycache__ -o -name '*.egg-info' \\) -prune -exec rm -rf {} + && mkdir -p ./additional/etc/rpanion-server/config && cp ./config/user.json ./additional/etc/rpanion-server/config && mkdir -p ./additional/usr/share/rpanion-server/app/server && mkdir -p ./additional/usr/lib/python3/dist-packages && cp ./debian/rpanion.pth ./additional/usr/lib/python3/dist-packages/ && node-deb --verbose --extra-files additional -- server mavlink build python packages/rpanion-vision/src packages/rpanion-drone/src && rm -r ./additional"
   },
   "node_deb": {
     "entrypoints": {
       "daemon": "./server/index.js"
     },
     "init": "systemd",
-    "dependencies": "nodejs (>= 20.0.0), avahi-daemon, gstreamer1.0-plugins-good (>= 1.20.0), libgstrtspserver-1.0-0 (>= 1.20.0), gir1.2-gst-rtsp-server-1.0 (>= 1.20.0), gstreamer1.0-plugins-base-apps (>= 1.20.0), gstreamer1.0-plugins-ugly (>= 1.20.0), gstreamer1.0-plugins-bad (>= 1.20.0), gstreamer1.0-libav (>= 1.20.0), network-manager (>= 1.30.0), python3 (>= 3.9.0), python3-dev (>= 3.9.0), python3-gst-1.0 (>= 1.20.0), python3-pip (>= 20.0.0), dnsmasq (>= 2.85), python3-lxml (>= 4.8.0), python3-numpy (>= 1.21.0), gpsbabel (>= 1.5.0), zip (>= 3.0), iw (>= 5.16), gstreamer1.0-x (>= 1.20.0), ppp (>= 2.4.7), python3-opencv (>= 4.5.0), python3-requests (>= 2.25.0), python3-setuptools (>= 57.0.0), python3-wheel (>= 0.36.0), v4l-utils (>= 1.20.0), python3-venv (>= 3.9.0), adduser (>= 3.118), tmux (>= 3.2)",
+    "dependencies": "nodejs (>= 20.0.0), avahi-daemon, gstreamer1.0-plugins-good (>= 1.20.0), libgstrtspserver-1.0-0 (>= 1.20.0), gir1.2-gst-rtsp-server-1.0 (>= 1.20.0), gstreamer1.0-plugins-base-apps (>= 1.20.0), gstreamer1.0-plugins-ugly (>= 1.20.0), gstreamer1.0-plugins-bad (>= 1.20.0), gstreamer1.0-libav (>= 1.20.0), network-manager (>= 1.30.0), python3 (>= 3.9.0), python3-dev (>= 3.9.0), python3-gst-1.0 (>= 1.20.0), python3-pip (>= 20.0.0), dnsmasq (>= 2.85), python3-lxml (>= 4.8.0), python3-numpy (>= 1.21.0), gpsbabel (>= 1.5.0), zip (>= 3.0), iw (>= 5.16), gstreamer1.0-x (>= 1.20.0), ppp (>= 2.4.7), python3-opencv (>= 4.5.0), python3-yaml (>= 5.4), python3-requests (>= 2.25.0), python3-setuptools (>= 57.0.0), python3-wheel (>= 0.36.0), v4l-utils (>= 1.20.0), python3-venv (>= 3.9.0), adduser (>= 3.118), tmux (>= 3.2)",
     "user": "rpanion",
     "group": "rpanion",
     "install_strategy": "copy",

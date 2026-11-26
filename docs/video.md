@@ -352,7 +352,7 @@ Photos are always encoded with `jpegenc`, MJPEG cameras included. One path serve
 
 - NV12 is the default buffer format, half the size of BGR; GRAY8 needs no conversion for ArUco-like use (first plane of NV12), and YOLO-like code uses `Frame.bgr()`.
 - The stream resolution and rate are separate from the camera mode; the buffer may need a higher camera mode than the stream.
-- Access goes through group `video`, which `rpanion` and `pi` belong to, so the systemd unit is unchanged.
+- Access goes through group `video`, which `rpanion` and `pi` belong to, so the systemd unit is unchanged. Scripts run by another user need `sudo usermod -aG video <user>` and a new login.
 - `video-server.py` changes stay small; the pipeline code is in `python/pipeline/`.
 - `python/photovideo.py` is no longer started by Node; it stays until it is removed in a later commit and imports `pipeline.geotag`.
 

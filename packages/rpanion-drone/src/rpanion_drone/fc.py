@@ -1,0 +1,394 @@
+"""d.fc: ArduCopter through MAVLink (mavlink_link).
+
+Nothing here acts without a call from the script. Telemetry rates are set on the autopilot
+(SRn_* parameters); the facade does not request streams.
+"""
+
+from __future__ import annotations
+
+import bisect
+import collections
+import logging
+import math
+import threading
+import time
+from typing import Callable, Iterable, List, Optional, Tuple
+
+from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL, Link
+from .types import Battery, ControlLost, FcError, FcState, FlightMode, GeoPoint, Pose, Stamp
+
+log = logging.getLogger("rpanion_drone.fc")
+
+_NS = 1_000_000_000
+
+CONNECTION_TIMEOUT_S = 2.0
+HISTORY_NS = 5 * _NS
+CLOCK_WINDOW_NS = 5 * _NS
+# a smaller step back is reordering between messages, not a reboot
+REBOOT_STEP_NS = 1 * _NS
+MODE_CONFIRM_TIMEOUT_S = 3.0
+
+# SET_POSITION_TARGET_LOCAL_NED: position and yaw. Yaw is never ignored: ArduCopter then turns
+# the nose towards the target.
+TYPE_MASK_POSITION_YAW = 8 | 16 | 32 | 64 | 128 | 256 | 2048
+
+AUX_FUNCTION_PRECISION_LOITER = 39
+
+
+# ---- time and interpolation ----
+
+class ClockSync:
+    """Offset from autopilot boot time to CLOCK_MONOTONIC: lower envelope of recv - boot over a window."""
+
+    def __init__(self, window_ns: int = CLOCK_WINDOW_NS):
+        self._window_ns = window_ns
+        # (recv_ns, recv_ns - boot_ns), offsets increasing
+        self._samples: collections.deque = collections.deque()
+        self._last_boot: Optional[int] = None
+
+    @property
+    def offset(self) -> Optional[int]:
+        return self._samples[0][1] if self._samples else None
+
+    def update(self, boot_ns: int, recv_ns: int) -> bool:
+        """Returns True when boot time went back (autopilot reboot) and the window was cleared."""
+        reset = self._last_boot is not None and boot_ns < self._last_boot - REBOOT_STEP_NS
+        if reset:
+            self._samples.clear()
+        if self._last_boot is None or reset or boot_ns > self._last_boot:
+            self._last_boot = boot_ns
+        diff = recv_ns - boot_ns
+        while self._samples and self._samples[-1][1] >= diff:
+            self._samples.pop()
+        self._samples.append((recv_ns, diff))
+        while self._samples[0][0] < recv_ns - self._window_ns:
+            self._samples.popleft()
+        return reset
+
+
+def _lerp(a, b, f):
+    return tuple(x + f * (y - x) for x, y in zip(a, b))
+
+
+def _slerp(q0, q1, f):
+    dot = sum(a * b for a, b in zip(q0, q1))
+    if dot < 0.0:
+        q1 = tuple(-c for c in q1)
+        dot = -dot
+    if dot > 0.9995:
+        q = _lerp(q0, q1, f)
+    else:
+        theta = math.acos(dot)
+        s = math.sin(theta)
+        w0 = math.sin((1.0 - f) * theta) / s
+        w1 = math.sin(f * theta) / s
+        q = tuple(w0 * a + w1 * b for a, b in zip(q0, q1))
+    norm = math.sqrt(sum(c * c for c in q))
+    return tuple(c / norm for c in q)
+
+
+def euler_to_quat(roll: float, pitch: float, yaw: float) -> Tuple[float, float, float, float]:
+    """(w, x, y, z), ZYX order."""
+    cr, sr = math.cos(roll / 2), math.sin(roll / 2)
+    cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
+    cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
+    return (cr * cp * cy + sr * sp * sy,
+            sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy)
+
+
+def quat_to_euler(q) -> Tuple[float, float, float]:
+    w, x, y, z = q
+    roll = math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
+    pitch = math.asin(max(-1.0, min(1.0, 2 * (w * y - z * x))))
+    yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    return roll, pitch, yaw
+
+
+class History:
+    """Time-ordered samples covering window_ns before the newest one."""
+
+    def __init__(self, interpolate: Callable, window_ns: int = HISTORY_NS):
+        self._interpolate = interpolate
+        self._window_ns = window_ns
+        self._times: List[int] = []
+        self._values: list = []
+
+    def __len__(self) -> int:
+        return len(self._times)
+
+    def clear(self) -> None:
+        self._times.clear()
+        self._values.clear()
+
+    def last(self):
+        return (self._times[-1], self._values[-1]) if self._times else None
+
+    def add(self, t: int, value) -> bool:
+        """False when the sample is not newer than the last one."""
+        if self._times and t <= self._times[-1]:
+            return False
+        self._times.append(t)
+        self._values.append(value)
+        cut = bisect.bisect_left(self._times, t - self._window_ns)
+        if cut:
+            del self._times[:cut]
+            del self._values[:cut]
+        return True
+
+    def at(self, t: int):
+        """Interpolated value at t, or None outside the stored range."""
+        if not self._times or t < self._times[0] or t > self._times[-1]:
+            return None
+        i = bisect.bisect_left(self._times, t)
+        if self._times[i] == t:
+            return self._values[i]
+        t0, t1 = self._times[i - 1], self._times[i]
+        return self._interpolate(self._values[i - 1], self._values[i], (t - t0) / (t1 - t0))
+
+
+# ---- facade ----
+
+class FlightController:
+    """Autopilot state, pose history and commands.
+
+    Motion commands need EXTERNAL (GUIDED). After someone else changes the flight mode
+    they raise ControlLost until the script sets a mode itself.
+    """
+
+    def __init__(self, url: str = DEFAULT_URL, lock_path: str = DEFAULT_LOCK_PATH):
+        self._cond = threading.Condition()
+        self._heartbeat_ns: Optional[int] = None
+        self._armed = False
+        self._mode: Optional[FlightMode] = None
+        self._battery: Optional[Battery] = None
+        self._gps: Optional[GeoPoint] = None
+        self._mission_seq: Optional[int] = None
+        self._clock = ClockSync()
+        self._positions = History(_lerp)
+        self._attitudes = History(_slerp)
+
+        # mode set by the facade; it becomes expected after the ACK and the first heartbeat showing it
+        self._expected: Optional[FlightMode] = None
+        self._pending: Optional[FlightMode] = None
+        self._pending_acked = False
+        self._lost = False
+
+        self._link = Link(url, lock_path, self._on_message)
+
+    def close(self) -> None:
+        self._link.close()
+
+    # -- telemetry (receive thread) --
+
+    def _on_message(self, msg, recv_ns: int) -> None:
+        mtype = msg.get_type()
+        with self._cond:
+            if mtype == "HEARTBEAT":
+                self._on_heartbeat(msg, recv_ns)
+            elif mtype == "LOCAL_POSITION_NED":
+                self._positions.add(self._boot_ns(msg.time_boot_ms, recv_ns), (msg.x, msg.y, msg.z))
+            elif mtype == "ATTITUDE":
+                self._attitudes.add(self._boot_ns(msg.time_boot_ms, recv_ns),
+                                    euler_to_quat(msg.roll, msg.pitch, msg.yaw))
+            elif mtype == "GLOBAL_POSITION_INT":
+                self._gps = GeoPoint(msg.lat / 1e7, msg.lon / 1e7, msg.alt / 1000.0, msg.relative_alt / 1000.0)
+            elif mtype == "SYS_STATUS":
+                self._battery = Battery(
+                    None if msg.voltage_battery == 0xFFFF else msg.voltage_battery / 1000.0,
+                    None if msg.battery_remaining < 0 else msg.battery_remaining / 100.0)
+            elif mtype == "MISSION_CURRENT":
+                self._mission_seq = msg.seq
+
+    def _boot_ns(self, time_boot_ms: int, recv_ns: int) -> int:
+        boot_ns = time_boot_ms * 1_000_000
+        if self._clock.update(boot_ns, recv_ns):
+            log.warning("autopilot time went back (reboot), pose history cleared")
+            self._positions.clear()
+            self._attitudes.clear()
+        return boot_ns
+
+    def _on_heartbeat(self, msg, recv_ns: int) -> None:
+        self._heartbeat_ns = recv_ns
+        self._armed = bool(msg.base_mode & 128)  # MAV_MODE_FLAG_SAFETY_ARMED
+        mode = FlightMode.from_number(msg.custom_mode)
+        self._mode = mode
+        if self._pending is not None:
+            if self._pending_acked and mode == self._pending:
+                self._expected, self._pending = mode, None
+                self._cond.notify_all()
+        elif self._expected is not None and mode != self._expected and not self._lost:
+            log.warning("flight mode changed to %s by someone else", mode)
+            self._lost = True
+
+    # -- state --
+
+    def _connected_locked(self) -> bool:
+        return (self._heartbeat_ns is not None
+                and time.monotonic_ns() - self._heartbeat_ns < CONNECTION_TIMEOUT_S * _NS)
+
+    @property
+    def state(self) -> FcState:
+        with self._cond:
+            return FcState(connected=self._connected_locked(), armed=self._armed, mode=self._mode,
+                           battery=self._battery)
+
+    @property
+    def gps(self) -> Optional[GeoPoint]:
+        with self._cond:
+            return self._gps
+
+    @property
+    def pose(self) -> Optional[Pose]:
+        """Newest position and attitude."""
+        with self._cond:
+            offset = self._clock.offset
+            position, attitude = self._positions.last(), self._attitudes.last()
+        if offset is None or position is None or attitude is None:
+            return None
+        return Pose(Stamp(position[0] + offset), *position[1], *quat_to_euler(attitude[1]))
+
+    def pose_at(self, stamp) -> Optional[Pose]:
+        """Pose at a capture time (Stamp or monotonic ns); None outside the last 5 s of telemetry."""
+        if isinstance(stamp, Stamp):
+            mono = stamp.mono_ns
+        elif isinstance(stamp, int) and not isinstance(stamp, bool):
+            mono = stamp
+        else:
+            raise TypeError("stamp must be a Stamp or monotonic nanoseconds")
+        with self._cond:
+            offset = self._clock.offset
+            if offset is None:
+                return None
+            position = self._positions.at(mono - offset)
+            attitude = self._attitudes.at(mono - offset)
+        if position is None or attitude is None:
+            return None
+        return Pose(Stamp(mono), *position, *quat_to_euler(attitude))
+
+    @property
+    def mission_progress(self) -> Optional[int]:
+        """Index in the uploaded item list of the current mission item; None before MISSION_CURRENT."""
+        with self._cond:
+            seq = self._mission_seq
+        return seq - 1 if seq else None
+
+    @property
+    def control_lost(self) -> bool:
+        with self._cond:
+            return self._lost
+
+    # -- checks --
+
+    def _require(self) -> Tuple[int, int]:
+        target = self._link.target()
+        with self._cond:
+            if not self._connected_locked():
+                raise FcError("flight controller not connected")
+        return target
+
+    def _require_external(self) -> Tuple[int, int]:
+        target = self._require()
+        with self._cond:
+            if self._lost:
+                raise ControlLost("flight mode was changed by someone else; call set_mode() to take control again")
+            if self._mode != FlightMode.EXTERNAL:
+                raise FcError("flight mode is {0}, EXTERNAL is required".format(self._mode))
+            if self._expected is None and self._pending is None:
+                self._expected = FlightMode.EXTERNAL
+        return target
+
+    # -- modes and arming --
+
+    def _change_mode(self, mode: FlightMode, command: int, *params: float) -> None:
+        self._require()
+        with self._cond:
+            self._pending, self._pending_acked = mode, False
+        try:
+            self._link.command_long(command, *params)
+        except BaseException:
+            with self._cond:
+                self._pending = None
+            raise
+        with self._cond:
+            self._pending_acked = True
+            self._lost = False
+            if not self._cond.wait_for(lambda: self._pending is None, timeout=MODE_CONFIRM_TIMEOUT_S):
+                self._pending = None
+                raise FcError("mode {0} accepted but not reported in the heartbeat".format(mode))
+
+    def set_mode(self, mode: FlightMode) -> None:
+        """Returns when the autopilot heartbeat shows the mode. Also takes control again after ControlLost."""
+        if not isinstance(mode, FlightMode):
+            raise TypeError("mode must be a FlightMode")
+        m = self._link.mavlink
+        self._change_mode(mode, m.MAV_CMD_DO_SET_MODE, m.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, mode.number)
+
+    def land(self) -> None:
+        self.set_mode(FlightMode.LAND)
+
+    def rtl(self) -> None:
+        self.set_mode(FlightMode.RTL)
+
+    def start_mission(self) -> None:
+        """MAV_CMD_MISSION_START; ArduCopter switches to AUTO itself."""
+        self._change_mode(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
+
+    def arm(self) -> None:
+        self._require()
+        self._link.command_long(self._link.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1)
+
+    def disarm(self) -> None:
+        self._require()
+        self._link.command_long(self._link.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0)
+
+    def precision_loiter(self, on: bool) -> None:
+        self._require()
+        self._link.command_long(self._link.mavlink.MAV_CMD_DO_AUX_FUNCTION, AUX_FUNCTION_PRECISION_LOITER,
+                                2 if on else 0)
+
+    def upload_mission(self, items: Iterable) -> None:
+        """Replaces the autopilot mission with `items` (rpanion_drone.mission)."""
+        self._require()
+        self._link.upload_mission(list(items))
+
+    # -- motion (EXTERNAL only) --
+
+    def takeoff(self, alt: float) -> None:
+        """Climb to `alt` metres above home."""
+        self._require_external()
+        self._link.command_long(self._link.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt)
+
+    def goto_local(self, north: float, east: float, down: float, yaw: Optional[float] = None) -> None:
+        """Position target in local NED (metres); yaw in radians from north, None keeps the current heading."""
+        self._require_external()
+        if yaw is None:
+            with self._cond:
+                attitude = self._attitudes.last()
+            if attitude is None:
+                raise FcError("no ATTITUDE received yet, pass yaw")
+            yaw = quat_to_euler(attitude[1])[2]
+        self._setpoint(self._link.mavlink.MAV_FRAME_LOCAL_NED, north, east, down, yaw)
+
+    def move(self, forward: float, right: float, up: float, yaw: Optional[float] = None) -> None:
+        """Offset from the current position in the body frame (metres); yaw turns relative to the current heading."""
+        self._require_external()
+        self._setpoint(self._link.mavlink.MAV_FRAME_BODY_OFFSET_NED, forward, right, -up,
+                       0.0 if yaw is None else yaw)
+
+    def _setpoint(self, frame: int, x: float, y: float, z: float, yaw: float) -> None:
+        ts, tc = self._link.target()
+        self._link.send(self._link.mav.set_position_target_local_ned_encode(
+            0, ts, tc, frame, TYPE_MASK_POSITION_YAW, float(x), float(y), float(z),
+            0, 0, 0, 0, 0, 0, float(yaw), 0))
+
+    # -- sensors --
+
+    def landing_target(self, angle_x: float, angle_y: float, distance: Optional[float] = None) -> None:
+        """LANDING_TARGET in MAV_FRAME_BODY_FRD (radians, metres). Any flight mode."""
+        self._require()
+        m = self._link.mavlink
+        self._link.send(self._link.mav.landing_target_encode(
+            time.monotonic_ns() // 1000, 0, m.MAV_FRAME_BODY_FRD, float(angle_x), float(angle_y),
+            0.0 if distance is None else float(distance), 0, 0))

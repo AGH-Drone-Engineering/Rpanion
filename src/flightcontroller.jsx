@@ -29,9 +29,9 @@ class FCPage extends basePage {
       FCStatus: {},
       UDPoutputs: [],
       addrow: "",
+      adddesc: "",
       enableUDPB: false,
       UDPBPort: 14550,
-      enableDSRequest: false,
       enableTimesync: false,
       enableComputerStatus: false,
       doLogging: false
@@ -85,10 +85,6 @@ class FCPage extends basePage {
     this.setState({ doLogging: event.target.checked });
   }
 
-  handleDSRequest = (event) => {
-    this.setState({ enableDSRequest: event.target.checked });
-  }
-
   handleTimesyncChange = (event) => {
     this.setState({ enableTimesync: event.target.checked });
   }
@@ -124,7 +120,6 @@ class FCPage extends basePage {
         enableTCP: this.state.enableTCP,
         enableUDPB: this.state.enableUDPB,
         UDPBPort: this.state.UDPBPort,
-        enableDSRequest: this.state.enableDSRequest,
         enableTimesync: this.state.enableTimesync,
         enableComputerStatus: this.state.enableComputerStatus,
         doLogging: this.state.doLogging
@@ -155,9 +150,15 @@ class FCPage extends basePage {
       },
       body: JSON.stringify({
         newoutputIP: this.state.addrow.split(":")[0],
-        newoutputPort: this.state.addrow.split(":")[1]
+        newoutputPort: this.state.addrow.split(":")[1],
+        desc: this.state.adddesc
       })
-    }).then(response => response.json()).then(state => { this.setState(state) })
+    }).then(response => response.json()).then(state => {
+      this.setState(state);
+      if (state.UDPoutputs) {
+        this.setState({ addrow: "", adddesc: "" });
+      }
+    })
   }
 
   removeUdpOutput = (val) => {
@@ -181,6 +182,10 @@ class FCPage extends basePage {
     this.setState({ addrow: value });
   }
 
+  changeadddesc = event => {
+    this.setState({ adddesc: event.target.value });
+  }
+
   renderTitle() {
     return "Flight Controller";
   }
@@ -191,6 +196,7 @@ class FCPage extends basePage {
       return (
         <tr key={index}>
           <td>{output.IPPort}</td>
+          <td>{output.desc}</td>
           <td><Button size="sm" id={index} onClick={() => this.removeUdpOutput(output)}>Delete</Button></td>
         </tr>
       )
@@ -279,17 +285,20 @@ class FCPage extends basePage {
             <p><i>Send telemetry to a specific IP:port. Use &quot;UDP&quot; option in Mission Planner.</i></p>
             <Table id='UDPOut' striped bordered hover size="sm">
               <thead>
-                <tr><th>Destination IP:Port</th><th>Action</th></tr>
+                <tr><th>Destination IP:Port</th><th>Description</th><th>Action</th></tr>
               </thead>
               <tbody>
-                <tr key={this.state.UDPoutputs.length}><td>127.0.0.1:14540</td><td><i>Required for Rpanion-server</i></td></tr>
+                <tr key="rpanion"><td>127.0.0.1:14540</td><td>Rpanion-server</td><td><i>Required</i></td></tr>
+                <tr key="facade"><td>127.0.0.1:14542</td><td>rpanion-drone</td><td><i>Required</i></td></tr>
                 {this.renderUDPTableData(this.state.UDPoutputs)}
               </tbody>
             </Table>
             <div className="form-group row" style={{ marginBottom: '5px' }}>
               <label className="col-sm-4 col-form-label">Add new destination</label>
               <div className="col-sm-8">
-                <input type="text" onChange={this.changeaddrow} disabled={this.state.telemetryStatus} value={this.state.addrow} /><Button size="sm" disabled={this.state.telemetryStatus} onClick={this.addUdpOutput}>Add</Button>
+                <input type="text" placeholder="IP:port" onChange={this.changeaddrow} disabled={this.state.telemetryStatus} value={this.state.addrow} style={{ width: '150px' }} />{' '}
+                <input type="text" placeholder="Description or tag" maxLength={64} onChange={this.changeadddesc} disabled={this.state.telemetryStatus} value={this.state.adddesc} style={{ width: '180px' }} />{' '}
+                <Button size="sm" disabled={this.state.telemetryStatus} onClick={this.addUdpOutput}>Add</Button>
               </div>
             </div>
             <br />
@@ -321,14 +330,6 @@ class FCPage extends basePage {
         <Accordion.Item eventKey="2">
           <Accordion.Header>Other Options</Accordion.Header>
           <Accordion.Body>
-            <p><i>Allow Rpanion-server to send datastream requests. Required if a GCS is not connected</i></p>
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-5 col-form-label">Enable datastream requests</label>
-              <div className="col-sm-7">
-              <input type="checkbox" checked={this.state.enableDSRequest} disabled={this.state.telemetryStatus} onChange={this.handleDSRequest} />
-              </div>
-            </div>
-            <br />
             <p><i>Advertise RPanion as an onboard companion computer on the MAVLink network</i></p>
             <div className="form-group row" style={{ marginBottom: '5px' }}>
               <label className="col-sm-5 col-form-label">Enable MAVLink heartbeats</label>
@@ -373,6 +374,7 @@ class FCPage extends basePage {
         <p>Connection Status: {this.state.FCStatus.conStatus}</p>
         <p>Vehicle Type: {this.state.FCStatus.vehType}</p>
         <p>Vehicle Firmware: {this.state.FCStatus.FW}{this.state.FCStatus.fcVersion === '' ? '' : (', Version: ' + this.state.FCStatus.fcVersion)}</p>
+        <p>Drone facade: {this.state.FCStatus.facadeConnected ? 'Connected (1/192)' : 'Not connected'}</p>
         {this.state.FCStatus.vehiclePosition &&
           <>
             <p>Position: {this.state.FCStatus.vehiclePosition.lat.toFixed(7)}, {this.state.FCStatus.vehiclePosition.lon.toFixed(7)}</p>

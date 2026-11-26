@@ -1,0 +1,101 @@
+"""Drone facade: d.fc (autopilot through MAVLink) and d.camera (shared-memory frame buffer).
+
+pymavlink is imported on the first use of d.fc, rpanion_vision on the first use of d.camera.
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import TYPE_CHECKING, Optional
+
+from .fc import FlightController
+from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL
+from .mission import Land, LoiterTime, MissionItem, ReturnToLaunch, Takeoff, Waypoint
+from .types import (Battery, Calibration, CalibrationError, CameraError, CameraInfo, ControlLost, FcError, FcState,
+                    FlightMode, GeoPoint, Pose, Source, Stamp, StreamInfo, VideoMode)
+
+if TYPE_CHECKING:
+    from .camera import Camera
+
+__all__ = [
+    "Drone",
+    "FlightController",
+    "Battery",
+    "Calibration",
+    "CalibrationError",
+    "CameraError",
+    "CameraInfo",
+    "ControlLost",
+    "FcError",
+    "FcState",
+    "FlightMode",
+    "GeoPoint",
+    "Land",
+    "LoiterTime",
+    "MissionItem",
+    "Pose",
+    "ReturnToLaunch",
+    "Source",
+    "Stamp",
+    "StreamInfo",
+    "Takeoff",
+    "VideoMode",
+    "Waypoint",
+]
+
+
+class Drone:
+    """Handle to the drone. Use as a context manager.
+
+    The facade never commands the vehicle on its own: leaving the block, by return,
+    exception, SIGINT or SIGTERM, only closes the connection and releases the d.fc lock.
+    Signal handlers are not installed.
+    """
+
+    def __init__(self, calibration: Optional[str] = None, *, fc_url: str = DEFAULT_URL,
+                 fc_lock_path: str = DEFAULT_LOCK_PATH, vision_path: Optional[str] = None,
+                 vision_ctl_path: Optional[str] = None):
+        self._calibration = calibration
+        self._vision_path = vision_path
+        self._vision_ctl_path = vision_ctl_path
+        self._camera = None
+        self._camera_lock = threading.Lock()
+        self._fc_url = fc_url
+        self._fc_lock_path = fc_lock_path
+        self._fc: Optional[FlightController] = None
+        self._fc_lock = threading.Lock()
+
+    @property
+    def fc(self) -> FlightController:
+        """Opens the connection on first access; FcError when another process holds d.fc."""
+        with self._fc_lock:
+            if self._fc is None:
+                self._fc = FlightController(self._fc_url, self._fc_lock_path)
+            return self._fc
+
+    @property
+    def camera(self) -> "Camera":
+        """Registers as a reader on first access; the producer may be absent until read() succeeds."""
+        with self._camera_lock:
+            if self._camera is None:
+                from .camera import Camera
+
+                self._camera = Camera(self._vision_path, self._vision_ctl_path, self._calibration)
+            return self._camera
+
+    def close(self) -> None:
+        with self._camera_lock:
+            camera, self._camera = self._camera, None
+        if camera is not None:
+            camera.close()
+        with self._fc_lock:
+            fc, self._fc = self._fc, None
+        if fc is not None:
+            fc.close()
+
+    def __enter__(self) -> "Drone":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        self.close()
+        return False

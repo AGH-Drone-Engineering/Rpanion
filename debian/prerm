@@ -8,6 +8,7 @@ case "$1" in
 
         # Remove python virtual environment
         rm -rf /usr/share/rpanion-server/app/python/.venv
+        rm -f /usr/lib/python3/dist-packages/rpanion_venv.pth
         ;;
 esac
 
