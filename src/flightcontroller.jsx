@@ -33,8 +33,7 @@ class FCPage extends basePage {
       enableUDPB: false,
       UDPBPort: 14550,
       enableTimesync: false,
-      enableComputerStatus: false,
-      doLogging: false
+      enableComputerStatus: false
     }
 
     // Socket.io client for reading in analog update values
@@ -81,10 +80,6 @@ class FCPage extends basePage {
     this.setState({ enableTCP: event.target.checked });
   }
 
-  handleLoggingChange = (event) => {
-    this.setState({ doLogging: event.target.checked });
-  }
-
   handleTimesyncChange = (event) => {
     this.setState({ enableTimesync: event.target.checked });
   }
@@ -121,8 +116,7 @@ class FCPage extends basePage {
         enableUDPB: this.state.enableUDPB,
         UDPBPort: this.state.UDPBPort,
         enableTimesync: this.state.enableTimesync,
-        enableComputerStatus: this.state.enableComputerStatus,
-        doLogging: this.state.doLogging
+        enableComputerStatus: this.state.enableComputerStatus
       })
     }).then(response => response.json()).then(state => { this.setState(state) });
   }
@@ -351,14 +345,6 @@ class FCPage extends basePage {
               <label className="col-sm-5 col-form-label">Enable companion health messages</label>
               <div className="col-sm-7">
               <input type="checkbox" checked={this.state.enableComputerStatus} disabled={this.state.telemetryStatus} onChange={this.handleComputerStatusChange} />
-              </div>
-            </div>
-            <br />
-            <p><i>Record logs (binlog and tlog)</i></p>
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-5 col-form-label">Enable flight controller logging</label>
-              <div className="col-sm-7">
-              <input type="checkbox" checked={this.state.doLogging} disabled={this.state.telemetryStatus} onChange={this.handleLoggingChange} />
               </div>
             </div>
           </Accordion.Body>

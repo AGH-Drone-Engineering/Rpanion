@@ -942,6 +942,20 @@ app.get('/api/logfiles', authenticateToken, (req, res) => {
   }
 })
 
+app.get('/api/fclogging', authenticateToken, (req, res) => {
+  res.json(fcManager.getLoggingStatus())
+})
+
+app.post('/api/fclogging', authenticateToken, [check('doLogging').isBoolean()], (req, res) => {
+  const errors = validationResult(req)
+  if (!errors.isEmpty()) {
+    console.log('Bad POST vars in /api/fclogging', { message: JSON.stringify(errors.array()) })
+    return res.status(422).json({ error: JSON.stringify(errors.array()) })
+  }
+  fcManager.setLogging(req.body.doLogging)
+  res.json(fcManager.getLoggingStatus())
+})
+
 app.post('/api/deletelogfiles', authenticateToken, [check('logtype').isIn(['tlog', 'binlog', 'kmzlog', 'media'])], (req, res) => {
   const errors = validationResult(req)
   if (!errors.isEmpty()) {
@@ -1034,7 +1048,7 @@ app.get('/api/FCOutputs', authenticateToken, (req, res) => {
 app.get('/api/FCDetails', authenticateToken, (req, res) => {
   res.setHeader('Content-Type', 'application/json')
   fcManager.getDeviceSettings((err, devices, bauds, seldevice, selbaud, mavers, selmav,
-    active, enableHeartbeat, enableTCP, enableUDPB, UDPBPort, enableTimesync, enableComputerStatus, doLogging,
+    active, enableHeartbeat, enableTCP, enableUDPB, UDPBPort, enableTimesync, enableComputerStatus,
     udpInputPort, selInputType, inputTypes) => {
     // hacky way to pass through the
     if (!err) {
@@ -1054,7 +1068,6 @@ app.get('/api/FCDetails', authenticateToken, (req, res) => {
         UDPBPort,
         enableTimesync,
         enableComputerStatus,
-        doLogging,
         udpInputPort,
         selInputType,
         inputTypes
@@ -1076,7 +1089,6 @@ app.get('/api/FCDetails', authenticateToken, (req, res) => {
         UDPBPort,
         enableTimesync,
         enableComputerStatus,
-        doLogging,
         udpInputPort,
         selInputType,
         inputTypes
@@ -1119,7 +1131,7 @@ app.post('/api/resetsettings', authenticateToken, function (req, res) {
   }
 })
 
-app.post('/api/FCModify', authenticateToken, [check('device'), check('baud').isInt(), check('mavversion').isInt(), check('enableHeartbeat').isBoolean(), check('enableTCP').isBoolean(), check('enableUDPB').isBoolean(), check('UDPBPort').isPort(), check('enableTimesync').isBoolean(), check('enableComputerStatus').isBoolean(), check('doLogging').isBoolean()], function (req, res) {
+app.post('/api/FCModify', authenticateToken, [check('device'), check('baud').isInt(), check('mavversion').isInt(), check('enableHeartbeat').isBoolean(), check('enableTCP').isBoolean(), check('enableUDPB').isBoolean(), check('UDPBPort').isPort(), check('enableTimesync').isBoolean(), check('enableComputerStatus').isBoolean()], function (req, res) {
   // User wants to start/stop FC telemetry
   const errors = validationResult(req)
   if (!errors.isEmpty()) {
@@ -1129,7 +1141,7 @@ app.post('/api/FCModify', authenticateToken, [check('device'), check('baud').isI
 
   fcManager.startStopTelemetry(req.body.device, req.body.baud, req.body.mavversion, req.body.enableHeartbeat,
                                req.body.enableTCP, req.body.enableUDPB, req.body.UDPBPort,
-                               req.body.enableTimesync, req.body.enableComputerStatus, req.body.doLogging, req.body.inputType, req.body.udpInputPort, (err, isSuccess) => {
+                               req.body.enableTimesync, req.body.enableComputerStatus, req.body.inputType, req.body.udpInputPort, (err, isSuccess) => {
     if (!err) {
       res.setHeader('Content-Type', 'application/json')
       // console.log(isSuccess);

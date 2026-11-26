@@ -409,6 +409,26 @@ class FCDetails {
     })
   }
 
+  setLogging (enabled) {
+    this.doLogging = enabled
+    this.settings.setValue('flightcontroller.doLogging', enabled)
+    if (!this.active) {
+      return
+    }
+    if (enabled) {
+      this.startDFLogger()
+    } else {
+      this.stopDFLogger()
+    }
+  }
+
+  getLoggingStatus () {
+    return {
+      doLogging: this.doLogging,
+      recording: this.activeLogs.tlog !== null || this.activeLogs.bin !== null
+    }
+  }
+
   stopDFLogger () {
     // Stop the dataflash logger Python process
     if (this.dflogger === null) {
@@ -601,18 +621,18 @@ class FCDetails {
     if (this.active && this.activeDevice && this.activeDevice.inputType === 'UART') {
       return callback(retError, this.serialDevices, this.baudRates, this.activeDevice.serial,
         this.activeDevice.baud, this.mavlinkVersions, this.activeDevice.mavversion,
-        this.active, this.enableHeartbeat, this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus, this.doLogging, this.activeDevice.udpInputPort,
+        this.active, this.enableHeartbeat, this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus, this.activeDevice.udpInputPort,
         this.inputTypes[0].value, this.inputTypes)
     } else if (this.active && this.activeDevice && this.activeDevice.inputType === 'UDP') {
       return callback(retError, this.serialDevices, this.baudRates, this.serialDevices.length > 0 ? this.serialDevices[0].value : [], this.baudRates[3].value,
         this.mavlinkVersions, this.activeDevice.mavversion, this.active, this.enableHeartbeat,
-        this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus, this.doLogging, this.activeDevice.udpInputPort,
+        this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus, this.activeDevice.udpInputPort,
         this.inputTypes[1].value, this.inputTypes)
     } else {
       // no connection
       return callback(retError, this.serialDevices, this.baudRates, this.serialDevices.length > 0 ? this.serialDevices[0].value : [],
         this.baudRates[3].value, this.mavlinkVersions, this.mavlinkVersions[1].value, this.active, this.enableHeartbeat,
-        this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus, this.doLogging, 9000, this.inputTypes[0].value, this.inputTypes)
+        this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus, 9000, this.inputTypes[0].value, this.inputTypes)
     }
   }
 
@@ -689,7 +709,7 @@ class FCDetails {
   }
 
   startStopTelemetry (device, baud, mavversion, enableHeartbeat, enableTCP, enableUDPB, UDPBPort,
-                      enableTimesync, enableComputerStatus, doLogging, inputType, udpInputPort, callback) {
+                      enableTimesync, enableComputerStatus, inputType, udpInputPort, callback) {
     // user wants to start or stop telemetry
     // callback is (err, isSuccessful)
 
@@ -704,7 +724,6 @@ class FCDetails {
     this.UDPBPort = UDPBPort
     this.enableTimesync = enableTimesync
     this.enableComputerStatus = enableComputerStatus
-    this.doLogging = doLogging
 
     // check port, mavversion and baud are valid (if starting telem)
     if (!this.active) {
@@ -800,7 +819,6 @@ class FCDetails {
       this.settings.setValue('flightcontroller.UDPBPort', this.UDPBPort)
       this.settings.setValue('flightcontroller.enableTimesync', this.enableTimesync)
       this.settings.setValue('flightcontroller.enableComputerStatus', this.enableComputerStatus)
-      this.settings.setValue('flightcontroller.doLogging', this.doLogging)
       this.settings.setValue('flightcontroller.active', this.active)
       console.log('Saved FC settings')
     } catch (e) {
