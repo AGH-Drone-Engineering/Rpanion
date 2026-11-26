@@ -8,7 +8,7 @@ export default [
     ...react.configs.flat.recommended,
   },
   {
-    files: ["server/*.js", "mavlink/*.js"],
+    files: ["server/*.js"],
     ...mochaPlugin.configs.recommended,
     languageOptions: {
       parserOptions: {
