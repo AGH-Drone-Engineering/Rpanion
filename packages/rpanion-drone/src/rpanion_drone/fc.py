@@ -1,7 +1,7 @@
 """d.fc: ArduCopter through MAVLink (mavlink_link).
 
 Nothing here acts without a call from the script. Telemetry rates are set on the autopilot
-(SRn_* parameters); the facade does not request streams.
+(SRn_* up to ArduCopter 4.6, MAVn_* from 4.7); the facade does not request streams.
 """
 
 from __future__ import annotations
@@ -371,7 +371,8 @@ class FlightController:
             yaw = quat_to_euler(attitude[1])[2]
         self._setpoint(self._link.mavlink.MAV_FRAME_LOCAL_NED, north, east, down, yaw)
 
-    def move(self, forward: float, right: float, up: float, yaw: Optional[float] = None) -> None:
+    def move(self, forward: float = 0.0, right: float = 0.0, up: float = 0.0,
+             yaw: Optional[float] = None) -> None:
         """Offset from the current position in the body frame (metres); yaw turns relative to the current heading."""
         self._require_external()
         self._setpoint(self._link.mavlink.MAV_FRAME_BODY_OFFSET_NED, forward, right, -up,

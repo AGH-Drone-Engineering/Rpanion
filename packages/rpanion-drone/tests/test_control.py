@@ -196,8 +196,17 @@ class MotionTest(FcCase):
 
     def test_move_yaw_is_relative(self):
         self.start()
-        self.fc.move(0, 0, 0, yaw=0.5)
-        self.assertAlmostEqual(self.setpoints()[-1].yaw, 0.5, places=6)
+        self.fc.move(yaw=0.5)
+        sp = self.setpoints()[-1]
+        self.assertEqual((sp.x, sp.y, sp.z), (0.0, 0.0, 0.0))
+        self.assertAlmostEqual(sp.yaw, 0.5, places=6)
+
+    def test_move_axes_default_to_zero(self):
+        self.start()
+        self.fc.move(up=2)
+        sp = self.setpoints()[-1]
+        self.assertEqual((sp.x, sp.y, sp.z), (0.0, 0.0, -2.0))
+        self.assertEqual(sp.yaw, 0.0)
 
     def test_goto_local(self):
         self.start()
