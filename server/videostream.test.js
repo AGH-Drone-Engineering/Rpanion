@@ -69,71 +69,19 @@ describe('Video Functions', function () {
   }).timeout(5000)
 
   it('#videomanagerscanReportsActiveRecordingState()', function (done) {
-    // getVideoDevices() must report whether Video Recording is actually
-    // recording right now, so the "Stop Recording" button on page load/
-    // refresh reflects reality instead of always showing "Start Recording".
+    // getVideoDevices() must report whether the camera is recording right now, so the
+    // "Stop Recording" button on page load/refresh reflects reality.
     settings.clear()
     const vManager = new VideoStream(settings)
 
-    vManager.cameraMode = 'video'
     vManager.deviceStream = { kill: () => {} } // simulate an active process
     vManager.devices = [{ value: 'imx415', label: 'CSI imx415', caps: [] }]
-    vManager.videoRecordSettings = { device: 'imx415', isRecording: true }
+    vManager.videoSettings = { device: 'imx415' }
+    vManager.recording = true
 
     vManager.getVideoDevices(function (err, data) {
       assert.equal(data.selectedIsRecording, true)
       done()
-    })
-  })
-
-  it('#getStillDevices()', function (done) {
-    // Scanning for still photo devices (CSI and UVC cameras)
-    settings.clear()
-    const vManager = new VideoStream(settings)
-
-    vManager.getStillDevices(function (err, data) {
-      // The function should return a data object with devices and capabilities
-      assert.notEqual(data, null)
-      assert.ok(Array.isArray(data.devices))
-      assert.ok(data.capabilities !== null)
-      assert.ok(typeof data.capabilities.cv2 === 'boolean')
-      assert.ok(typeof data.capabilities.picamera2 === 'boolean')
-      // err may be non-null if v4l2-ctl is not available in CI environment
-      done()
-    })
-  }).timeout(5000)
-
-  describe('selectStillDevice()', function () {
-    const devices = [
-      { id: 'imx708', device: '/dev/video10', caps: [] },
-      { id: '/dev/video0', device: '/dev/video0', caps: [
-        { format: 'YUYV', width: 2592, height: 1944 },
-        { format: 'MJPG', width: 2592, height: 1944 },
-        { format: 'MJPG', width: 1920, height: 1080 }
-      ] },
-      { id: '/dev/video2', device: '/dev/video2', caps: [{ format: 'YUYV', width: 640, height: 480 }] }
-    ]
-
-    it('returns the saved device and resolution', function () {
-      const res = VideoStream.selectStillDevice(devices, { device: '/dev/video2', width: 640, height: 480, format: 'YUYV' })
-      assert.strictEqual(res.selectedDevice, devices[2])
-      assert.strictEqual(res.selectedCap, devices[2].caps[0])
-      const mjpg = VideoStream.selectStillDevice(devices, { device: '/dev/video0', width: 1920, height: 1080, format: 'MJPG' })
-      assert.strictEqual(mjpg.selectedCap, devices[1].caps[2])
-    })
-
-    it('falls back to the first device with caps', function () {
-      for (const saved of [null, { device: '/dev/video9', width: 640, height: 480 }]) {
-        const res = VideoStream.selectStillDevice(devices, saved)
-        assert.strictEqual(res.selectedDevice, devices[1])
-        assert.strictEqual(res.selectedCap, devices[1].caps[0])
-      }
-    })
-
-    it('keeps the saved device when its resolution is gone', function () {
-      const res = VideoStream.selectStillDevice(devices, { device: '/dev/video0', width: 320, height: 240, format: 'MJPG' })
-      assert.strictEqual(res.selectedDevice, devices[1])
-      assert.strictEqual(res.selectedCap, devices[1].caps[0])
     })
   })
 
@@ -187,23 +135,20 @@ describe('Video Functions', function () {
 
     // Setup fake settings
     vManager.active = true
-    vManager.cameraMode = 'video'
+    vManager.cameraMode = 'image'
     vManager.videoSettings = { width: 1920, height: 1080 }
-    vManager.videoRecordSettings = { width: 3864, height: 2192 }
 
     // Test Save
     vManager.saveSettings()
     assert.equal(settings.value('camera.active'), true)
-    assert.equal(settings.value('camera.mode'), 'video')
-    // Streaming and Video Recording are independent settings objects
+    assert.equal(settings.value('camera.mavMode'), 'image')
     assert.deepEqual(settings.value('camera.videoSettings'), { width: 1920, height: 1080 })
-    assert.deepEqual(settings.value('camera.videoRecordSettings'), { width: 3864, height: 2192 })
 
     // Test Reset
     vManager.resetCamera()
     assert.equal(vManager.active, false)
     assert.equal(vManager.videoSettings, null)
-    assert.equal(vManager.videoRecordSettings, null)
+    assert.equal(vManager.cameraMode, 'video')
     assert.equal(settings.value('camera.active'), false)
   })
 
@@ -232,126 +177,6 @@ describe('Video Functions', function () {
   })
 
 
-  it('#captureStillPhoto()', function (done) {
-    settings.clear()
-    const vManager = new VideoStream(settings)
-
-    // Simulate active camera in photo mode
-    vManager.active = true
-    vManager.cameraMode = 'photo'
-    let signalSent = false
-
-    vManager.deviceStream = {
-      kill: (signal) => {
-        if (signal === 'SIGUSR1') signalSent = true
-      }
-    }
-
-    // Listen for the MAVLink events that should be emitted
-    let triggerReceived = false
-    vManager.eventEmitter.on('cameratrigger', (msg, compId) => {
-      triggerReceived = true
-      assert.ok(msg.timeUsec > 0)
-      assert.equal(msg.seq, 1) // First photo (photoSeq is pre-incremented)
-    })
-
-    vManager.captureStillPhoto(1, 1, 1)
-
-    // Allow event loop to process
-    setTimeout(() => {
-      assert.equal(signalSent, true, "Should send SIGUSR1 to python process")
-      assert.equal(triggerReceived, true, "Should emit cameratrigger MAVLink message")
-      assert.equal(vManager.photoSeq, 1, "Should increment photo sequence")
-      done()
-    }, 50)
-  })
-
-  it('#captureStillPhotoRejectsWrongMode()', function () {
-    settings.clear()
-    const vManager = new VideoStream(settings)
-
-    // Active, but in video mode rather than photo mode
-    vManager.active = true
-    vManager.cameraMode = 'video'
-    let signalSent = false
-    vManager.deviceStream = {
-      kill: (signal) => {
-        if (signal === 'SIGUSR1') signalSent = true
-      }
-    }
-
-    const acks = []
-    vManager.eventEmitter.on('camera_command_ack', (commandId, senderSysId, senderCompId, targetComponent, result) => {
-      acks.push({ commandId, result })
-    })
-
-    // Simulate a MAVLink-triggered capture (commandId set) while in the wrong mode
-    vManager.captureStillPhoto(1, 1, 1, null, common.MavCmd.IMAGE_START_CAPTURE)
-
-    assert.equal(signalSent, false, "Should NOT send SIGUSR1 to whatever process is actually running")
-    assert.equal(acks.length, 1, "Should ACK the command instead of silently ignoring it")
-    assert.equal(acks[0].commandId, common.MavCmd.IMAGE_START_CAPTURE)
-    assert.equal(acks[0].result, 1, "Should NACK with MAV_RESULT_TEMPORARILY_REJECTED, not silently claim success")
-  })
-
-  it('#onMavPacketAutoSwitchesModeForVideoCapture()', function () {
-    settings.clear()
-    const vManager = new VideoStream(settings)
-    vManager.cameraMode = 'streaming' // not 'video'
-    vManager.videoRecordSettings = { isRecording: false }
-
-    // Stub out actual process management - this test is about the dispatch/
-    // switching logic, not really spawning photovideo.py
-    const calls = []
-    vManager.stopCamera = (save, cb) => { calls.push('stopCamera'); vManager.active = false; cb(null, false) }
-    vManager.startCamera = (cb) => { calls.push(`startCamera(${vManager.cameraMode})`); vManager.active = true; cb(null) }
-    vManager.toggleVideoRecording = () => { calls.push('toggleVideoRecording'); vManager.videoRecordSettings.isRecording = true }
-
-    const acks = []
-    vManager.eventEmitter.on('camera_command_ack', (commandId, senderSysId, senderCompId, targetComponent, result) => {
-      acks.push({ commandId, result })
-    })
-
-    const packet = { header: { msgid: common.CommandLong.MSG_ID, sysid: 1, compid: 1 } }
-    const data = { targetComponent: minimal.MavComponent.CAMERA, command: common.MavCmd.VIDEO_START_CAPTURE, _param1: 0 }
-
-    vManager.onMavPacket(packet, data)
-
-    // Should switch mode (stop, then start in the new mode) rather than reject...
-    assert.deepEqual(calls, ['stopCamera', 'startCamera(video)', 'toggleVideoRecording'])
-    assert.equal(vManager.cameraMode, 'video')
-    // ...acking MAV_RESULT_IN_PROGRESS immediately (switching takes a while),
-    // then a final ACCEPTED once actually switched and recording
-    assert.equal(acks.length, 2)
-    assert.equal(acks[0].commandId, common.MavCmd.VIDEO_START_CAPTURE)
-    assert.equal(acks[0].result, 5, "Should ACK MAV_RESULT_IN_PROGRESS while switching modes")
-    assert.equal(acks[1].result, undefined, "Should ACK accepted (default) once switched and recording")
-  })
-
-  it('#onMavPacketRejectsWhenSwitchAlreadyInProgress()', function () {
-    settings.clear()
-    const vManager = new VideoStream(settings)
-    vManager.cameraMode = 'photo'
-    vManager.modeSwitchInProgress = true // simulate an in-flight switch
-
-    let switched = false
-    vManager.stopCamera = () => { switched = true }
-
-    const acks = []
-    vManager.eventEmitter.on('camera_command_ack', (commandId, senderSysId, senderCompId, targetComponent, result) => {
-      acks.push({ commandId, result })
-    })
-
-    const packet = { header: { msgid: common.CommandLong.MSG_ID, sysid: 1, compid: 1 } }
-    const data = { targetComponent: minimal.MavComponent.CAMERA, command: common.MavCmd.VIDEO_START_STREAMING, _param1: 0 }
-
-    vManager.onMavPacket(packet, data)
-
-    assert.equal(switched, false, "Should NOT attempt another switch while one is already in progress")
-    assert.equal(acks.length, 1)
-    assert.equal(acks[0].result, 1, "Should NACK with MAV_RESULT_TEMPORARILY_REJECTED")
-  })
-
   it('#setupStreamEventsIgnoresStaleProcessAfterModeSwitch()', function () {
     settings.clear()
     const vManager = new VideoStream(settings)
@@ -368,17 +193,15 @@ describe('Video Functions', function () {
     const procA = makeFakeProc()
     vManager.deviceStream = procA
     vManager.setupStreamEvents('Mode A', () => {})
-    procA.stdout.emit('data', Buffer.from('Camera is ready in Mode A\n'))
+    procA.stdout.emit('data', Buffer.from('first output\n'))
     assert.equal(vManager.active, true, "Mode A should be marked active once ready")
 
-    // ...then a mode switch happens: a NEW process ('Mode B') is spawned and
-    // becomes ready, superseding procA - mirroring what
-    // switchCameraModeAndTakeAction's stopCamera()+startCamera() flow does
-    // (this.deviceStream reassigned to the new process).
+    // ...then a restart happens: a NEW process ('Mode B') is spawned and
+    // becomes ready, superseding procA (this.deviceStream reassigned).
     const procB = makeFakeProc()
     vManager.deviceStream = procB
     vManager.setupStreamEvents('Mode B', () => {})
-    procB.stdout.emit('data', Buffer.from('Camera is ready in Mode B\n'))
+    procB.stdout.emit('data', Buffer.from('first output\n'))
     assert.equal(vManager.active, true, "Mode B should be marked active once ready")
 
     // The OLD process (procA) finally exits from its earlier SIGTERM, well
@@ -399,7 +222,7 @@ describe('Video Functions', function () {
       proc.stderr = new EventEmitter()
       proc.kill = () => {}
       vManager.deviceStream = proc
-      vManager.setupStreamEvents('Photo Mode', () => {})
+      vManager.setupStreamEvents('Streaming', () => {})
       const saved = []
       const changed = []
       vManager.eventEmitter.on('filesaved', (f) => saved.push(f))
@@ -426,40 +249,27 @@ describe('Video Functions', function () {
 
     it('reports a recording when it starts and when it stops', function () {
       const { vManager, proc, saved, changed } = setup()
-      vManager.cameraMode = 'video'
-      proc.stdout.emit('data', Buffer.from('V4L2 recording started to /m/RPN2.avi\n'))
-      proc.stdout.emit('data', Buffer.from('V4L2 recording stopped.\nRecording saved to /m/RPN2.avi\n'))
-      assert.deepEqual(saved, ['/m/RPN2.avi', '/m/RPN2.avi'])
+      proc.stdout.emit('data', Buffer.from('Recording started to /m/RPN2.mp4\n'))
+      proc.stdout.emit('data', Buffer.from('Recording saved to /m/RPN2.mp4\n'))
+      assert.deepEqual(saved, ['/m/RPN2.mp4', '/m/RPN2.mp4'])
       assert.deepEqual(changed, ['media', 'media'])
-      assert.equal(vManager.lastSavedFile, '/m/RPN2.avi')
-    })
-  })
-
-  describe('camera process arguments', function () {
-    it('passes the saved still format to photovideo.py', function () {
-      settings.clear()
-      const vManager = new VideoStream(settings)
-      vManager.stillSettings = { device: '/dev/video0', width: 2592, height: 1944, format: 'MJPG' }
-      const args = vManager.buildPhotoArgs()
-      assert.ok(args.includes('--width=2592'))
-      assert.ok(args.includes('--height=1944'))
-      assert.ok(args.includes('--format=MJPG'))
+      assert.equal(vManager.lastSavedFile, '/m/RPN2.mp4')
     })
 
-    it('omits the format when none is saved', function () {
-      settings.clear()
-      const vManager = new VideoStream(settings)
-      vManager.stillSettings = { device: '/dev/video0', width: 640, height: 480 }
-      assert.ok(!vManager.buildPhotoArgs().some(a => a.startsWith('--format')))
+    it('takes the whole rest of the line as the path, also with spaces or split across chunks', function () {
+      const { proc, saved } = setup()
+      proc.stdout.emit('data', Buffer.from('Photo saved to /m/flight 01/RPN1.jpg\nRecording started to /m/a b/RP'))
+      proc.stdout.emit('data', Buffer.from('N2.mp4\n'))
+      assert.deepEqual(saved, ['/m/flight 01/RPN1.jpg', '/m/a b/RPN2.mp4'])
     })
 
-    it('passes the recording format to photovideo.py', function () {
-      settings.clear()
-      const vManager = new VideoStream(settings)
-      vManager.videoRecordSettings = { device: '/dev/video0', width: 1280, height: 720, fps: 30, rotation: 0, format: 'image/jpeg' }
-      const args = vManager.buildVideoArgs(1100000)
-      assert.ok(args.includes('--format=image/jpeg'))
-      assert.ok(args.includes('--bitrate=1100000'))
+    it('reports a recording stopped without a command once', function () {
+      const { vManager, proc, saved, changed } = setup()
+      vManager.recording = true
+      proc.stdout.emit('data', Buffer.from('Recording stopped (disk space low) - live stream continues.\n'))
+      assert.deepEqual(saved, [])
+      assert.deepEqual(changed, ['media'])
+      assert.equal(vManager.recording, false)
     })
   })
 
@@ -480,72 +290,6 @@ describe('Video Functions', function () {
     assert.equal(vManager.intervalObj, null)
   })
 
-  it('#ensureDefaultSettingsForModeUsesFirstDeviceCapWhenUnconfigured()', function () {
-    settings.clear()
-    const vManager = new VideoStream(settings)
-
-    vManager.devices = [
-      {
-        value: 'imx415', label: 'CSI imx415', caps: [
-          { value: '1920x1080xYUV420', width: 1920, height: 1080, format: 'YUV420', fpsmax: '30', fps: [] }
-        ]
-      }
-    ]
-    vManager.stillDevices = [
-      {
-        id: 'CSI-imx415', label: 'CSI imx415', caps: [
-          { value: '3864x2192xYUV420', width: 3864, height: 2192, format: 'YUV420' }
-        ]
-      }
-    ]
-
-    assert.equal(vManager.videoRecordSettings, null)
-    vManager.ensureDefaultSettingsForMode('video')
-    assert.deepEqual(vManager.videoRecordSettings, {
-      device: 'imx415',
-      isRecording: false,
-      width: 1920,
-      height: 1080,
-      format: 'YUV420',
-      bitrate: 1100,
-      fps: 30, // coerced from the string '30' fpsmax
-      rotation: 0,
-      mediaDestination: ''
-    })
-    assert.deepEqual(settings.value('camera.videoRecordSettings'), vManager.videoRecordSettings, "Defaults should be persisted")
-
-    assert.equal(vManager.stillSettings, null)
-    vManager.ensureDefaultSettingsForMode('photo')
-    assert.deepEqual(vManager.stillSettings, {
-      device: 'CSI-imx415',
-      width: 3864,
-      height: 2192,
-      format: 'YUV420',
-      mediaDestination: ''
-    })
-
-    // Must not overwrite settings that already exist
-    vManager.videoRecordSettings.width = 999
-    vManager.ensureDefaultSettingsForMode('video')
-    assert.equal(vManager.videoRecordSettings.width, 999, "Should not overwrite already-configured settings")
-  })
-
-  it('#toggleVideoRecording()', function () {
-    settings.clear()
-    const vManager = new VideoStream(settings)
-
-    vManager.active = true
-    let signalSent = false
-    vManager.deviceStream = {
-      kill: (signal) => {
-        if (signal === 'SIGUSR1') signalSent = true
-      }
-    }
-
-    vManager.toggleVideoRecording()
-    assert.equal(signalSent, true, "Should send SIGUSR1 to toggle recording")
-  })
-
   it('#sendCameraInformation()', function (done) {
     settings.clear()
     const vManager = new VideoStream(settings)
@@ -557,7 +301,8 @@ describe('Video Functions', function () {
       // Decode vendor name (plain byte array to string)
       const vendorText = String.fromCharCode(...msg.vendorName).replace(/\0/g, '')
       assert.equal(vendorText, 'Rpanion')
-      assert.equal(msg.flags, common.CameraCapFlags.CAPTURE_IMAGE | common.CameraCapFlags.CAPTURE_VIDEO | common.CameraCapFlags.HAS_VIDEO_STREAM) // Full capability set (mode auto-switching supports all)
+      assert.equal(msg.flags, common.CameraCapFlags.CAPTURE_IMAGE | common.CameraCapFlags.CAPTURE_VIDEO | common.CameraCapFlags.HAS_VIDEO_STREAM |
+        common.CameraCapFlags.HAS_MODES | common.CameraCapFlags.CAN_CAPTURE_IMAGE_IN_VIDEO_MODE | common.CameraCapFlags.CAN_CAPTURE_VIDEO_IN_IMAGE_MODE)
       done()
     })
 
@@ -693,8 +438,8 @@ describe('Video Functions', function () {
     settings.clear()
     const vManager = new VideoStream(settings)
 
-    // Test photo mode
-    vManager.cameraMode = 'photo'
+    // Test image mode
+    vManager.cameraMode = 'image'
     let photoModeSettingsReceived = false
     vManager.eventEmitter.on('camerasettings', (msg) => {
       if (!photoModeSettingsReceived) {
@@ -833,8 +578,14 @@ describe('Video Functions', function () {
       const args = manager(base).buildStreamingArgs('/dev/video0', 'image/jpeg')
       assert.deepEqual(args, [
         '-u', './python/video-server.py', '--video=/dev/video0', '--height=720', '--width=1280', '--format=image/jpeg',
-        '--bitrate=1100', '--rotation=0', '--fps=30', '--transport=RTSP', '--udp=0', '--compression=H264'
+        '--bitrate=1100', '--rotation=0', '--fps=30', '--transport=RTSP', '--udp=0', '--compression=H264',
+        '--media-dir=' + logpaths.mediaDir
       ])
+    })
+
+    it('passes the media destination for recordings started through the control socket', function () {
+      const args = manager({ ...base, mediaDestination: 'flight 01' }).buildStreamingArgs('/dev/video0', 'image/jpeg')
+      assert.ok(args.includes('--media-dir=' + path.join(logpaths.mediaDir, 'flight 01')))
     })
 
     it('passes the transport and the RTP destination', function () {
@@ -855,10 +606,11 @@ describe('Video Functions', function () {
     })
 
     it('gives the argument set of the code before the vision branch for a default configuration', function () {
-      // Same arguments as master; master listed --transport twice, here it is passed once
+      // Same arguments as master plus --media-dir; master listed --transport twice, here it is passed once
       const preBranch = [
         '-u', './python/video-server.py', '--video=/dev/video0', '--height=720', '--width=1280', '--format=image/jpeg',
-        '--bitrate=1100', '--rotation=0', '--fps=30', '--transport=RTSP', '--udp=0', '--compression=H264'
+        '--bitrate=1100', '--rotation=0', '--fps=30', '--transport=RTSP', '--udp=0', '--compression=H264',
+        '--media-dir=' + logpaths.mediaDir
       ]
       const defaults = { ...base, streamWidth: null, streamHeight: null, streamFps: null }
       assert.deepEqual(manager(defaults).buildStreamingArgs('/dev/video0', 'image/jpeg'), preBranch)

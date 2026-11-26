@@ -1,6 +1,6 @@
 # Video
 
-How Rpanion-server handles one camera: the persistent GStreamer pipeline, the Video page, the onboard vision buffer, the MAVLink camera and the contract between Node and `python/video-server.py`.
+How Rpanion-server handles one camera: the persistent GStreamer pipeline with photos, recording and stream on/off, the Video page, the onboard vision buffer, the MAVLink camera and the contract between Node and `python/video-server.py`.
 
 Contents:
 
@@ -20,23 +20,28 @@ Contents:
 | Module | Content |
 |---|---|
 | `branches.py` | branch descriptions, attach and detach on the `tee`, rate gates, keyframe gate |
-| `control.py` | `Producer`: pipeline, bus handling, valves, status lines, vision ring |
+| `commands.py` | parsing of stdin and control-socket commands, replies, command queue |
+| `control.py` | `Producer`: pipeline, bus handling, valves, commands, status lines, vision ring |
 | `decoders.py` | decoder choice for encoded sources |
 | `encoders.py` | encoder choice |
+| `geotag.py` | EXIF GPS tags, also used by `python/photovideo.py`; `piexif` is optional |
+| `photo.py` | photo requests and the JPEG writer thread |
 | `status.py` | `VISION` and `STREAM` status lines |
 
 ```
 source -> [jpegdec] -> tee -+- stream: queue -> valve -> videorate -> scale -> encoder -> udpsink
                             |                                                     |
                             |                                    RTSP relay or RTP out
-                            +- record: queue -> muxer -> file
+                            +- record: queue -> muxer -> file (attached on `record start`)
+                            +- photo: probe -> queue -> jpegenc -> appsink -> JPEG file
                             +- vision: queue -> valve -> videorate -> scale -> appsink -> ring in /dev/shm
 ```
 
 ### Branches
 
 - **Stream:** `queue leaky` -> `valve` -> `videorate drop-only` -> `videoconvertscale` (when the stream size differs from the camera mode) -> `videoflip` (when rotated) -> `clockoverlay` (optional) -> encoder -> `udpsink`. For RTSP, the `udpsink` feeds a local relay (`RelayFactory`), so the RTSP server never opens the camera. The valve is open while at least one RTSP client is connected, while the transport is RTP, or while recording.
-- **Record:** takes the encoded stream, so the recording has the stream's resolution and bitrate. The queue is `leaky=downstream` and holds 5 s, so a slow SD card loses part of the recording and not the live picture. Free disk space is checked every 5 s and the branch is stopped below the minimum.
+- **Record:** takes the encoded stream, so the recording has the stream's resolution and bitrate. The branch is attached on `record start` (or at process start with `--record`) and detached on `record stop`, while the pipeline keeps running. The queue is `leaky=downstream` and holds 5 s, so a slow SD card loses part of the recording and not the live picture. Free disk space is checked every 5 s and the branch is stopped below the minimum. See [Photos, recording and stream on/off](#photos-recording-and-stream-onoff).
+- **Photo:** `tee` -> pad probe -> `queue` -> `videoconvert` -> `jpegenc` -> `appsink`. The probe lets exactly one buffer through per request; the request counter is decremented in the streaming thread, because opening a valve from another thread could pass zero or two frames. The `queue` keeps `jpegenc` from blocking the `tee`. Photos are rotated like the other branches (`videoflip` on the full frame, once per photo).
 - **Vision:** `queue leaky` -> `valve` -> `videorate drop-only` -> `videoconvertscale` -> `videoflip` (when rotated) -> caps with `pixel-aspect-ratio=1/1` -> `appsink sync=false drop=true max-buffers=1` -> `RingWriter`. The valve is open while at least one reader is registered on the control socket. With no reader the branch costs no CPU.
 - **Keyframes:** a keyframe is forced when the stream valve opens and for every new RTSP client. Encoded IP camera streams cannot be forced; a new client starts at the camera's next keyframe, so start time depends on the camera's GOP.
 - **Frame timestamps:** `capture_ns` is the pipeline `base_time` plus the buffer PTS, read in the `appsink`. The pipeline clock is `CLOCK_MONOTONIC`; for `v4l2src` and `libcamerasrc` the PTS is the driver timestamp. `videorate` is used only with `drop-only=true`, which keeps the original PTS; without it `videorate` moves timestamps onto an even grid with up to about 100 ms error. For IP cameras the PTS is the packet arrival time in `rtspsrc`, so `capture_ns` is late by the camera and network delay.
@@ -69,16 +74,44 @@ IP camera -> depay -> parse -> tee -+- unchanged -> RTSP to the ground station
 
   | Codec | Order |
   |---|---|
-  | H.265 | `v4l2slh265dec`, `nvv4l2decoder`, `vah265dec`, `avdec_h265`, `libde265dec` |
+  | H.265 | `nvv4l2decoder`, `vah265dec`, `avdec_h265`, `v4l2slh265dec`, `libde265dec` |
   | H.264 | `v4l2slh264dec`, `v4l2h264dec`, `nvv4l2decoder`, `vah264dec`, `avdec_h264`, `openh264dec` |
 
-  With no decoder available, the status reports `no decoder for H.265` and the stream keeps running. The chosen decoder appears in the status and in the camera info. The Jetson and VA-API entries come from the GStreamer documentation and are untested on that hardware.
+  `avdec_h265` comes before `v4l2slh265dec`, see decision "IP camera decoder". With no decoder available, the status reports `no decoder for H.265` and the stream keeps running. The chosen decoder appears in the status and in the camera info. The Jetson and VA-API entries come from the GStreamer documentation and are untested on that hardware.
 - Each entry has its own elements after the decoder: `nvv4l2decoder ! nvvidconv ! video/x-raw`, `vah26xdec` with system-memory caps, no extras for the others.
 - A decoder error before the first decoded frame (unsupported profile such as 4:4:4 or 10-bit, failed negotiation) rebuilds the vision branch with the next decoder of the list while the valve is closed. After the first frame, damaged data is handled as described in "Process safeguards".
+- The photo branch of an IP camera has its own decoder (same choice, keyframe gate), attached on request and detached 2 s after the last photo. A decoder error before its first frame replaces the decoder with the next one of the list; with none left the photo fails with `no decoder for H.265`. The decoder of the vision branch is not shared, so a failure in one branch does not rebuild the other, at the price of decoding twice while a photo is taken. A photo from an IP camera waits for the camera's next keyframe plus decoder start, at most 10 s.
 - `avdec_h264` needs `gstreamer1.0-libav`, which `deploy/install_common_libraries.sh` installs.
 - The camera has no second stream, so the buffer decodes the main stream at the camera's full frame rate; lowering the buffer rate does not lower decoding cost. See decision "IP camera decoder" for measured numbers.
 - After the first `register`, the decoder waits for a keyframe. With a camera GOP of 2-4 s the first `read(timeout=1.0)` returns `None`. Set a short GOP (1 s or less) in the camera.
 - The producer measures the real frame rate of the stream after start and fits the vision branch rate to the nearest divisor (the higher one on a tie). The change is reported in the `note` of the `VISION` line.
+
+## Photos, recording and stream on/off
+
+The pipeline serves all three beside each other; none of them restarts it. Node sends one command per line on stdin of `video-server.py` (see [Commands on stdin](#commands-on-stdin)); the control socket accepts `record` only.
+
+### Photos
+
+- The first frame after the request is taken, rotated, converted, encoded with `jpegenc` and written. Every source takes the same path, MJPEG cameras included, so there is one code path; the cost is 10-20 ms per photo.
+- USB, CSI and `testsrc` sources: the `photo` branch is attached at start. At most two frames are in the branch at once. `ph_guard` in front of the queue copies the frame to system memory (once per photo, in the `tee` thread), so the source buffer (`v4l2src` mmap, `libcamerasrc` dmabuf) returns to the pool without waiting for `jpegenc`. NVMM buffers (Jetson) are not copied. The MJPEG gate passes frames while a request is pending.
+- A writer thread saves the file, so a slow card does not stall the branch: first a hidden `.RPN...jpg.part`, then the geotag, then a rename, so an interrupted write leaves no truncated JPEG. Names are `RPN%Y%m%d_%H%M%S_<ms>.jpg`.
+- Free space in the target directory is checked before each photo, with the same minimum as for recording (200 MB). No frame within 5 s gives `Photo failed: no frame within 5 s`.
+- Geotag: Node passes the position in the command. The producer does not read `/tmp/rpanion_gps.json`; only `python/photovideo.py` still does. `geotag.py` needs `piexif`; without it the photo is saved untagged and a message goes to stderr.
+- At SIGTERM, pending photos and photos in the branch fail with `Photo failed: shutting down`; photos already in the writer are saved and answered before exit (up to 2 s).
+
+### Recording
+
+- `record start` attaches the record branch to the encoder `tee` and forces a keyframe. A second `record start` is refused and does not touch the running recording.
+- `record stop` answers when the trailer is written (up to 3 s). A recording through which no frame passed is deleted and answered with `Recording stop failed: no frames recorded`.
+- Stops without a command (disk space, write error, SIGTERM) print `Recording stopped (<reason>) - live stream continues.`
+- From the control socket, the directory is `--media-dir`, else the `--record` directory, else the error `no directory`. Socket recordings print `Recording started to` and `Recording saved to` as well, so Node refreshes the media list. Commands rejected on the socket print nothing.
+- With `--transport off` the stream branch and encoder exist, and the output valve opens only while recording.
+
+### Stream on/off
+
+- `stream off` closes the valve at the start of the stream branch and keeps the encoder valve closed whatever the RTSP clients do, unless a recording runs (the encoder then feeds only the recording). RTSP clients stay connected and get no frames; RTP output stops.
+- `stream on` opens the valve, forces a keyframe and a keyframe gate behind the valve drops delta frames until it.
+- `STREAM.streaming` is true when the transport is not `off` and no `stream off` is in force. Node keeps the state: it resends `stream off` after a process restart, and a start from the page turns the stream on.
 
 ## Video page
 
@@ -87,8 +120,8 @@ Sections of the page, in order:
 1. **Camera**
    - Video Device;
    - RTSP Source URL (IP camera);
-   - Camera Mode: every mode of the camera as `WxH format (max N fps)`, chosen by hand;
-   - Framerate: rates the mode supports;
+   - Camera Mode: every mode of the camera as `WxH format (max N fps)`. When nothing is saved, MJPEG 1280x720 is selected if the camera offers it, otherwise the first mode;
+   - Framerate: rates the mode supports; the preselected mode starts at its highest rate;
    - Rotation.
 2. **Stream, Recording and Photos**
    - Streaming Mode: Off, RTSP or RTP. With Off the camera runs for the buffer, photos and recordings and no picture is sent;
@@ -110,7 +143,7 @@ Sections of the page, in order:
    - status table: state, readers, measured frame rate, decoder (IP camera), error, note, path `/dev/shm/rpanion-vision`.
 4. **MAVLink Video Streaming Service**, see [MAVLink camera](#mavlink-camera).
 
-Buttons: Start Camera and Stop Camera; while running Take Photo and Start or Stop Recording. A banner shows an automatic restart (attempt number and delay) and the software encoder fallback.
+There is no camera mode switch: photos and recordings use the running pipeline. Buttons: Start Camera and Stop Camera; while the camera runs Take Photo, Start or Stop Recording and, with a transport other than Off, Stop Stream or Start Stream. The photo and recording buttons are always shown while the camera runs. Failure lines from the camera process (`Photo failed: ...`, `Recording start failed: ...`) appear as errors on the page. A banner shows an automatic restart (attempt number and delay) and the software encoder fallback.
 
 Validation, in the backend and in the page with the same rules:
 
@@ -158,9 +191,19 @@ Header field `data_type` (u32 at offset 48 of the global header, `0` = image) na
 
 ## MAVLink camera
 
-With "Enable camera heartbeats" on, Node sends camera heartbeats as component 100 (`MAV_COMP_ID_CAMERA`) and answers the MAVLink camera protocol: `CAMERA_INFORMATION`, `CAMERA_SETTINGS` and `VIDEO_STREAM_INFORMATION` (sent at camera start and on request), storage and capture status, `MAV_CMD_IMAGE_START_CAPTURE`, `MAV_CMD_VIDEO_START_CAPTURE`, `MAV_CMD_VIDEO_START_STREAMING` and `MAV_CMD_VIDEO_STOP_STREAMING`, `MAV_CMD_SET_CAMERA_MODE` and `MAV_CMD_DO_DIGICAM_CONTROL`. QGroundControl reads the stream address from `VIDEO_STREAM_INFORMATION`.
+With "Enable camera heartbeats" on, Node sends camera heartbeats as component 100 (`MAV_COMP_ID_CAMERA`) and answers the MAVLink camera protocol: `CAMERA_INFORMATION`, `CAMERA_SETTINGS` and `VIDEO_STREAM_INFORMATION` (sent at camera start and on request), storage and capture status, `MAV_CMD_IMAGE_START_CAPTURE`, `MAV_CMD_VIDEO_START_CAPTURE`, `MAV_CMD_VIDEO_STOP_CAPTURE`, `MAV_CMD_VIDEO_START_STREAMING`, `MAV_CMD_VIDEO_STOP_STREAMING`, `MAV_CMD_SET_CAMERA_MODE` and `MAV_CMD_DO_DIGICAM_CONTROL`. QGroundControl reads the stream address from `VIDEO_STREAM_INFORMATION`.
 
-Photos and recordings through MAVLink are handled as in upstream Rpanion: they run in their own camera modes (`python/photovideo.py`), and a command that needs another mode stops the stream and starts that mode first (the command is answered `IN_PROGRESS` meanwhile). The Photo and Video Recording settings sit in the MAVLink section of the page. The persistent pipeline does not take photos.
+Photos and recordings run in the pipeline beside the stream, so no command switches processes:
+
+- `CAMERA_INFORMATION.flags` carry `CAPTURE_IMAGE`, `CAPTURE_VIDEO`, `HAS_VIDEO_STREAM`, `HAS_MODES`, `CAN_CAPTURE_IMAGE_IN_VIDEO_MODE` and `CAN_CAPTURE_VIDEO_IN_IMAGE_MODE`; the last three tell the autopilot and the GCS that both work at once. `resolutionH` and `resolutionV` are the camera mode.
+- `SET_CAMERA_MODE` stores the reported mode (image or video, saved in `camera.mavMode`) and acknowledges. `CAMERA_SETTINGS` reports that stored mode, not the recording state, otherwise QGroundControl would undo the user's choice.
+- `IMAGE_START_CAPTURE` and `DO_DIGICAM_CONTROL` write `photo` to stdin and are acknowledged (`ACCEPTED`) when the command is written. `CAMERA_TRIGGER` and `CAMERA_IMAGE_CAPTURED` (`capture_result` 1, `image_index` rising only on success) follow `Photo saved to`. After `Photo failed:` or when the process exits, `CAMERA_IMAGE_CAPTURED` carries `capture_result` 0 and `image_index` -1. The position in `CAMERA_IMAGE_CAPTURED` is the one sent with the command. Replies return in request order, except immediate rejections (for example 16 photos pending); the positions of two photos taken in the same moment may then swap, the geotag in the file stays correct.
+- Photo requests are a FIFO queue per process.
+- `VIDEO_START_CAPTURE` sends `record start`, `VIDEO_STOP_CAPTURE` always sends `record stop`. The recording toggle counts a sent command as the state until the reply arrives.
+- `VIDEO_STOP_STREAMING` sends `stream off` and `VIDEO_START_STREAMING` sends `stream on`; when the pipeline is not running, `VIDEO_START_STREAMING` starts it. Recording, photos and the vision buffer keep running. `VIDEO_STREAM_INFORMATION.flags` has `RUNNING` only while the stream is on.
+- A command that needs the pipeline while it is not running starts it with the saved (or default) settings and is answered `IN_PROGRESS` meanwhile. While a start is in progress (page, boot), the command waits for it; if the start fails it is answered `TEMPORARILY_REJECTED`, or `FAILED` when the command started the camera itself. During an automatic restart the command gets `TEMPORARILY_REJECTED`.
+
+Settings for photos and recordings (destination, Record on Start) are in the Stream, Recording and Photos section of the page. Locally saved files appear on the Flight Logs and Media page. With ArduPilot, `CAMn_TYPE=6` (MAVLinkCamV2) lets the autopilot trigger photos and recording.
 
 The vision buffer is not exposed over MAVLink.
 
@@ -181,15 +224,47 @@ The vision buffer is not exposed over MAVLink.
 | `--encoder` | `auto`, `software` | `auto` | `software` forces x264 or x265 |
 | `--rtsp-port` | int | 8554 | RTSP server port |
 | `--record` | directory | none | record from start (Record on Start) |
+| `--media-dir` | directory | none | media directory of Node; target of `record start` from the control socket when no directory is given |
 
 `--videosource`, `--height`, `--width`, `--fps`, `--bitrate`, `--format`, `--compression`, `--rotation`, `--udp`, `--timestamp` and `--multirtsp` keep their upstream meaning.
 
 ### Output on stdout
 
 - every second, when `--vision` is set, one line `VISION {"active": bool, "readers": int, "fps": float, "width": int, "height": int, "format": str, "decoder": str|null, "error": str|null, "note": str|null}`. `note` is information (for example the buffer rate fitted to the camera), not an error. Node does not log these lines;
-- every second `STREAM {"clients": int, "encoder": str, "fallback": bool, "recording": bool}`;
+- every second `STREAM {"clients": int, "encoder": str, "fallback": bool, "recording": bool, "streaming": bool}`; `streaming` is false with transport `off` or after `stream off`;
 - `ENCODER_FAILED <description>` followed by exit code 3, see "Encoder fallback";
-- `Photo saved to <path>`, `Recording started to <path>`, `Recording saved to <path>`, parsed by `server/videostream.js`.
+- one reply line per stdin command, see [Replies](#replies).
+
+### Commands on stdin
+
+One line per command. Lines longer than 4096 bytes are refused. EOF on stdin disables commands only; the producer keeps running. Commands from stdin and from the control socket go into one queue handled in the GLib loop.
+
+| Command | Meaning |
+|---|---|
+| `photo <lat> <lon> <alt_msl> <directory>` | take a photo; degrees and metres (MSL), each number may be `nan`; the directory is the rest of the line and may contain spaces |
+| `record start <directory>` | start recording into the directory |
+| `record start` | start recording into the `--media-dir` directory |
+| `record stop` | stop recording |
+| `stream off`, `stream on` | stop and resume sending the stream (RTSP and RTP) regardless of RTSP clients; recording, photos and the vision buffer keep running |
+
+A position has no fix when `lat` or `lon` is `nan`; an unknown altitude leaves out the altitude tags.
+
+### Replies
+
+One line per command on stdout. The path and the reason are the rest of the line and may contain spaces.
+
+| Line | Meaning |
+|---|---|
+| `Photo saved to <path>` | photo written |
+| `Recording started to <path>` | recording started |
+| `Recording saved to <path>` | recording finished, trailer written |
+| `Stream on`, `Stream off` | stream state changed |
+| `Photo failed: <reason>` | for example `free disk space below the minimum`, `no frame within 5 s`, `no decoder for H.265`, `shutting down` |
+| `Recording start failed: <reason>` | for example `already recording to <path>`, `previous recording is being finalized`, `free disk space below the minimum`, `no stream branch` |
+| `Recording stop failed: <reason>` | `not recording`, `no frames recorded`, `trailer not written ...` |
+| `Command failed: <reason>` | unknown or incomplete command, line over 4096 bytes |
+
+These lines are command results, not process errors. `server/videostream.js` shows them on the page (`camera:failure`) and does not store them as the process's `lastError`, except `Recording stop failed: not recording`, which is ignored.
 
 ### Control socket
 
@@ -199,20 +274,23 @@ The vision buffer is not exposed over MAVLink.
 |---|---|
 | `{"op": "register"}` | `{"ok": true, "proto": [major, minor], "info": {...}}`; the connection stays open, counts as a reader and receives one byte (`F`) per written frame |
 | `{"op": "status"}` | the `VISION` status; `readers` is filled in if missing; connection closed |
-| `{"op": "record", "action": "start"\|"stop"}` | `{"ok": true, ...}`; the producer of this version does not register a handler and answers `{"ok": false, "error": "recording not supported"}` |
+| `{"op": "record", "action": "start"\|"stop"}` | `{"ok": true, "path": ...}` or `{"ok": false, "error": ...}`; `stop` answers at once and the trailer is written up to 3 s later |
 
-An unknown operation gets `{"ok": false, "error": ...}`. A connection that sends nothing for 5 s is closed. Callbacks of the producer run in the socket thread and hand work to the GLib loop (`GLib.idle_add`), waiting at most 2 s for the result.
+The control socket has no photo operation. An unknown operation gets `{"ok": false, "error": ...}`. A connection that sends nothing for 5 s is closed. Callbacks of the producer run in the socket thread and hand work to the GLib loop (`GLib.idle_add`), waiting at most 2 s for the result. When the loop does not answer in 2 s, a command that has not started is removed from the queue (it never runs later) and the socket gets a timeout error.
 
 The protocol minor version is 1. Changes that add to the protocol raise the minor version. The minor version went from 0 to 1 with the `data_type` field and with the removal of an operation that nothing used, a subscriber count reported to the producer. A change that breaks readers raises the major version, which stays 1.
 
 ### Settings (`settings-store`)
 
 - `camera.visionBuffer`: `{ "enabled": false, "width": 640, "height": 360, "fps": 15, "pixelFormat": "NV12" }`. A disabled buffer creates no branch and no files in `/dev/shm`. With rotation by 90 or 270 degrees, width and height are swapped.
+- `camera.mavMode`: `"image"` or `"video"`, the mode reported over MAVLink.
 - `camera.videoSettings` adds `streamWidth`, `streamHeight` (`null` = camera mode), `streamFps` (`null` = camera rate) and `transport` (`"off"`, `"RTSP"` or `"RTP"`). Saved settings with `useUDP` read as `"RTP"` when true and `"RTSP"` when false. `recordLocally` keeps its name; the page calls it Record on Start.
 
 ### API and socket.io
 
 - `POST /api/camera/start` takes `transport`, `streamWidth`, `streamHeight`, `streamFps`, `visionEnabled`, `visionWidth`, `visionHeight`, `visionFps` and `visionFormat`. A validation error returns 422.
+- `POST /api/camera/stream` takes `{"on": boolean}` and sends `stream on` or `stream off`; the camera keeps running. It returns 400 when the camera is not running, the transport is `off` or `on` is not a boolean, and 500 when the command cannot be written. The state is `streaming` in `CameraPipelineStatus`.
+- `POST /api/capturestillphoto` and the recording toggle write `photo` and `record start|stop` to the process. They are available while the pipeline runs. `/api/camera/still_devices` does not exist.
 - `GET /api/videodevices` adds `visionSettings`, an extended `streamSelection` and `encoders: {"H264": "hardware"|"software"|null, "H265": ...}`.
 - socket.io every second: `VisionBufferStatus` (the `VISION` object plus `enabled`) and `CameraPipelineStatus` (the `STREAM` object plus `restarts`, `lastError`, `restarting`, `restartInMs`).
 
@@ -230,6 +308,7 @@ One process serves the stream, the recording and the buffer, so each failure has
 | Slow or full SD card while recording | the record queue is `leaky` with 5 s capacity; the disk space check and branch detaching stop the recording and keep the stream |
 | Damaged data from an IP camera | decoders run with `max-errors=-1`; a frame flagged corrupted is dropped together with all frames up to the next keyframe; the ring gets a gap, not garbage |
 | Fatal error | Node restarts the process after 1, 2, 4 s up to 30 s; the delay resets after 60 s of stable running; the status shows "restart (n)" and the last error. An exit during the first start still returns an error to the page, so a wrong configuration does not loop. `ENCODER_FAILED` restarts with the software encoder. The producer also exits for a restart when no source buffer arrives for 5 s while PLAYING |
+| SIGTERM with photos or a recording pending | pending and in-branch photos get `Photo failed: shutting down`; photos in the writer thread are saved and answered (up to 2 s); the loop exit counts from the time `record stop` has left (its 3 s plus 0.3 s for NULL), not from a fixed 2.3 s; the whole shutdown fits in 4 s |
 | New process starts before the old one releases the camera | `stopCamera()` waits for the exit (SIGKILL after 5 s); the PID file covers a process left from an earlier run. The producer finishes recording, closes the control socket and sets NULL within 4 s |
 
 A fatal error in a branch that the safeguards above do not catch stops the stream for the time of the restart, 1-2 s.
@@ -244,7 +323,18 @@ Related limits:
 
 ### Camera mode of USB cameras
 
-1080p MJPEG gives about 8 fps with 116 ms delivery latency on a CM5 and the link and CPU do not allow it. Use 1280x720 or 640x480 MJPEG. The page does not choose a mode and does not suggest one.
+1080p MJPEG gives about 8 fps with 116 ms delivery latency on a CM5 and the link and CPU do not allow it. When nothing is saved, the page and the MAVLink start select MJPEG 1280x720 at its highest rate if the camera offers it, otherwise the first mode. Photos follow the camera mode.
+
+Measured on a CM5 with a USB camera that delivered about 8.6 fps in low light in every 30 fps mode, so the differences are CPU cost, not bandwidth. Producer CPU in % of one core (vision reader only / RTSP only / both), p50 latency:
+
+| Mode | CPU | Latency |
+|---|---|---|
+| MJPEG 1280x720 | 11.5 / 19.4 / 28.3 | 130 ms |
+| MJPEG 640x480 | 2.1 / 6.3 / 8.3 | 119 ms |
+| MJPEG 640x360 | 1.8 / 5.1 / 6.4 | 118 ms |
+| YUYV 1280x720 (10 fps at most) | 7.6 / 29.5 / 35.1 | 108 ms |
+
+1280x720 was chosen although it costs more CPU than 640x480; the user can pick any mode.
 
 ### Ring of three slots
 
@@ -252,7 +342,11 @@ A reader that copies a frame in less than two frame periods never meets the writ
 
 ### IP camera decoder
 
-The decoder is chosen at start, hardware first. Measured on a CM5 (H.265, 30 fps, conversion to NV12, synthetic picture): at 1280x720 the hardware decoder uses 12.9 ms of CPU per frame (about 39 % of a core) and the software `libde265dec` 15.3 ms; at 640x360 3.6 ms against 4.1 ms. Hardware saves only about 15 %, because the CPU still reads the decoded frame from decoder memory. Hosts with no hardware decoder use software decoding. H.264 on a Pi 5 is decoded in software only. The cost occurs only while a reader is registered.
+The decoder is chosen at start from the list in [IP camera decoder](#ip-camera-decoder). For H.265, `avdec_h265` comes before `v4l2slh265dec`. Measured on a Pi 5 (H.265, 30 fps, 1280x720): `avdec_h265` uses 7.5 ms of CPU per frame and passed no damaged frame in the corrupted-data test; `v4l2slh265dec` uses 13.2 ms per frame and passed one damaged frame; `libde265dec` uses 13.5 ms per frame and leaves gaps in the picture. The Pi 5 hardware decoder does not save CPU, because the CPU still reads the decoded frame from decoder memory. `nvv4l2decoder` (Jetson) and `vah265dec` (VA-API) stay before `avdec_h265`. H.264 on a Pi 5 is decoded in software only. The cost occurs only while a reader or a photo needs the decoder.
+
+### Photos through `jpegenc`
+
+Photos are always encoded with `jpegenc`, MJPEG cameras included. One path serves every source; 10-20 ms per photo does not matter at a few photos per second.
 
 ### Other decisions
 
@@ -260,6 +354,7 @@ The decoder is chosen at start, hardware first. Measured on a CM5 (H.265, 30 fps
 - The stream resolution and rate are separate from the camera mode; the buffer may need a higher camera mode than the stream.
 - Access goes through group `video`, which `rpanion` and `pi` belong to, so the systemd unit is unchanged.
 - `video-server.py` changes stay small; the pipeline code is in `python/pipeline/`.
+- `python/photovideo.py` is no longer started by Node; it stays until it is removed in a later commit and imports `pipeline.geotag`.
 
 ## Development
 

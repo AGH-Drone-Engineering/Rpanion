@@ -35,7 +35,7 @@ function videoData(over = {}) {
     { value: 'rtspsourceh264', label: 'RTSP Source (H.264)', caps: [rtspCap] }
   ]
   return {
-    devices, networkInterfaces: ['10.0.0.5'], active: false, cameraMode: 'streaming', streamAddresses: [],
+    devices, networkInterfaces: ['10.0.0.5'], active: false, streamAddresses: [],
     selectedTransport: 'RTSP', selectedUseUDPIP: '127.0.0.1', selectedUseUDPPort: 5600,
     visionSettings: { enabled: true, width: 640, height: 360, fps: 15, pixelFormat: 'NV12' },
     encoders: { H264: 'software', H265: 'software' },
@@ -47,23 +47,24 @@ function videoData(over = {}) {
       selectedDevice: devices[0], selectedCap: caps[0], selectedFps: 30, selectedBitrate: 1100, selectedRotation: { value: 0 },
       compression: 'H264', transport: 'RTSP', streamWidth: null, streamHeight: null, streamFps: null
     },
-    videoRecordSelection: null,
     ...over
   }
 }
 
 let startBody = null
+let posts = []
 
-function stubFetch(data) {
+function stubFetch(data, failing = {}) {
   vi.stubGlobal('fetch', vi.fn((url, opts) => {
     let body = {}
     if (url === '/api/videodevices') body = data
-    else if (url === '/api/camera/still_devices') body = { devices: [], capabilities: { cv2: true } }
     else if (url === '/api/approot') body = { appRoot: '/app', mediaRoot: '/media' }
     else if (url === '/api/camera/start') {
       startBody = JSON.parse(opts.body)
       body = { active: true, addresses: [], error: null }
-    }
+    } else if (url === '/api/camera/stop') body = { active: false, error: null }
+    else if (failing[url]) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: failing[url] }) })
+    if (opts && opts.method === 'POST') posts.push(url)
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) })
   }))
 }
@@ -89,6 +90,7 @@ function change(el, value) {
 
 beforeEach(() => {
   startBody = null
+  posts = []
   localStorage.setItem('token', JSON.stringify({ token: 'abc' }))
 })
 
@@ -97,7 +99,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('video page, Streaming mode', () => {
+describe('video page', () => {
   test('shows the four sections in order', async () => {
     stubFetch(videoData())
     const { div } = await renderPage()
@@ -118,6 +120,27 @@ describe('video page, Streaming mode', () => {
     expect(options(labelled(div, 'Streaming Mode'))).toEqual(['Off', 'RTSP', 'RTP'])
     expect(options(labelled(div, 'Compression'))).toEqual(['H.264', 'H.265 (software)'])
     expect(labelled(div, 'Record on Start')).not.toBeNull()
+  })
+
+  test('selects MJPEG 1280x720 at 30 fps when nothing is saved', async () => {
+    const data = videoData()
+    data.devices[0].caps = [caps[1], caps[0]]
+    data.streamingSelection = { selectedDevice: null, selectedCap: null, selectedFps: null, selectedBitrate: 1100, selectedRotation: { value: 0 } }
+    stubFetch(data)
+    const { div } = await renderPage()
+    expect(labelled(div, 'Camera Mode').value).toBe('1280x720ximage/jpeg')
+    const start = [...div.querySelectorAll('button')].find(b => b.textContent === 'Start Camera')
+    await act(async () => { start.click() })
+    expect(startBody).toMatchObject({ width: 1280, height: 720, fps: 30 })
+  })
+
+  test('selects the first mode when nothing is saved and there is no MJPEG 1280x720', async () => {
+    const data = videoData()
+    data.devices[0].caps = [caps[1]]
+    data.streamingSelection = { selectedDevice: null, selectedCap: null, selectedFps: null, selectedBitrate: 1100, selectedRotation: { value: 0 } }
+    stubFetch(data)
+    const { div } = await renderPage()
+    expect(labelled(div, 'Camera Mode').value).toBe('640x480xx-raw')
   })
 
   test('hides the vision options while the output is disabled', async () => {
@@ -155,7 +178,7 @@ describe('video page, Streaming mode', () => {
     const start = [...div.querySelectorAll('button')].find(b => b.textContent === 'Start Camera')
     await act(async () => { start.click() })
     expect(startBody).toMatchObject({
-      cameraMode: 'streaming', transport: 'RTSP', width: 1280, height: 720, fps: 30,
+      transport: 'RTSP', width: 1280, height: 720, fps: 30,
       streamWidth: null, streamHeight: null, streamFps: 10,
       visionEnabled: true, visionWidth: 320, visionHeight: 180, visionFps: 15, visionFormat: 'NV12'
     })
@@ -246,5 +269,191 @@ describe('video page, Streaming mode', () => {
     const { div } = await renderPage()
     const h265 = [...labelled(div, 'Compression').querySelectorAll('option')].find(o => o.value === 'H265')
     expect(h265.disabled).toBe(true)
+  })
+})
+
+const button = (div, text) => [...div.querySelectorAll('button')].find(b => b.textContent === text)
+
+describe('video page, photos and recording', () => {
+  test('has no camera mode radio, photo settings or OpenCV warning', async () => {
+    stubFetch(videoData())
+    const { div } = await renderPage()
+    expect(div.querySelectorAll('input[type=radio]').length).toBe(0)
+    expect(div.textContent).not.toContain('Photo Device')
+    expect(div.textContent).not.toContain('OpenCV')
+    expect(div.textContent).not.toContain('Video Recording')
+    expect(fetch.mock.calls.some(([url]) => url === '/api/camera/still_devices')).toBe(false)
+  })
+
+  test('lists the RTSP sources as camera devices', async () => {
+    stubFetch(videoData())
+    const { div } = await renderPage()
+    expect(options(labelled(div, 'Video Device'))).toEqual(['USB cam', 'RTSP Source (H.264)'])
+  })
+
+  test('shows Take Photo and Start Recording only while the camera is active', async () => {
+    stubFetch(videoData())
+    const { div } = await renderPage()
+    expect(button(div, 'Take Photo')).toBeUndefined()
+    expect(button(div, 'Start Recording')).toBeUndefined()
+    expect(button(div, 'Start Camera')).toBeDefined()
+
+    await act(async () => { button(div, 'Start Camera').click() })
+    expect(button(div, 'Take Photo')).toBeDefined()
+    expect(button(div, 'Start Recording')).toBeDefined()
+    expect(button(div, 'Stop Camera')).toBeDefined()
+  })
+
+  test('shows both buttons for a camera that is already running, with the transport off', async () => {
+    stubFetch(videoData({ active: true, selectedTransport: 'off' }))
+    const { div } = await renderPage()
+    expect(button(div, 'Take Photo')).toBeDefined()
+    expect(button(div, 'Start Recording')).toBeDefined()
+  })
+
+  test('shows the stream button only for an active camera with an RTSP or RTP transport', async () => {
+    stubFetch(videoData())
+    let { div } = await renderPage()
+    expect(button(div, 'Stop Stream')).toBeUndefined()
+    await act(async () => { button(div, 'Start Camera').click() })
+    expect(button(div, 'Stop Stream')).toBeDefined()
+
+    stubFetch(videoData({ active: true, selectedTransport: 'RTP' }))
+    ;({ div } = await renderPage())
+    expect(button(div, 'Stop Stream')).toBeDefined()
+
+    stubFetch(videoData({ active: true, selectedTransport: 'off' }))
+    ;({ div } = await renderPage())
+    expect(button(div, 'Stop Stream')).toBeUndefined()
+    expect(button(div, 'Start Stream')).toBeUndefined()
+  })
+
+  test('the stream button label follows the reported streaming state', async () => {
+    stubFetch(videoData({ active: true }))
+    const { div } = await renderPage()
+    const socket = sockets[sockets.length - 1]
+    const status = (streaming) => ({ active: true, clients: 0, recording: false, streaming, restarts: 0, lastError: null, restarting: false })
+    await act(async () => { socket.handlers.CameraPipelineStatus(status(false)) })
+    expect(button(div, 'Start Stream')).toBeDefined()
+    await act(async () => { socket.handlers.CameraPipelineStatus(status(true)) })
+    expect(button(div, 'Stop Stream')).toBeDefined()
+  })
+
+  test('the stream button posts the requested state', async () => {
+    stubFetch(videoData({ active: true }))
+    const { div } = await renderPage()
+    const socket = sockets[sockets.length - 1]
+    await act(async () => { button(div, 'Stop Stream').click() })
+    await act(async () => {})
+    let call = fetch.mock.calls.find(([url]) => url === '/api/camera/stream')
+    expect(JSON.parse(call[1].body)).toEqual({ on: false })
+    await act(async () => {
+      socket.handlers.CameraPipelineStatus({ active: true, clients: 0, recording: false, streaming: false, restarts: 0, lastError: null, restarting: false })
+    })
+    fetch.mockClear()
+    await act(async () => { button(div, 'Start Stream').click() })
+    call = fetch.mock.calls.find(([url]) => url === '/api/camera/stream')
+    expect(JSON.parse(call[1].body)).toEqual({ on: true })
+  })
+
+  test('posts the photo and recording commands', async () => {
+    stubFetch(videoData({ active: true }))
+    const { div } = await renderPage()
+    await act(async () => { button(div, 'Take Photo').click() })
+    await act(async () => { button(div, 'Start Recording').click() })
+    expect(posts.filter(u => u !== '/api/auth')).toEqual(['/api/capturestillphoto', '/api/togglevideorecording'])
+  })
+
+  test('shows the server error of a failed command', async () => {
+    stubFetch(videoData({ active: true }), { '/api/capturestillphoto': 'Media directory is not writable' })
+    const { div } = await renderPage()
+    await act(async () => { button(div, 'Take Photo').click() })
+    await act(async () => {})
+    expect(document.body.textContent).toContain('Media directory is not writable')
+  })
+
+  test('shows a failed photo or recording reported by the camera process', async () => {
+    stubFetch(videoData({ active: true }))
+    await renderPage()
+    const socket = sockets[sockets.length - 1]
+    await act(async () => { socket.handlers['camera:failure']({ message: 'Photo failed: free disk space below the minimum' }) })
+    expect(document.body.textContent).toContain('Photo failed: free disk space below the minimum')
+  })
+
+  test('shows a stream stopped over MAVLink', async () => {
+    stubFetch(videoData({ active: true }))
+    const { div } = await renderPage()
+    const socket = sockets[sockets.length - 1]
+    await act(async () => {
+      socket.handlers.CameraPipelineStatus({ active: true, clients: 1, recording: true, streaming: false, restarts: 0, lastError: null, restarting: false })
+    })
+    expect(div.textContent).toContain('Stream: RTSP, stopped')
+    expect(div.textContent).toContain('Recording')
+  })
+
+  test('the recording button follows the producer status', async () => {
+    stubFetch(videoData({ active: true }))
+    const { div } = await renderPage()
+    const socket = sockets[sockets.length - 1]
+    expect(button(div, 'Start Recording')).toBeDefined()
+    await act(async () => {
+      socket.handlers.CameraPipelineStatus({ active: true, clients: 0, recording: true, restarts: 0, lastError: null, restarting: false })
+    })
+    expect(button(div, 'Stop Recording')).toBeDefined()
+    expect(button(div, 'Start Recording')).toBeUndefined()
+    await act(async () => {
+      socket.handlers.CameraPipelineStatus({ active: true, clients: 0, recording: false, restarts: 0, lastError: null, restarting: false })
+    })
+    expect(button(div, 'Start Recording')).toBeDefined()
+  })
+
+  test('shows a notification for each saved file', async () => {
+    stubFetch(videoData({ active: true }))
+    const { div } = await renderPage()
+    const socket = sockets[sockets.length - 1]
+
+    await act(async () => { socket.handlers['camera:filesaved']({ filename: '/m/RPN1.jpg', kind: 'photo' }) })
+    expect(div.querySelector('.alert').textContent).toContain('Photo saved to /m/RPN1.jpg')
+    expect(div.querySelector('.alert-info')).not.toBeNull()
+
+    await act(async () => { socket.handlers['camera:filesaved']({ filename: '/m/RPN2.mp4', kind: 'recording_started' }) })
+    expect(div.querySelector('.alert').textContent).toContain('Recording started to /m/RPN2.mp4')
+    expect(div.querySelector('.alert-warning')).not.toBeNull()
+    expect(button(div, 'Stop Recording')).toBeDefined()
+
+    await act(async () => { socket.handlers['camera:filesaved']({ filename: '/m/RPN2.mp4', kind: 'recording_saved' }) })
+    expect(div.querySelector('.alert').textContent).toContain('Recording saved to /m/RPN2.mp4')
+    expect(button(div, 'Start Recording')).toBeDefined()
+  })
+
+  test('clears the notification when the camera stops', async () => {
+    stubFetch(videoData({ active: true }))
+    const { div } = await renderPage()
+    const socket = sockets[sockets.length - 1]
+    await act(async () => { socket.handlers['camera:filesaved']({ filename: '/m/RPN1.jpg', kind: 'photo' }) })
+    expect(div.querySelector('.alert')).not.toBeNull()
+    await act(async () => { button(div, 'Stop Camera').click() })
+    expect(div.querySelector('.alert')).toBeNull()
+    expect(button(div, 'Take Photo')).toBeUndefined()
+  })
+
+  test('shows the saved Record on Start setting and the media destination', async () => {
+    const data = videoData()
+    data.streamingSelection.mediaDestination = 'flight_01'
+    data.streamingSelection.recordLocally = true
+    stubFetch(data)
+    const { div } = await renderPage()
+    expect(labelled(div, 'Media Destination').value).toBe('flight_01')
+    expect(labelled(div, 'Record on Start').checked).toBe(true)
+    await act(async () => { button(div, 'Start Camera').click() })
+    expect(startBody).toMatchObject({ mediaDestination: 'flight_01', recordLocally: true })
+    expect(startBody.cameraMode).toBeUndefined()
+  })
+
+  test('shows the connection strings and status for a running camera in every transport', async () => {
+    stubFetch(videoData({ active: true, streamAddresses: ['rtsp://10.0.0.5:8554/devvideo0'] }))
+    const { div } = await renderPage()
+    expect(div.textContent).toContain('rtsp://10.0.0.5:8554/devvideo0')
+    expect(div.textContent).toContain('Not recording')
   })
 })

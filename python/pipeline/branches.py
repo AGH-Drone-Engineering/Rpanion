@@ -1,4 +1,4 @@
-"""Branches behind the source tee: stream, vision and record.
+"""Branches behind the source tee: stream, vision, record and photo.
 
 Each branch is a Gst.Bin linked to a tee request pad and starts with a leaky
 queue, so a stalled branch drops frames instead of blocking the tee. Vision and
@@ -25,6 +25,7 @@ BRANCH_STREAM = "stream"
 BRANCH_STREAM_OUT = "stream_out"
 BRANCH_VISION = "vision"
 BRANCH_RECORD = "record"
+BRANCH_PHOTO = "photo"
 
 RECORD_QUEUE_NS = 5 * Gst.SECOND
 ENCODED_QUEUE_NS = Gst.SECOND
@@ -129,7 +130,8 @@ class FlowGuard(Gst.Element):
     """Always returns OK upstream. A downstream flow error or refused caps is
     posted once as a bus error from this element; later buffers are dropped.
     Delta units after a discontinuity are dropped until the next keyframe
-    (KeyframeGate)."""
+    (KeyframeGate). copy_buffers: pushes a system-memory copy, so the source
+    pool buffer returns at once."""
 
     __gstmetadata__ = ("Rpanion branch guard", "Generic",
                        "Keeps downstream flow errors of a branch from reaching the tee", "Rpanion")
@@ -154,6 +156,7 @@ class FlowGuard(Gst.Element):
         self.failed: Optional[str] = None
         self.gate = KeyframeGate(armed=False)
         self.passed = 0
+        self.copy_buffers = False
 
     def arm_keyframe(self):
         self.gate.arm()
@@ -199,6 +202,8 @@ class FlowGuard(Gst.Element):
     def _chain(self, pad, parent, buf):
         if self.failed is not None or not self.gate.accept(buf):
             return Gst.FlowReturn.OK
+        if self.copy_buffers:
+            buf = buf.copy_deep()
         ret = self.srcpad.push(buf)
         if ret == Gst.FlowReturn.OK:
             self.passed += 1
@@ -231,8 +236,8 @@ def time_queue(name: str, ns: int) -> str:
     return "queue name={0} max-size-buffers=0 max-size-bytes=0 max-size-time={1} leaky=downstream".format(name, ns)
 
 
-def valve(name: str) -> str:
-    return "valve name={0} drop=true drop-mode=forward-sticky-events".format(name)
+def valve(name: str, drop: bool = True) -> str:
+    return "valve name={0} drop={1} drop-mode=forward-sticky-events".format(name, "true" if drop else "false")
 
 
 def pre_rotation(width: int, height: int, rotation: int):
@@ -272,7 +277,8 @@ def payloader(codec: str) -> str:
 
 
 def stream_out_description(st: StreamSpec) -> str:
-    return " ! ".join(["queue name=st_out_queue", payloader(st.codec), st.sink])
+    """valve_out: closed by the stream off command."""
+    return " ! ".join([valve("valve_out", drop=False), "queue name=st_out_queue", payloader(st.codec), st.sink])
 
 
 def udp_sink(host: str, port: int, multicast: bool = False) -> str:
@@ -309,6 +315,29 @@ def vision_tail(vis: VisionSpec, nvmm: bool = False) -> List[str]:
                   vision_caps(vis, vis.width, vis.height, fmt=False)]
     parts.append("appsink name=vis_sink sync=false async=false drop=true max-buffers=1 emit-signals=true")
     return parts
+
+
+def photo_description(src: SourceSpec, rotation: int = 0, decoder=None, inflight: int = 2) -> str:
+    """Full camera frame to JPEG. A probe on the branch sink (raw sources) or on
+    ph_dqueue (encoded sources, decoder attached per photo) passes one frame per request.
+    Raw sources: ph_guard copies the frame in the tee thread (copy_buffers), so no
+    source pool buffer waits for the JPEG encoder.
+
+    decoder: decoders.Decoder for encoded sources.
+    """
+    if src.kind == "encoded":
+        parts = [time_queue("ph_queue", ENCODED_QUEUE_NS), "{0} name=ph_guard".format(GUARD_FACTORY),
+                 decoder.description("ph_dec"), leaky_queue("ph_dqueue", inflight + 1)]
+    else:
+        parts = ["{0} name=ph_guard".format(GUARD_FACTORY), leaky_queue("ph_queue", inflight + 1)]
+    if src.nvmm:
+        parts += ["nvvidconv name=ph_nvconv", "video/x-raw"]
+    parts.append("videoconvert name=ph_convert")
+    if rotation in ROTATIONS:
+        parts.append(ROTATIONS[rotation].replace("videoflip", "videoflip name=ph_flip", 1))
+    parts += ["jpegenc name=ph_enc",
+              "appsink name=ph_sink sync=false async=false emit-signals=true max-buffers=0 drop=false"]
+    return " ! ".join(parts)
 
 
 def vision_description(src: SourceSpec, vis: VisionSpec, decoder=None) -> str:
@@ -381,11 +410,13 @@ def detach(pipeline: Gst.Pipeline, tee: Gst.Element, branch: Gst.Bin, eos_sink: 
     there, since a pipeline whose only sink got EOS posts EOS; the file is
     closed when the branch reaches NULL. The branch is set
     to NULL in a worker thread, so a sink stuck in a write cannot block the
-    main loop. done() runs on the main loop after removal.
+    main loop. done() runs on the main loop after removal; branch.eos_reached
+    is then True when the EOS arrived at eos_sink.
     """
     sinkpad = branch.get_static_pad("sink")
     teepad = sinkpad.get_peer() if sinkpad else None
     state = {"finished": False}
+    branch.eos_reached = False
 
     def finish():
         if state["finished"]:
@@ -415,6 +446,7 @@ def detach(pipeline: Gst.Pipeline, tee: Gst.Element, branch: Gst.Bin, eos_sink: 
 
         def on_event(pad, info):
             if info.get_event().type == Gst.EventType.EOS:
+                branch.eos_reached = True
                 GLib.idle_add(finish)
                 return Gst.PadProbeReturn.DROP
             return Gst.PadProbeReturn.OK
@@ -440,7 +472,7 @@ def detach(pipeline: Gst.Pipeline, tee: Gst.Element, branch: Gst.Bin, eos_sink: 
 
 def branch_of(element: Optional[Gst.Object], pipeline: Gst.Pipeline) -> Optional[str]:
     """Name of the top-level branch bin that contains element, None for source elements."""
-    names = (BRANCH_STREAM, BRANCH_STREAM_OUT, BRANCH_VISION, BRANCH_RECORD)
+    names = (BRANCH_STREAM, BRANCH_STREAM_OUT, BRANCH_VISION, BRANCH_RECORD, BRANCH_PHOTO)
     top = None
     while element is not None and element is not pipeline:
         top = element
@@ -482,6 +514,8 @@ class RateGate:
         self._next = None
         self.passed = 0
         self.dropped = 0
+        # returns True while a frame must pass whatever the rate (pending photo)
+        self.force: Optional[Callable[[], bool]] = None
 
     def set_source_fps(self, fps: Optional[int]):
         self._src_period = Gst.SECOND // fps if fps else 0
@@ -493,7 +527,8 @@ class RateGate:
 
     def probe(self, pad, info):
         rate = self.rate
-        if rate is None:
+        force = self.force
+        if rate is None or (force is not None and force()):
             self.passed += 1
             return Gst.PadProbeReturn.OK
         if rate == 0:

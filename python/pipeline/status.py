@@ -49,8 +49,10 @@ def vision_status(*, active: bool, readers: int, fps: float, width: int, height:
             "note": note}
 
 
-def stream_status(*, clients: int, encoder: str, fallback: bool, recording: bool) -> dict:
-    return {"clients": clients, "encoder": encoder, "fallback": fallback, "recording": recording}
+def stream_status(*, clients: int, encoder: str, fallback: bool, recording: bool, streaming: bool) -> dict:
+    """streaming: the stream is sent (transport not off and no stream off command)."""
+    return {"clients": clients, "encoder": encoder, "fallback": fallback, "recording": recording,
+            "streaming": streaming}
 
 
 def emit(kind: str, status: dict, out=None):
