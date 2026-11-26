@@ -20,7 +20,7 @@ with Drone(calibration="cam.yaml") as d:
 
 ## Before you start
 
-- **Running:** `python3 script.py` in any directory on the drone; the `.deb` provides the package. From a repository checkout: `export PYTHONPATH=packages/rpanion-drone/src:packages/rpanion-vision/src`.
+- **Running:** `python3 script.py` in any directory on the drone.
 - **Units:** metres and radians. Local frame NED (north, east, down) from the EKF origin; yaw clockwise from north. Missions: degrees and metres above home.
 - **One `d.fc` per drone:** the first process that uses `d.fc` holds the lock; another one gets `FcError` with its PID. `d.camera` has no limit.
 - **Autopilot parameters** are set by the user; the facade never sets them and never requests streams:
@@ -33,7 +33,7 @@ with Drone(calibration="cam.yaml") as d:
   | `EXTRA3` | `DISTANCE_SENSOR` | rangefinder as landing target distance |
 
   10 Hz is enough. 4.7 skips `SRn_*` lines in a parameter file without a warning (a firmware update converts stored values). Mission Planner or QGroundControl connected through the router override the rates while connected. Precision landing needs `PLND_*`.
-- **Someone else changes the mode** (RC, GCS): motion commands raise `ControlLost` until the script calls `set_mode`. Reading, `landing_target`, `land`, `rtl` keep working.
+- **Someone else changes the mode** (RC, GCS) after the script took control (its first `set_mode` or motion command): motion commands raise `ControlLost` until the script calls `set_mode`. The connection stays; reading, `landing_target`, `land`, `rtl` keep working. A script may wait for the pilot to switch to GUIDED (`d.fc.state.mode == FlightMode.EXTERNAL`) and then command motion.
 - **Script dies:** the facade does nothing. The drone flies to the last target and hovers in GUIDED until the pilot or GCS takes over. `GUID_TIMEOUT` does not apply (position targets); `FS_GCS_*` reacts only to a GCS heartbeat (system 255).
 - **Security:** no access control; anyone on the drone's network can already send MAVLink through the router.
 
@@ -142,4 +142,5 @@ Sends one `LANDING_TARGET` per call, in any mode; ArduPilot steers to it while l
 - Autopilot: heartbeat from component 1 with `autopilot != INVALID`; multicopters only.
 - `pose_at`: linear interpolation of position, spherical of attitude; autopilot time converted to the Pi clock, history cleared on autopilot restart.
 - Dependencies: `python3-numpy`, `python3-yaml` (calibration), `python3-opencv` (only `gray()`, `bgr()`, `landing_target_pixel`), pymavlink from the `.deb`.
+- From a repository checkout: `export PYTHONPATH=packages/rpanion-drone/src:packages/rpanion-vision/src`.
 - Tests: `npm run testpython` (fake autopilot over UDP).
