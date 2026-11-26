@@ -135,8 +135,12 @@ class LoggerPage extends basePage {
     if (isOpen && this.viewerIndex() === -1) this.closeViewer();
   }
 
+  newestFirst(files) {
+    return [...files].sort((a, b) => b.mtime - a.mtime);
+  }
+
   sortedMedia() {
-    return [...this.state.MediaFiles].sort((a, b) => b.mtime - a.mtime);
+    return this.newestFirst(this.state.MediaFiles);
   }
 
   viewerImages() {
@@ -260,10 +264,10 @@ class LoggerPage extends basePage {
     return "Flight Log and Media Browser";
   }
 
-  // create an html table from a list of logfiles
+  // create an html table from a list of logfiles, newest first
   renderLogTableData(logfilelist, folder) {
     const baseUrl = window.location.origin;
-    return logfilelist.map((log) => {
+    return this.newestFirst(logfilelist).map((log) => {
       return (
         <tr key={log.key}>
           <td><a href={baseUrl + "/logdownload/" + folder + "/" + log.key} download={log.name}>{log.key}</a></td>

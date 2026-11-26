@@ -34,6 +34,7 @@ const media = [
 let fetchMock
 let root
 let fcLogging
+let tlogs = []
 
 function stubFetch () {
   fcLogging = { doLogging: false, recording: false }
@@ -43,7 +44,7 @@ function stubFetch () {
     }
     const bodies = {
       '/api/fclogging': fcLogging,
-      '/api/logfiles': { TlogFiles: [], BinlogFiles: [], KMZlogFiles: [], MediaFiles: media },
+      '/api/logfiles': { TlogFiles: tlogs, BinlogFiles: [], KMZlogFiles: [], MediaFiles: media },
       '/api/terminal/logs': { enabled: true, files: [] },
       '/api/diskinfo': { diskSpaceStatus: '1 GB' },
       '/api/logconversioninfo': { conversionLogStatus: 'N/A', doLogConversion: false }
@@ -69,6 +70,7 @@ async function advance (ms) {
 }
 
 beforeEach(() => {
+  tlogs = []
   fakes.sockets.length = 0
   vi.useFakeTimers()
   stubFetch()
@@ -154,6 +156,19 @@ describe('LoggerPage flight controller logging', () => {
     act(() => fakes.sockets[0].fire('logs:changed', { type: 'telemetry' }))
     await advance(600)
     expect(status(div)).toBe('Status: Recording')
+  })
+})
+
+describe('LoggerPage log tables', () => {
+  test('lists telemetry logs newest first', async () => {
+    tlogs = [
+      { key: 'a/flight1.tlog', name: 'flight1.tlog', size: 1, modified: '1', mtime: Date.UTC(2026, 0, 1, 10) },
+      { key: 'b/flight3.tlog', name: 'flight3.tlog', size: 1, modified: '3', mtime: Date.UTC(2026, 0, 3, 10) },
+      { key: 'a/flight2.tlog', name: 'flight2.tlog', size: 1, modified: '2', mtime: Date.UTC(2026, 0, 2, 10) }
+    ]
+    const div = await renderPage()
+    const names = [...div.querySelectorAll('a[href*="/logdownload/telemetry/"]')].map(a => a.textContent)
+    expect(names).toEqual(['b/flight3.tlog', 'a/flight2.tlog', 'a/flight1.tlog'])
   })
 })
 
