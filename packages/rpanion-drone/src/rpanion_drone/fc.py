@@ -34,6 +34,13 @@ TYPE_MASK_POSITION_YAW = 8 | 16 | 32 | 64 | 128 | 256 | 2048
 
 AUX_FUNCTION_PRECISION_LOITER = 39
 
+# ArduPilot precland uses the rangefinder after >= 5 good readings; 0.5 s at 10 Hz
+RANGEFINDER_STREAK_S = 0.5
+RANGEFINDER_MAX_AGE_S = 0.5
+TELEMETRY_MAX_AGE_S = 1.0
+MIN_NED_DOWN = 0.1
+MIN_ALTITUDE_M = 0.1
+
 
 # ---- time and interpolation ----
 
@@ -106,6 +113,13 @@ def quat_to_euler(q) -> Tuple[float, float, float]:
     return roll, pitch, yaw
 
 
+def _body_to_ned_down(euler, v) -> float:
+    """Down component of a body FRD vector rotated to NED (ZYX roll, pitch, yaw)."""
+    roll, pitch, _ = euler
+    cr, sr, cp, sp = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch)
+    return -sp * v[0] + sr * cp * v[1] + cr * cp * v[2]
+
+
 class History:
     """Time-ordered samples covering window_ns before the newest one."""
 
@@ -164,6 +178,11 @@ class FlightController:
         self._mode: Optional[FlightMode] = None
         self._battery: Optional[Battery] = None
         self._gps: Optional[GeoPoint] = None
+        self._gps_ns: Optional[int] = None
+        self._euler: Optional[Tuple[float, float, float]] = None
+        self._euler_ns: Optional[int] = None
+        self._rf_last_ns: Optional[int] = None
+        self._rf_streak_ns: Optional[int] = None
         self._mission_seq: Optional[int] = None
         self._clock = ClockSync()
         self._positions = History(_lerp)
@@ -192,8 +211,12 @@ class FlightController:
             elif mtype == "ATTITUDE":
                 self._attitudes.add(self._boot_ns(msg.time_boot_ms, recv_ns),
                                     euler_to_quat(msg.roll, msg.pitch, msg.yaw))
+                self._euler, self._euler_ns = (msg.roll, msg.pitch, msg.yaw), recv_ns
             elif mtype == "GLOBAL_POSITION_INT":
                 self._gps = GeoPoint(msg.lat / 1e7, msg.lon / 1e7, msg.alt / 1000.0, msg.relative_alt / 1000.0)
+                self._gps_ns = recv_ns
+            elif mtype == "DISTANCE_SENSOR":
+                self._on_distance_sensor(msg, recv_ns)
             elif mtype == "SYS_STATUS":
                 self._battery = Battery(
                     None if msg.voltage_battery == 0xFFFF else msg.voltage_battery / 1000.0,
@@ -208,6 +231,18 @@ class FlightController:
             self._positions.clear()
             self._attitudes.clear()
         return boot_ns
+
+    def _on_distance_sensor(self, msg, recv_ns: int) -> None:
+        if msg.orientation != 25:  # MAV_SENSOR_ROTATION_PITCH_270
+            return
+        if self._rf_last_ns is not None and recv_ns - self._rf_last_ns > RANGEFINDER_MAX_AGE_S * _NS:
+            self._rf_streak_ns = None
+        self._rf_last_ns = recv_ns
+        if msg.min_distance < msg.current_distance < msg.max_distance:
+            if self._rf_streak_ns is None:
+                self._rf_streak_ns = recv_ns
+        else:
+            self._rf_streak_ns = None
 
     def _on_heartbeat(self, msg, recv_ns: int) -> None:
         self._heartbeat_ns = recv_ns
@@ -386,10 +421,46 @@ class FlightController:
 
     # -- sensors --
 
-    def landing_target(self, angle_x: float, angle_y: float, distance: Optional[float] = None) -> None:
-        """LANDING_TARGET in MAV_FRAME_BODY_FRD (radians, metres). Any flight mode."""
+    def landing_target(self, angle_x: float, angle_y: float, distance: Optional[float] = None) -> str:
+        """LANDING_TARGET in MAV_FRAME_BODY_FRD (radians, metres). Any flight mode.
+
+        Distance source, returned as a string: "given" (`distance`), "rangefinder" (0 is sent and
+        ArduPilot reads its own rangefinder) or "altitude" (line of sight from the altitude above
+        home, assuming the target at home elevation; FcError without fresh altitude and attitude).
+        """
         self._require()
+        source = "given"
+        if distance is None:
+            now = time.monotonic_ns()
+            with self._cond:
+                rangefinder = self._rangefinder_usable_locked(now)
+                if not rangefinder:
+                    distance = self._altitude_distance_locked(now, angle_x, angle_y)
+            if rangefinder:
+                distance, source = 0.0, "rangefinder"
+            else:
+                source = "altitude"
         m = self._link.mavlink
         self._link.send(self._link.mav.landing_target_encode(
             time.monotonic_ns() // 1000, 0, m.MAV_FRAME_BODY_FRD, float(angle_x), float(angle_y),
-            0.0 if distance is None else float(distance), 0, 0))
+            float(distance), 0, 0))
+        return source
+
+    def _rangefinder_usable_locked(self, now: int) -> bool:
+        last, start = self._rf_last_ns, self._rf_streak_ns
+        return (last is not None and start is not None
+                and now - last < RANGEFINDER_MAX_AGE_S * _NS
+                and last - start >= RANGEFINDER_STREAK_S * _NS)
+
+    def _altitude_distance_locked(self, now: int, angle_x: float, angle_y: float) -> float:
+        limit = TELEMETRY_MAX_AGE_S * _NS
+        if self._gps is None or self._gps_ns is None or now - self._gps_ns >= limit:
+            raise FcError("no recent GLOBAL_POSITION_INT, pass distance")
+        if self._euler is None or self._euler_ns is None or now - self._euler_ns >= limit:
+            raise FcError("no recent ATTITUDE, pass distance")
+        v = (-math.tan(angle_y), math.tan(angle_x), 1.0)
+        norm = math.sqrt(sum(c * c for c in v))
+        down = _body_to_ned_down(self._euler, tuple(c / norm for c in v))
+        if down <= MIN_NED_DOWN:
+            raise FcError("target is not below the drone")
+        return max(self._gps.alt_rel, MIN_ALTITUDE_M) / down

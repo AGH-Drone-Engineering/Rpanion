@@ -97,6 +97,13 @@ class FakeAutopilot:
         self.send(self.mav.local_position_ned_encode(self.boot_ms() if boot_ms is None else boot_ms,
                                                      north, east, down, 0, 0, 0))
 
+    def send_altitude(self, relative_alt_m):
+        self.send(self.mav.global_position_int_encode(self.boot_ms(), 0, 0, 0, int(relative_alt_m * 1000), 0, 0, 0, 0))
+
+    def send_distance(self, current_cm, orientation=mavlink.MAV_SENSOR_ROTATION_PITCH_270, min_cm=20, max_cm=1200):
+        self.send(self.mav.distance_sensor_encode(self.boot_ms(), min_cm, max_cm, current_cm,
+                                                  mavlink.MAV_DISTANCE_SENSOR_LASER, 0, orientation, 0))
+
     def _heartbeat_loop(self):
         while not self._stop.wait(self._heartbeat_period):
             if self.heartbeats:
