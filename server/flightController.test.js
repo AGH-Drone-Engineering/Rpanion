@@ -24,7 +24,7 @@ describe('Flight Controller Functions', function () {
     const FC = new FCManagerClass(settings)
 
     await FC.getDeviceSettings((err, devices, bauds, seldevice, selbaud, mavers, selmav,
-    active, enableHeartbeat, enableTCP, enableUDPB, UDPBPort, enableTimesync, enableComputerStatus, tlogging,
+    active, enableHeartbeat, enableTCP, enableUDPB, UDPBPort, enableTimesync, enableComputerStatus,
     udpInputPort, selInputType, inputTypes) => {
       assert.equal(err, null)
       assert.equal(devices.length, 0)
@@ -40,7 +40,6 @@ describe('Flight Controller Functions', function () {
       assert.equal(UDPBPort, 14550)
       assert.equal(enableTimesync, false)
       assert.equal(enableComputerStatus, false)
-      assert.equal(tlogging, false)
       assert.equal(udpInputPort, 9000)
       assert.equal(selInputType, 'UART')
       assert.equal(inputTypes.length, 2)
@@ -80,12 +79,12 @@ describe('Flight Controller Functions', function () {
     const FC = new FCManagerClass(settings)
     FC.serialDevices.push({ value: '/dev/ttyS0', label: '/dev/ttyS0', path: '/dev/ttyS0', pnpId: '456' })
 
-    FC.startStopTelemetry('/dev/ttyS0', 115200, 2, false, true, false, 0, false, false, false,
+    FC.startStopTelemetry('/dev/ttyS0', 115200, 2, false, true, false, 0, false, false,
       'UART', 9000, (err, isSuccess) => {
       assert.equal(err, null)
       assert.equal(isSuccess, true)
 
-      FC.startStopTelemetry('/dev/ttyS0', 115200, 2 , false, true, false, 0, false, false, false,
+      FC.startStopTelemetry('/dev/ttyS0', 115200, 2 , false, true, false, 0, false, false,
         'UART', 9000, (err, isSuccess) => {
         assert.equal(err, null)
         assert.equal(isSuccess, false)
@@ -243,6 +242,29 @@ describe('Flight Controller Functions', function () {
       })
     })
 
+    it('starts and stops the logger when logging is toggled with telemetry active', function () {
+      settings.clear()
+      const FC = new FCManagerClass(settings)
+      FC.active = true
+      const start = sinon.stub(FC, 'startDFLogger')
+      const stop = sinon.stub(FC, 'stopDFLogger')
+      FC.setLogging(true)
+      assert.ok(start.calledOnce)
+      assert.strictEqual(settings.value('flightcontroller.doLogging'), true)
+      FC.setLogging(false)
+      assert.ok(stop.calledOnce)
+      assert.strictEqual(settings.value('flightcontroller.doLogging'), false)
+    })
+
+    it('only saves the logging setting when telemetry is stopped', function () {
+      settings.clear()
+      const FC = new FCManagerClass(settings)
+      const start = sinon.stub(FC, 'startDFLogger')
+      FC.setLogging(true)
+      assert.ok(start.notCalled)
+      assert.deepStrictEqual(FC.getLoggingStatus(), { doLogging: true, recording: false })
+    })
+
     it('stops the logger when telemetry is stopped', function (done) {
       settings.clear()
       const FC = new FCManagerClass(settings)
@@ -251,7 +273,7 @@ describe('Flight Controller Functions', function () {
       FC.active = true
       FC.m = { close: () => {} }
       sinon.stub(FC, 'saveSerialSettings')
-      FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, true, 'UART', 9000, (err) => {
+      FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, 'UART', 9000, (err) => {
         assert.strictEqual(err, null)
         assert.ok(logger.kill.calledOnce)
         assert.strictEqual(FC.dflogger, null)
@@ -408,7 +430,7 @@ describe('Flight Controller Functions', function () {
       FC.validMavlinkRouter = () => { FC.mavlinkRouterPath = '/bin/true'; return true }
       FC.m = { close: () => {}, eventEmitter: new (require('events').EventEmitter)() }
 
-      FC.startStopTelemetry('/dev/ttyS0', 115200, 2, false, false, true, 14550, false, false, false,
+      FC.startStopTelemetry('/dev/ttyS0', 115200, 2, false, false, true, 14550, false, false,
         'UART', 9000, (err, isSuccess) => {
         assert.equal(err, null)
         assert.equal(isSuccess, true)
@@ -416,7 +438,7 @@ describe('Flight Controller Functions', function () {
         const conf = fs.readFileSync(path.join(os.tmpdir(), 'rpanion-router-' + process.getuid(), 'mavlink-router.conf'), 'utf8')
         assert.ok(conf.includes('[UdpEndpoint facade]\nMode = Server\nAddress = 127.0.0.1\nPort = 14542'))
 
-        FC.startStopTelemetry('/dev/ttyS0', 115200, 2, false, false, true, 14550, false, false, false,
+        FC.startStopTelemetry('/dev/ttyS0', 115200, 2, false, false, true, 14550, false, false,
           'UART', 9000, (err, isSuccess) => {
           assert.equal(err, null)
           assert.equal(isSuccess, false)
@@ -429,7 +451,7 @@ describe('Flight Controller Functions', function () {
       for (const port of [14540, 14541, 14542, '14541']) {
         const FC = new FCManagerClass(fakeSettings())
         let result = null
-        FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, false, 'UDP', port, (err, ok) => { result = { err, ok } })
+        FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, 'UDP', port, (err, ok) => { result = { err, ok } })
         assert.ok(result.err instanceof Error, 'port ' + port)
         assert.match(result.err.message, /14540-14542/)
         assert.strictEqual(result.ok, false)
@@ -441,7 +463,7 @@ describe('Flight Controller Functions', function () {
       for (const port of [14540, 14541, 14542, '14541']) {
         const FC = new FCManagerClass(fakeSettings())
         let result = null
-        FC.startStopTelemetry(null, 57600, 2, false, false, true, port, false, false, false, 'UDP', 9000, (err, ok) => { result = { err, ok } })
+        FC.startStopTelemetry(null, 57600, 2, false, false, true, port, false, false, 'UDP', 9000, (err, ok) => { result = { err, ok } })
         assert.ok(result.err instanceof Error, 'port ' + port)
         assert.match(result.err.message, /UDP server ports 14540-14542/)
         assert.strictEqual(result.ok, false)
@@ -467,10 +489,10 @@ describe('Flight Controller Functions', function () {
       const FC = new FCManagerClass(fakeSettings())
       FC.validMavlinkRouter = () => { FC.mavlinkRouterPath = '/bin/true'; return true }
       FC.m = { close: () => {}, eventEmitter: new (require('events').EventEmitter)() }
-      FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, false, 'UDP', 14543, (err, ok) => {
+      FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, 'UDP', 14543, (err, ok) => {
         assert.equal(err, null)
         assert.strictEqual(ok, true)
-        FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, false, 'UDP', 14543, (err, ok) => {
+        FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, 'UDP', 14543, (err, ok) => {
           assert.equal(err, null)
           assert.strictEqual(ok, false)
           done()

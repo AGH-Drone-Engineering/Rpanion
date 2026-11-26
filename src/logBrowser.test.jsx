@@ -33,10 +33,16 @@ const media = [
 
 let fetchMock
 let root
+let fcLogging
 
 function stubFetch () {
-  fetchMock = vi.fn((url) => {
+  fcLogging = { doLogging: false, recording: false }
+  fetchMock = vi.fn((url, options) => {
+    if (url === '/api/fclogging' && options && options.method === 'POST') {
+      fcLogging = { ...fcLogging, doLogging: JSON.parse(options.body).doLogging }
+    }
     const bodies = {
+      '/api/fclogging': fcLogging,
       '/api/logfiles': { TlogFiles: [], BinlogFiles: [], KMZlogFiles: [], MediaFiles: media },
       '/api/terminal/logs': { enabled: true, files: [] },
       '/api/diskinfo': { diskSpaceStatus: '1 GB' },
@@ -123,9 +129,31 @@ describe('LoggerPage live lists', () => {
     const terminalBefore = count('/api/terminal/logs')
     await act(async () => { headers[1].click() })
     expect(count('/api/logfiles')).toBe(before + 1)
-    await act(async () => { headers[3].click() })
+    await act(async () => { headers[2].click() })
     expect(count('/api/terminal/logs')).toBe(terminalBefore + 1)
     expect(count('/api/logfiles')).toBe(before + 1)
+  })
+})
+
+describe('LoggerPage flight controller logging', () => {
+  const status = (div) => [...div.querySelectorAll('p')].find(p => p.textContent.startsWith('Status:')).textContent
+
+  test('the button toggles logging and shows its status', async () => {
+    const div = await renderPage()
+    const button = div.querySelector('#fclogging')
+    expect(button.textContent).toBe('Enable')
+    expect(status(div)).toBe('Status: Disabled')
+    await act(async () => { button.click() })
+    expect(button.textContent).toBe('Disable')
+    expect(status(div)).toBe('Status: Waiting for telemetry')
+  })
+
+  test('a telemetry log event refetches the logging status', async () => {
+    const div = await renderPage()
+    fcLogging = { doLogging: true, recording: true }
+    act(() => fakes.sockets[0].fire('logs:changed', { type: 'telemetry' }))
+    await advance(600)
+    expect(status(div)).toBe('Status: Recording')
   })
 })
 

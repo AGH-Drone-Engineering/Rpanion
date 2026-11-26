@@ -10,7 +10,7 @@ import './css/styles.css';
 
 const IMAGE_FILE = /\.(jpe?g|png|gif)$/i;
 const LOGS_CHANGED_DEBOUNCE_MS = 500;
-const SECTION_TYPES = { '0': 'telemetry', '1': 'bin', '2': 'kmz', '3': 'terminal', '4': 'media' };
+const SECTION_TYPES = { '0': 'telemetry', '1': 'kmz', '2': 'terminal', '3': 'media' };
 
 class LoggerPage extends basePage {
   constructor (props, useSocketIO = true) {
@@ -27,6 +27,8 @@ class LoggerPage extends basePage {
       conversionLogStatus: 'N/A',
       videoStreamStatus: 'N/A',
       doLogConversion: true,
+      doLogging: false,
+      recording: false,
       viewerKey: null
     }
     this.pendingTypes = new Set()
@@ -63,8 +65,26 @@ class LoggerPage extends basePage {
         })
       }).then(response => response.json()).then(state => { this.setState(state) });
   }
+  handleFCLogging = () => {
+    fetch('/api/fclogging', {
+        method: 'POST',
+        headers: {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${this.state.token}`
+        },
+        body: JSON.stringify({ doLogging: !this.state.doLogging })
+      }).then(response => response.json()).then(state => { this.setState(state) });
+  }
+
+  fcLoggingStatus() {
+    if (!this.state.doLogging) return 'Disabled';
+    return this.state.recording ? 'Recording' : 'Waiting for telemetry';
+  }
+
   componentDidMount() {
     this.loadLogFiles().then(() => this.loadDone());
+    this.loadFCLogging();
     this.loadTerminalLogs();
     fetch(`/api/diskinfo`, {headers: {Authorization: `Bearer ${this.state.token}`}}).then(response => response.json()).then(state => { this.setState(state) });
     fetch(`/api/logconversioninfo`, {headers: {Authorization: `Bearer ${this.state.token}`}}).then(response => response.json()).then(state => { this.setState(state); this.loadDone() })
@@ -72,6 +92,10 @@ class LoggerPage extends basePage {
 
   loadLogFiles() {
     return fetch(`/api/logfiles`, {headers: {Authorization: `Bearer ${this.state.token}`}}).then(response => response.json()).then(state => { this.setState(state) });
+  }
+
+  loadFCLogging() {
+    return fetch('/api/fclogging', {headers: {Authorization: `Bearer ${this.state.token}`}}).then(response => response.json()).then(state => { this.setState(state) });
   }
 
   queueLogsRefresh(type) {
@@ -86,6 +110,7 @@ class LoggerPage extends basePage {
     this.pendingTypes = new Set();
     this.logsChangedTimer = null;
     if ([...types].some(type => type !== 'terminal')) this.loadLogFiles();
+    if (types.has('telemetry') || types.has('bin')) this.loadFCLogging();
     if (types.has('terminal')) this.loadTerminalLogs();
   }
 
@@ -334,7 +359,14 @@ class LoggerPage extends basePage {
           <Accordion.Item eventKey="0">
             <Accordion.Header>Telemetry Logs</Accordion.Header>
             <Accordion.Body>
-              <p>Telemetry Logging can be enabled or disabled in the &quot;Flight Controller&quot; page.</p>
+              <div className="form-group row" style={{ marginBottom: '5px' }}>
+                <label className="col-auto col-form-label">Flight controller logging</label>
+                <div className="col-auto">
+                  <Button id='fclogging' onClick={this.handleFCLogging} className="btn btn-primary">{this.state.doLogging ? 'Disable' : 'Enable'}</Button>
+                </div>
+              </div>
+              <p>Status: {this.fcLoggingStatus()}</p>
+              <h5>Tlog files</h5>
               <div className="form-group row" style={{ marginBottom: '5px' }}>
                 <div className="col-sm-8">
                 <Button id='tlog' onClick={this.clearLogs}>Clear inactive logs</Button>
@@ -348,11 +380,7 @@ class LoggerPage extends basePage {
                   {this.renderLogTableData(this.state.TlogFiles, "telemetry")}
                 </tbody>
               </Table>
-            </Accordion.Body>
-          </Accordion.Item>
-          <Accordion.Item eventKey="1">
-            <Accordion.Header>Bin Logs</Accordion.Header>
-            <Accordion.Body>
+              <h5>Bin files</h5>
               <p>This requires the <code>LOG_BACKEND_TYPE</code> parameter in ArduPilot set to <code>Mavlink</code>. A high baudrate to the flight controller (921500 or greater) is required.</p>
               <div className="form-group row" style={{ marginBottom: '5px' }}>
                 <div className="col-sm-8">
@@ -369,7 +397,7 @@ class LoggerPage extends basePage {
               </Table>
             </Accordion.Body>
           </Accordion.Item>
-          <Accordion.Item eventKey="2">
+          <Accordion.Item eventKey="1">
             <Accordion.Header>KMZ Files</Accordion.Header>
             <Accordion.Body>
               <p>KMZ files created from the Telemetry Logs every 20 seconds.</p>
@@ -395,7 +423,7 @@ class LoggerPage extends basePage {
               </Table>
             </Accordion.Body>
           </Accordion.Item>
-          <Accordion.Item eventKey="3">
+          <Accordion.Item eventKey="2">
             <Accordion.Header>Terminal Logs</Accordion.Header>
             <Accordion.Body>
               <div className="form-group row" style={{ marginBottom: '5px' }}>
@@ -419,7 +447,7 @@ class LoggerPage extends basePage {
               </Table>
             </Accordion.Body>
           </Accordion.Item>
-          <Accordion.Item eventKey="4">
+          <Accordion.Item eventKey="3">
             <Accordion.Header>Photo and Video Files</Accordion.Header>
             <Accordion.Body>
               <p>Photos and video files recorded by Rpanion</p>
