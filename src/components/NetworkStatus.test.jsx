@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { linkSummary, visibleLinks } from './NetworkStatus.jsx'
+import { groupByNetwork, linkSummary, networkName, visibleLinks } from './NetworkStatus.jsx'
 
 const link = (over) => ({ iface: 'wlan0', type: 'wifi', state: 'connected', connection: '', mode: '', ssid: '', method: '', addresses: [], ...over })
 
@@ -43,5 +43,42 @@ describe('visibleLinks', () => {
 
   it('shows Ethernet state instead of Wi-Fi when Wi-Fi is off', () => {
     expect(visibleLinks({ wirelessEnabled: false, links: [wifi, ethIdle] })).toEqual([ethIdle])
+  })
+})
+
+describe('networkName', () => {
+  it('uses the Wi-Fi name and marks the hosted access point', () => {
+    expect(networkName(link({ mode: 'infrastructure', ssid: 'Hangar 3' }))).toBe('Hangar 3')
+    expect(networkName(link({ mode: 'ap', ssid: 'rpanion' }))).toBe('rpanion (AP)')
+  })
+
+  it('falls back to the connection name without an SSID', () => {
+    expect(networkName(link({ connection: 'field-wifi' }))).toBe('field-wifi')
+  })
+
+  it('names a connected Ethernet link and keeps the interface otherwise', () => {
+    expect(networkName(link({ iface: 'eth0', type: 'ethernet', method: 'auto' }))).toBe('Ethernet')
+    expect(networkName(link({ iface: 'eth0', type: 'ethernet', state: 'unavailable' }))).toBe('eth0')
+  })
+})
+
+describe('groupByNetwork', () => {
+  it('lists the addresses of one interface under its network name', () => {
+    const links = [link({ iface: 'wlan0', ssid: 'Hangar 3' }), link({ iface: 'eth0', type: 'ethernet', method: 'auto' })]
+    const addresses = [
+      { iface: 'wlan0', address: '172.16.40.118' },
+      { iface: 'eth0', address: '192.168.144.10' },
+      { iface: 'eth0', address: '10.0.0.1' },
+      { iface: 'zt5u4h2k1x', address: '172.27.13.200' }
+    ]
+    expect(groupByNetwork(addresses, links)).toEqual([
+      { iface: 'wlan0', name: 'Hangar 3', addresses: ['172.16.40.118'] },
+      { iface: 'eth0', name: 'Ethernet', addresses: ['192.168.144.10', '10.0.0.1'] },
+      { iface: 'zt5u4h2k1x', name: 'zt5u4h2k1x', addresses: ['172.27.13.200'] }
+    ])
+  })
+
+  it('uses interface names before the network status loads', () => {
+    expect(groupByNetwork([{ iface: 'wlan0', address: '192.168.1.76' }])).toEqual([{ iface: 'wlan0', name: 'wlan0', addresses: ['192.168.1.76'] }])
   })
 })

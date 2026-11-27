@@ -4,7 +4,8 @@ import { NavLink, useLocation } from 'react-router-dom'
 import io from 'socket.io-client'
 
 import StatusDot from '../ui/StatusDot.jsx'
-import IpAddresses from '../IpAddresses.jsx'
+import { NetworkList } from '../NetworkStatus.jsx'
+import LogoutButton from '../LogoutButton.jsx'
 import { useDeviceName } from '../DeviceName.jsx'
 import { MAIN_NAV, MORE_NAV, PHONE_NAV, pageName } from './nav.js'
 
@@ -64,9 +65,9 @@ function AppShell ({ authEnabled, children }) {
         </div>
         <div className="app-sidebar-footer">
           <ServerStatus connected={connected} />
-          <IpAddresses />
+          <NetworkList />
           {authEnabled && (
-            <NavLink to="/logoutconfirm" className="nav-item-link">Logout</NavLink>
+            <LogoutButton className="nav-item-link" />
           )}
         </div>
       </nav>

@@ -17,6 +17,16 @@ export function linkSummary (link) {
   return ['off', 'Not connected']
 }
 
+// short network label for the sidebar: Wi-Fi name, "Ethernet", otherwise the interface
+export function networkName (link) {
+  if (!link || !link.state.startsWith('connected')) return link?.iface || ''
+  if (link.type === 'wifi') {
+    const name = link.ssid || link.connection
+    return link.mode === 'ap' ? `${name} (AP)` : name
+  }
+  return 'Ethernet'
+}
+
 // Wi-Fi devices while the radio is on, otherwise "Off";
 // Ethernet when Wi-Fi is off or it is connected
 export function visibleLinks ({ wirelessEnabled, links }) {
@@ -25,7 +35,7 @@ export function visibleLinks ({ wirelessEnabled, links }) {
     : !wirelessEnabled || link.state.startsWith('connected'))
 }
 
-function useNetworkStatus () {
+export function useNetworkStatus () {
   const [status, setStatus] = useState(null)
   useEffect(() => {
     let active = true
@@ -45,6 +55,37 @@ function useNetworkStatus () {
   return status
 }
 
+// [{ iface, name, addresses }] in address order, one entry per interface
+export function groupByNetwork (addresses, links = []) {
+  const byIface = new Map(links.map(l => [l.iface, l]))
+  const groups = new Map()
+  for (const a of addresses) {
+    if (!groups.has(a.iface)) {
+      const link = byIface.get(a.iface)
+      groups.set(a.iface, { iface: a.iface, name: link ? networkName(link) : a.iface, addresses: [] })
+    }
+    groups.get(a.iface).addresses.push(a.address)
+  }
+  return [...groups.values()]
+}
+
+// sidebar: network name with its addresses below
+export function NetworkList () {
+  const addresses = useIpAddresses()
+  const status = useNetworkStatus()
+  if (addresses.length === 0) return null
+  return (
+    <ul className="ip-list">
+      {groupByNetwork(addresses, status?.links).map(g => (
+        <li key={g.iface}>
+          <div className="ip-net">{g.name}</div>
+          {g.addresses.map(address => <div key={address} className="ip-addr">{address}</div>)}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function NetworkStatus () {
   const status = useNetworkStatus()
   const addresses = useIpAddresses()
@@ -58,23 +99,23 @@ function NetworkStatus () {
   return (
     <dl className="kv net-status mb-0">
       {status && !status.wirelessEnabled && (
-        <><dt>Wi-Fi</dt><dd><StatusDot state="off">Off</StatusDot></dd></>
+        <><dt><StatusDot state="off">Wi-Fi</StatusDot></dt><dd>Off</dd></>
       )}
       {shown.map(link => {
         const [state, text] = linkSummary(link)
         return (
           <React.Fragment key={link.iface}>
-            <dt>{link.iface}</dt>
+            <dt><StatusDot state={state}>{link.iface}</StatusDot></dt>
             <dd>
-              <StatusDot state={state}>{text}</StatusDot>
-              {link.addresses.length > 0 && <div className="ip-addr">{link.addresses.join(', ')}</div>}
+              {text}
+              {link.addresses.length > 0 && <div className="ip-addr">IP: {link.addresses.join(', ')}</div>}
             </dd>
           </React.Fragment>
         )
       })}
       {others.map(a => (
         <React.Fragment key={a.iface + a.address}>
-          <dt>{a.iface}</dt><dd className="ip-addr">{a.address}</dd>
+          <dt><StatusDot state="ok">{a.iface}</StatusDot></dt><dd className="ip-addr">IP: {a.address}</dd>
         </React.Fragment>
       ))}
     </dl>

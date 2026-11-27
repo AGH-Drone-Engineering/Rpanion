@@ -41,17 +41,3 @@ export function AdapterAddresses ({ iface }) {
 AdapterAddresses.propTypes = {
   iface: PropTypes.string
 }
-
-function IpAddresses () {
-  const addresses = useIpAddresses()
-  if (addresses.length === 0) return null
-  return (
-    <ul className="ip-list">
-      {addresses.map(a => (
-        <li key={a.iface + a.address}><span className="ip-addr">{a.address}</span> <span className="ip-iface">{a.iface}</span></li>
-      ))}
-    </ul>
-  )
-}
-
-export default IpAddresses

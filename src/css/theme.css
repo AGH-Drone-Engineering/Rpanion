@@ -65,6 +65,15 @@ body {
   text-decoration: none;
 }
 
+button.nav-item-link {
+  width: 100%;
+  background: none;
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  text-align: left;
+}
+
 .nav-item-link:hover {
   background: var(--app-bg);
   color: var(--app-text);
@@ -115,9 +124,14 @@ body {
   padding: 0 1rem 0.5rem;
 }
 
-.ip-list .ip-iface {
+.ip-list .ip-net {
   color: var(--app-muted);
   font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+.ip-list li + li {
+  margin-top: 0.35rem;
 }
 
 .ip-addr {
@@ -126,11 +140,6 @@ body {
 
 .net-status dd {
   overflow-wrap: anywhere;
-}
-
-/* Address under the status text, past the dot */
-.net-status dd > .ip-addr {
-  padding-left: 1.15em;
 }
 
 .app-main {

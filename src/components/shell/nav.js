@@ -24,7 +24,7 @@ export const PHONE_NAV = [
   { to: '/more', label: 'More' }
 ]
 
-const EXTRA_TITLES = { '/more': 'More', '/logoutconfirm': 'Logout' }
+const EXTRA_TITLES = { '/more': 'More' }
 
 export function pageName (pathname) {
   const item = [...MAIN_NAV, ...MORE_NAV].find(n => n.to === pathname)

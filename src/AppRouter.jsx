@@ -11,7 +11,6 @@ import NTRIPPage from './ntripcontroller.jsx'
 import AdhocConfig from './adhocwifi.jsx'
 import CloudConfig from './cloud.jsx'
 import VPN from './vpnconfig.jsx'
-import Logout from './logout.jsx'
 import PPPPage from './ppp.jsx'
 import MorePage from './more.jsx'
 import Login from './login.jsx'
@@ -89,9 +88,7 @@ function AppRouter () {
         <Route path="/cloud" element={<CloudConfig />} />
         <Route path="/adhoc" element={<AdhocConfig />} />
         <Route path="/more" element={<MorePage authEnabled={isAuthEnabled} />} />
-        {isAuthEnabled && (
-          <Route path="/logoutconfirm" element={<Logout />} />
-        )}
+        <Route path="/logoutconfirm" element={<Navigate to="/" replace />} />
         <Route path="/about" element={<Navigate to="/system" replace />} />
         <Route path="/device" element={<Navigate to="/system" replace />} />
         <Route path="/users" element={<Navigate to="/system" replace />} />
