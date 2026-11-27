@@ -123,7 +123,9 @@ class mavManager {
         }
       } else if (packet.header.msgid === common.StatusText.MSG_ID) {
         // Remove whitespace
-        this.statusText += data.text.trim().replace(/[^ -~]+/g, '') + '\n'
+        const t = new Date()
+        const hms = [t.getHours(), t.getMinutes(), t.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':')
+        this.statusText += hms + ' ' + data.text.trim().replace(/[^ -~]+/g, '') + '\n'
       } else if (packet.header.msgid === 148) {
         // decode Ardupilot version (AUTOPILOT_VERSION message)
         this.fcVersion = this.decodeFlightSwVersion(data.flightSwVersion)
