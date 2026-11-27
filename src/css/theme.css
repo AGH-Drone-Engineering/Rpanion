@@ -815,3 +815,9 @@ span.locked-hint {
   font-size: 0.85rem;
   color: var(--bs-body-color);
 }
+
+@media (max-width: 575.98px) {
+  .adapter-ip {
+    padding-top: 0;
+  }
+}

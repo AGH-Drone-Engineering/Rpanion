@@ -17,7 +17,7 @@ import {
   resolveSelectedConnection
 } from './components/network/networkModel.js';
 import Section from './components/ui/Section.jsx';
-import IpAddresses from './components/IpAddresses.jsx';
+import { AdapterAddresses } from './components/IpAddresses.jsx';
 import basePage from './basePage.jsx';
 
 // NetworkManager needs a moment after deleting a profile before it is gone from `connection show`
@@ -441,10 +441,6 @@ class NetworkConfig extends basePage {
 
     return (
       <div>
-        <Section title="IP addresses">
-          <IpAddresses />
-        </Section>
-
         <Section title="Connections">
         <div className="form-group row mb-2">
           <label className="col-sm-4 col-form-label" htmlFor="adapter-select">Adapter</label>
@@ -455,6 +451,10 @@ class NetworkConfig extends basePage {
               ))}
             </Form.Select>
           </div>
+        </div>
+        <div className="form-group row mb-2">
+          <span className="col-sm-4 col-form-label">IP address</span>
+          <div className="col-sm-8 col-form-label adapter-ip"><AdapterAddresses iface={this.state.netDeviceSelected} /></div>
         </div>
 
         {!isEthernet && this.renderConnectionPanel(selectedDevice, filtered)}

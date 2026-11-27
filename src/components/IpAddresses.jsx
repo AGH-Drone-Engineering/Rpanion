@@ -32,6 +32,16 @@ export function useIpAddresses () {
   return addresses
 }
 
+// addresses of one interface, comma separated
+export function AdapterAddresses ({ iface }) {
+  const list = useIpAddresses().filter(a => a.iface === iface).map(a => a.address)
+  return <span className="ip-addr">{list.length ? list.join(', ') : 'None'}</span>
+}
+
+AdapterAddresses.propTypes = {
+  iface: PropTypes.string
+}
+
 function IpAddresses ({ compact = false }) {
   const addresses = useIpAddresses()
 
