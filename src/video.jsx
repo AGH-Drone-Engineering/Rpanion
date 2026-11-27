@@ -722,25 +722,34 @@ componentWillUnmount() {
     document.body.removeChild(ta);
   }
 
-  // Encoder settings apply to the stream, recordings and photos, also with the stream off
-  renderEncodingSection(model) {
-    const { active } = this.state;
+  renderStreamSection(model) {
+    const { active, transportSelected } = this.state;
     const codec = this.state.vidDeviceSelected === 'rtspsourceh265' ? 'H.265' : 'H.264';
     return (
-      <Section title="Encoding and Recording">
+      <Section title="Stream, Recording and Photos">
+          <Row label="Stream">
+            <Form.Check type="checkbox" disabled={active} checked={transportSelected !== 'off'} onChange={this.handleStreamEnabledChange} />
+          </Row>
+          {transportSelected !== 'off' && (
+            <Row label="Protocol">
+              <Form.Select disabled={active} value={transportSelected} onChange={(e) => this.setState({ transportSelected: e.target.value })}>
+                {this.state.transportOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+              </Form.Select>
+            </Row>
+          )}
           {model.passthrough ? (
             <Row label="Compression">
               <Form.Select disabled value="src"><option value="src">{codec} (source, not re-encoded)</option></Form.Select>
             </Row>
           ) : (
             <>
-              <Row label="Output Resolution">
+              <Row label="Stream Resolution">
                 <Form.Select disabled={active} value={model.streamSizeValue} onChange={(e) => this.setState({ streamSize: e.target.value })}>
                   <option value="camera">Same as camera ({model.cameraSize ? sizeKey(model.cameraSize) : ''})</option>
                   {model.streamOptions.slice(1).map((s) => <option key={sizeKey(s)} value={sizeKey(s)}>{sizeKey(s)}</option>)}
                 </Form.Select>
               </Row>
-              <Row label="Output Framerate">
+              <Row label="Stream Framerate">
                 <Form.Select disabled={active} value={model.streamRate} onChange={(e) => this.setState({ streamFps: Number(e.target.value) })}>
                   {model.rateOptions.map((r) => <option key={r} value={r}>{r} fps</option>)}
                 </Form.Select>
@@ -761,33 +770,6 @@ componentWillUnmount() {
               </Row>
             </>
           )}
-          <Row label="Media Destination">
-            <InputGroup>
-              <InputGroup.Text>{this.state.mediaRoot}/</InputGroup.Text>
-              <Form.Control disabled={active} type="text" value={this.state.mediaDestination} placeholder="e.g., flight_01" onChange={this.handleMediaDestinationChange} />
-            </InputGroup>
-          </Row>
-          <Row label="Record on Start">
-            <Form.Check type="checkbox" disabled={active} onChange={this.handleRecordLocallyChange} checked={this.state.recordLocally} />
-          </Row>
-        </Section>
-    );
-  }
-
-  renderStreamSection() {
-    const { active, transportSelected } = this.state;
-    return (
-      <Section title="Stream">
-          <Row label="Enabled">
-            <Form.Check type="checkbox" disabled={active} checked={transportSelected !== 'off'} onChange={this.handleStreamEnabledChange} />
-          </Row>
-          {transportSelected !== 'off' && (
-            <Row label="Protocol">
-              <Form.Select disabled={active} value={transportSelected} onChange={(e) => this.setState({ transportSelected: e.target.value })}>
-                {this.state.transportOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-              </Form.Select>
-            </Row>
-          )}
           {transportSelected === 'RTP' && (
             <>
               <Row label="Destination IP">
@@ -798,6 +780,15 @@ componentWillUnmount() {
               </Row>
             </>
           )}
+          <Row label="Media Destination">
+            <InputGroup>
+              <InputGroup.Text>{this.state.mediaRoot}/</InputGroup.Text>
+              <Form.Control disabled={active} type="text" value={this.state.mediaDestination} placeholder="e.g., flight_01" onChange={this.handleMediaDestinationChange} />
+            </InputGroup>
+          </Row>
+          <Row label="Record on Start">
+            <Form.Check type="checkbox" disabled={active} onChange={this.handleRecordLocallyChange} checked={this.state.recordLocally} />
+          </Row>
         </Section>
     );
   }
@@ -995,8 +986,7 @@ componentWillUnmount() {
       <Form>
         {this.renderStreamingStatus(model)}
         {this.renderCameraSection(model)}
-        {this.renderEncodingSection(model)}
-        {this.renderStreamSection()}
+        {this.renderStreamSection(model)}
         {this.renderVisionSection(model)}
         {this.renderMavlinkSection()}
         {this.renderConnectionStrings()}
