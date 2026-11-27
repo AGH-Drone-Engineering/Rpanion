@@ -2,6 +2,9 @@ import Button from 'react-bootstrap/Button'
 import Table from 'react-bootstrap/Table';
 import Form from 'react-bootstrap/Form';
 import React from 'react'
+import Section from './components/ui/Section.jsx'
+import StatusDot from './components/ui/StatusDot.jsx'
+import { enabledState } from './components/ui/status.js'
 import basePage from './basePage.jsx'
 
 class VPNPage extends basePage {
@@ -158,92 +161,106 @@ class VPNPage extends basePage {
   }
 
   renderContent () {
+    const zt = this.state.selectedVPN == 'zerotier'
+    const wg = this.state.selectedVPN == 'wireguard'
+    const installed = this.state.selVPNInstalled == true
+    const active = this.state.selVPNActive == true
+    const connected = zt
+      ? this.state.statusZerotier.text.filter(n => n.status === 'OK').map(n => n.name || n.nwid)
+      : this.state.statusWireguard.text.filter(p => p.status !== 'disabled').map(p => p.profile)
     return (
-        <div style={{ width: 800 }}>
-        <h2>Services</h2>
-        <div className="form-group row" style={{ marginBottom: '5px' }}>
-          <label className="col-sm-4 col-form-label">VPN Service</label>
-          <div className="col-sm-8">
+      <div>
+        <Section title="Status">
+          <StatusDot state={enabledState(connected.length > 0)}>
+            {!installed ? 'Not installed' : !active ? 'Service not running' : connected.length > 0 ? 'Connected: ' + connected.join(', ') : 'Not connected'}
+          </StatusDot>
+        </Section>
+        <Section title="Service">
+          <Form.Group>
+            <Form.Label>VPN Service</Form.Label>
             <Form.Select onChange={this.handleVPNChange} value={this.state.selectedVPN}>
               {this.state.vpnOptions !== null ? this.state.vpnOptions.map((option) => (
                 <option key={option.value} value={option.value}>{option.label}</option>
               )) : <option></option>}
             </Form.Select>
-          </div>
+          </Form.Group>
+        </Section>
+        <div style={{ display: zt ? "block" : "none" }}>
+          <Section title="Zerotier Networks">
+            <div className="table-responsive">
+              <Table striped size="sm">
+                <thead>
+                  <tr>
+                    <th>Network ID</th>
+                    <th>Network Name</th>
+                    <th>IP</th>
+                    <th>Status</th>
+                    <th>Type</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {this.state.statusZerotier.text.map((item) => (
+                    <tr key={item.nwid}><td>{item.nwid}</td><td>{item.name}</td><td>{item.assignedAddresses}</td><td>{item.status}</td><td>{item.type}</td><td><Button size="sm" variant="outline-danger" id={item.nwid} onClick={() => this.removeZerotierNetwork(item.nwid)}>Delete</Button></td></tr>
+                  ))}
+                </tbody>
+              </Table>
+            </div>
+            <Form.Group className="mb-3">
+              <Form.Label>Add new network by key</Form.Label>
+              <Form.Control type="text" name="ipaddress" disabled={!active} value={this.state.newZerotierKey} onChange={this.handlenewZerotierKey} />
+            </Form.Group>
+            <Button id="addzt" disabled={!active || this.state.newZerotierKey === ''} onClick={() => this.addZerotierNetwork()}>Add</Button>
+          </Section>
         </div>
-        <h2>Config</h2>
-        <p>Installed: {this.state.selVPNInstalled == true ? 'Yes' : 'No'}</p>
-        <p>Active: {this.state.selVPNActive == true ? 'Yes' : 'No'}</p>
-        {/* <p>{JSON.stringify(this.state.selectedVPN == 'wireguard' ? this.state.statusWireguard : this.state.statusZerotier, null, 2)}</p> */}
-        <div style={{ display: (this.state.selectedVPN == 'zerotier' && this.state.statusZerotier != {}) ? "block" : "none"}}>
-          <Table striped bordered>
-            <thead>
-              <tr>
-                <th>Network ID</th>
-                <th>Network Name</th>
-                <th>IP</th>
-                <th>Status</th>
-                <th>Type</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {this.state.statusZerotier.text.map((item) => (
-                <tr key={item.nwid}><td>{item.nwid}</td><td>{item.name}</td><td>{item.assignedAddresses}</td><td>{item.status}</td><td>{item.type}</td><td><Button size="sm" id={item.nwid} onClick={() => this.removeZerotierNetwork(item.nwid)}>Delete</Button></td></tr>
-              ))}
-            </tbody>
-            </Table>
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-4 col-form-label ">Add new network by key: </label>
-              <div className="col-sm-4">
-                <Form.Control type="text" name="ipaddress" disabled={!this.state.selVPNActive} value={this.state.newZerotierKey} onChange={this.handlenewZerotierKey} />
-                <Button id="addzt" disabled={!this.state.selVPNActive || this.state.newZerotierKey === ''} onClick={() => this.addZerotierNetwork()}>Add</Button>
-              </div>
+        <div style={{ display: wg ? "block" : "none" }}>
+          <Section title="Wireguard Profiles">
+            <div className="table-responsive">
+              <Table striped size="sm">
+                <thead>
+                  <tr>
+                    <th>Network Conf File</th>
+                    <th>Local IP</th>
+                    <th>Server IP</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {this.state.statusWireguard.text.map((item) => (
+                    <tr key={item.profile}>
+                      <td>{item.profile}</td>
+                      <td>{item.peer}</td>
+                      <td>{item.server}</td>
+                      <td>{item.status}</td>
+                      <td>
+                        <div className="d-flex flex-wrap gap-1">
+                          <div style={{ display: (item.status === 'disabled') ? "block" : "none" }}>
+                            <Button size="sm" id={item.file} onClick={() => this.activateWireguardNetwork(item.profile)}>Activate</Button>
+                          </div>
+                          <div style={{ display: (item.status !== 'disabled') ? "block" : "none" }}>
+                            <Button size="sm" id={item.file} onClick={() => this.deactivateWireguardNetwork(item.profile)}>Deactivate</Button>
+                          </div>
+                          <Button size="sm" variant="outline-danger" id={item.file} disabled={item.status !== 'disabled'} onClick={() => this.deleteWireguardNetwork(item.profile)}>Delete</Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
             </div>
-          </div>
-          <div style={{ display: (this.state.selectedVPN == 'wireguard' && this.state.statusWireguard != {}) ? "block" : "none"}}>
-            <Table striped bordered>
-              <thead>
-                <tr>
-                  <th>Network Conf File</th>
-                  <th>Local IP</th>
-                  <th>Server IP</th>
-                  <th>Status</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-              {this.state.statusWireguard.text.map((item) => (
-                <tr key={item.profile}>
-                  <td>{item.profile}</td>
-                  <td>{item.peer}</td>
-                  <td>{item.server}</td>
-                  <td>{item.status}</td>
-                  <td>
-                    <div style={{ display: (item.status === 'disabled') ? "block" : "none"}}>
-                      <Button size="sm" id={item.file} onClick={() => this.activateWireguardNetwork(item.profile)}>Activate</Button>
-                    </div>
-                    <div style={{ display: (item.status !== 'disabled') ? "block" : "none"}}>
-                      <Button size="sm" id={item.file} onClick={() => this.deactivateWireguardNetwork(item.profile)}>Deactivate</Button>
-                    </div>
-                    <Button size="sm" id={item.file} disabled={item.status !== 'disabled'} onClick={() => this.deleteWireguardNetwork(item.profile)}>Delete</Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-            </Table>
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-4 col-form-label ">Add new Wireguard profile</label>
-              <div className="col-sm-6">
-                <Form id='uploadForm' onSubmit={this.handleSubmit}>
-                    <Form.Control type="file" name="wgprofile" disabled={!this.state.selVPNActive} onChange={this.fileChangeHandler} accept=".conf, .config"/>
-                    <Button type='submit' value='Upload' disabled={this.state.selectedWGFile === ''}>Upload</Button>
-                </Form>
-              </div>
-            </div>
-          </div>
-          </div>
+            <Form id='uploadForm' onSubmit={this.handleSubmit}>
+              <Form.Group className="mb-3">
+                <Form.Label>Add new Wireguard profile</Form.Label>
+                <Form.Control type="file" name="wgprofile" disabled={!active} onChange={this.fileChangeHandler} accept=".conf, .config" />
+              </Form.Group>
+              <Button type='submit' value='Upload' disabled={this.state.selectedWGFile === ''}>Upload</Button>
+            </Form>
+          </Section>
+        </div>
+      </div>
     )
+
   }
 }
 

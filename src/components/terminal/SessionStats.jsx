@@ -64,17 +64,17 @@ function SessionStats({ status }) {
 
   return (
     <div className="mb-3">
-      <Row className="g-3" style={{ maxWidth: 1000 }}>
-        <Col xs={12} md={6}>
-          <div>
+      <Row className="g-3">
+        <Col xs={6}>
+          <div className="stat-line">
             Memory{memory.controller
-              ? <span>: {anonMb} MB{limitMb !== null ? ` of ${limitMb} MB` : ''}</span>
+              ? <span>: {anonMb}{limitMb !== null ? ` / ${limitMb}` : ''} MB</span>
               : <span>: unavailable</span>}
           </div>
           <ProgressBar now={memPercent} variant={memPercent > 90 ? 'danger' : undefined} aria-label="Memory" />
         </Col>
-        <Col xs={12} md={6}>
-          <div>CPU: {cpuTotal === null ? '-' : `${cpuTotal}%`}{status.cpu.cores ? ` of ${status.cpu.cores} cores` : ''}</div>
+        <Col xs={6}>
+          <div className="stat-line">CPU: {cpuTotal === null ? '-' : `${cpuTotal}%`}{status.cpu.cores ? ` of ${status.cpu.cores} cores` : ''}</div>
           <ProgressBar now={cpuTotal ?? 0} aria-label="CPU" />
         </Col>
       </Row>

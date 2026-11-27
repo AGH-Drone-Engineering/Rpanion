@@ -86,13 +86,15 @@ function ConnectionEditForm({ api, connection, device, disabled, reloadSeq, onSa
     <Accordion className="mt-4" defaultActiveKey={null}>
       <Accordion.Item eventKey="0">
         <Accordion.Header>
-          Edit Connection: <strong className="ms-1">{connection.labelPre}</strong>
-          {isFallback && (
-            <span className="badge bg-secondary-subtle text-secondary border border-secondary-subtle ms-2">Fallback</span>
-          )}
-          {isClientDefault && (
-            <span className="badge bg-light text-secondary border ms-2">System Default</span>
-          )}
+          <span className="me-2">
+            Edit Connection: <strong className="ms-1">{connection.labelPre}</strong>
+            {isFallback && (
+              <span className="badge bg-secondary-subtle text-secondary border border-secondary-subtle ms-2">Fallback</span>
+            )}
+            {isClientDefault && (
+              <span className="badge bg-light text-secondary border ms-2">System Default</span>
+            )}
+          </span>
         </Accordion.Header>
         <Accordion.Body>
           <Form onSubmit={handleSubmit}>

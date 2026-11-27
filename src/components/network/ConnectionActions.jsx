@@ -11,7 +11,7 @@ function ConnectionActions({ connection, disabled, onActivate, onDeactivate, onD
   const isTun = Boolean(connection && connection.type === 'tun');
 
   return (
-    <div className="form-group row" style={{ marginBottom: '15px' }}>
+    <div className="form-group row mb-3">
       <label className="col-sm-4 col-form-label">Actions</label>
       <div className="col-sm-8 d-flex flex-wrap gap-2">
         {isConnected ? (

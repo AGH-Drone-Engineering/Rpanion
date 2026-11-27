@@ -155,20 +155,20 @@ function TerminalSession({ token }) {
   const attached = state === 'attached';
 
   return (
-    <div>
+    <div className="terminal-session">
       {state === 'connecting' && <p>Connecting...</p>}
-      {state === 'inactive' && <Button size="sm" className="btn mb-2" onClick={() => attach(true)}>Start session</Button>}
+      {state === 'inactive' && <Button size="sm" className="mb-2 align-self-start" onClick={() => attach(true)}>Start session</Button>}
       {state === 'stopping' && <p>Stopping...</p>}
       {state === 'stopped' && (
         <div className="mb-2">
           <p>Session stopped</p>
-          <Button size="sm" className="btn" onClick={() => attach(true)}>New session</Button>
+          <Button size="sm" onClick={() => attach(true)}>New session</Button>
         </div>
       )}
       {state === 'unavailable' && <Alert variant="danger">{message}</Alert>}
       {error && <Alert variant="danger" dismissible onClose={() => setError(null)}>{error}</Alert>}
       {attached && (
-        <Button size="sm" className="btn mb-2" onClick={() => setConfirmStop(true)}>Stop session</Button>
+        <Button size="sm" variant="outline-danger" className="mb-2 align-self-start" onClick={() => setConfirmStop(true)}>Stop session</Button>
       )}
       <SessionStats status={status} />
       {attached && windows.length > 0 && (
@@ -182,7 +182,8 @@ function TerminalSession({ token }) {
       )}
       <div
         ref={containerRef}
-        style={{ height: 'calc(100vh - 370px)', minHeight: 300, background: '#000', display: attached ? 'block' : 'none' }}
+        className="terminal-container"
+        style={{ display: attached ? 'block' : 'none' }}
       />
 
       <Modal show={confirmStop} onHide={() => setConfirmStop(false)}>
@@ -194,7 +195,7 @@ function TerminalSession({ token }) {
         </Modal.Body>
         <Modal.Footer>
           <Button variant="secondary" onClick={() => setConfirmStop(false)}>Cancel</Button>
-          <Button variant="primary" onClick={stopSession}>Stop session</Button>
+          <Button variant="danger" onClick={stopSession}>Stop session</Button>
         </Modal.Footer>
       </Modal>
     </div>

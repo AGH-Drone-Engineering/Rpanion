@@ -1,10 +1,8 @@
 import Button from 'react-bootstrap/Button';
-import Accordion from 'react-bootstrap/Accordion';
 import Form from 'react-bootstrap/Form';
+import InputGroup from 'react-bootstrap/InputGroup';
 import Alert from 'react-bootstrap/Alert';
-import Table from 'react-bootstrap/Table';
 import React from 'react'
-import { Link } from 'react-router-dom';
 import IPAddressInput from './components/IPAddressInput.jsx';
 import {
   sizeKey, parseSize, rotatedSize, resolutionOptions, fitSize, divisorsOf, fitRate, cameraRates, capLabel, isEncodedCap,
@@ -12,14 +10,15 @@ import {
 } from './components/video/visionOptions.js';
 
 import basePage from './basePage.jsx';
+import Section from './components/ui/Section.jsx';
+import StatusDot from './components/ui/StatusDot.jsx';
 
-import './css/styles.css';
 
 const DEFAULT_COMPRESSION_OPTIONS = [{ value: 'H264', label: 'H.264' }, { value: 'H265', label: 'H.265' }];
 
 function Row({ label, children, labelCols = 4 }) {
   return (
-    <div className="form-group row" style={{ marginBottom: '5px' }}>
+    <div className="form-group row mb-2">
       <label className={`col-sm-${labelCols} col-form-label`}>{label}</label>
       <div className={`col-sm-${12 - labelCols}`}>{children}</div>
     </div>
@@ -56,7 +55,9 @@ class VideoPage extends basePage {
       rotSelected: 0,
       bitrate: 1000,
       transportSelected: "RTSP",
-      transportOptions: [{ label: "Off", value: "off" }, { label: "RTSP", value: "RTSP" }, { label: "RTP", value: "RTP" }],
+      transportOptions: [{ label: "RTSP", value: "RTSP" }, { label: "RTP", value: "RTP" }],
+      lastTransport: "RTSP",
+      copiedLabel: '',
       useUDPIP: "127.0.0.1",
       useUDPPort: 5600,
       FPSMax: 0,
@@ -227,6 +228,7 @@ class VideoPage extends basePage {
 
 // Disconnect the socket that listens for file save events
 componentWillUnmount() {
+  clearTimeout(this.copyTimer);
   if (this.socket) {
     this.socket.off('camera:filesaved', this.handleFileSaved);
     this.socket.off('camera:failure', this.handleCameraFailure);
@@ -652,15 +654,13 @@ componentWillUnmount() {
   }
 
   renderTitle() {
-    return "Photo and Video";
+    return "Camera";
   }
 
   renderCameraSection(model) {
     const { active, videoCaps, vidCapSelected, videoDevices } = this.state;
     return (
-      <Accordion.Item eventKey="cam">
-        <Accordion.Header>Camera</Accordion.Header>
-        <Accordion.Body>
+      <Section title="Camera">
           <Row label="Video Device">
             <Form.Select disabled={active} onChange={this.handleVideoDeviceChange} value={this.state.vidDeviceSelected}>
               {videoDevices.map((d, idx) => <option key={idx} value={d.value}>{d.label}</option>)}
@@ -689,23 +689,54 @@ componentWillUnmount() {
               </Row>
             </>
           )}
-        </Accordion.Body>
-      </Accordion.Item>
+        </Section>
     );
+  }
+
+  handleStreamEnabledChange = (e) => {
+    if (e.target.checked) {
+      this.setState({ transportSelected: this.state.lastTransport });
+    } else {
+      this.setState({ lastTransport: this.state.transportSelected, transportSelected: 'off' });
+    }
+  }
+
+  copyText = (label, text) => {
+    const done = () => {
+      this.setState({ copiedLabel: label });
+      clearTimeout(this.copyTimer);
+      this.copyTimer = setTimeout(() => this.setState({ copiedLabel: '' }), 1500);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, () => {});
+      return;
+    }
+    // navigator.clipboard is undefined on plain http
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { if (document.execCommand('copy')) done(); } catch (err) { /* copy unavailable */ }
+    document.body.removeChild(ta);
   }
 
   renderStreamSection(model) {
     const { active, transportSelected } = this.state;
     const codec = this.state.vidDeviceSelected === 'rtspsourceh265' ? 'H.265' : 'H.264';
     return (
-      <Accordion.Item eventKey="stream">
-        <Accordion.Header>Stream, Recording and Photos</Accordion.Header>
-        <Accordion.Body>
-          <Row label="Streaming Mode">
-            <Form.Select disabled={active} value={transportSelected} onChange={(e) => this.setState({ transportSelected: e.target.value })}>
-              {this.state.transportOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-            </Form.Select>
+      <Section title="Stream, Recording and Photos">
+          <Row label="Stream">
+            <Form.Check type="checkbox" disabled={active} checked={transportSelected !== 'off'} onChange={this.handleStreamEnabledChange} />
           </Row>
+          {transportSelected !== 'off' && (
+            <Row label="Protocol">
+              <Form.Select disabled={active} value={transportSelected} onChange={(e) => this.setState({ transportSelected: e.target.value })}>
+                {this.state.transportOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+              </Form.Select>
+            </Row>
+          )}
           {model.passthrough ? (
             <Row label="Compression">
               <Form.Select disabled value="src"><option value="src">{codec} (source, not re-encoded)</option></Form.Select>
@@ -729,7 +760,10 @@ componentWillUnmount() {
                 </Form.Select>
               </Row>
               <Row label="Max Bitrate">
-                <Form.Control disabled={active} type="number" min="50" max="50000" step="100" onChange={this.handleBitrateChange} value={this.state.bitrate} style={{ width: '100px', display: 'inline-block' }} /> kbps
+                <InputGroup className="input-narrow">
+                  <Form.Control disabled={active} type="number" min="50" max="50000" step="100" onChange={this.handleBitrateChange} value={this.state.bitrate} />
+                  <InputGroup.Text>kbps</InputGroup.Text>
+                </InputGroup>
               </Row>
               <Row label="Timestamp">
                 <Form.Check type="checkbox" disabled={active} onChange={this.handleTimestampChange} checked={this.state.timestamp} />
@@ -746,15 +780,16 @@ componentWillUnmount() {
               </Row>
             </>
           )}
-          <p>Media destination folder (relative to <i>{this.state.mediaRoot}/</i>)</p>
           <Row label="Media Destination">
-            <Form.Control disabled={active} type="text" value={this.state.mediaDestination} placeholder="e.g., flight_01" onChange={this.handleMediaDestinationChange} />
+            <InputGroup>
+              <InputGroup.Text>{this.state.mediaRoot}/</InputGroup.Text>
+              <Form.Control disabled={active} type="text" value={this.state.mediaDestination} placeholder="e.g., flight_01" onChange={this.handleMediaDestinationChange} />
+            </InputGroup>
           </Row>
           <Row label="Record on Start">
             <Form.Check type="checkbox" disabled={active} onChange={this.handleRecordLocallyChange} checked={this.state.recordLocally} />
           </Row>
-        </Accordion.Body>
-      </Accordion.Item>
+        </Section>
     );
   }
 
@@ -763,9 +798,7 @@ componentWillUnmount() {
     const status = this.state.visionStatus || {};
     const running = active && !!status.active;
     return (
-      <Accordion.Item eventKey="vis">
-        <Accordion.Header>Onboard Vision Output</Accordion.Header>
-        <Accordion.Body>
+      <Section title="Onboard Vision Output">
           <Row label="Enabled">
             <Form.Check type="checkbox" disabled={active} checked={visEnabled} onChange={(e) => this.setState({ visEnabled: e.target.checked })} />
           </Row>
@@ -788,30 +821,25 @@ componentWillUnmount() {
                   <option value="BGR">BGR</option>
                 </Form.Select>
               </Row>
-              <Table size="sm" bordered style={{ marginTop: '10px' }}>
-                <tbody>
-                  <tr><td>Status</td><td>{!active ? 'Off' : (status.error ? 'Error' : (status.active ? 'Active' : 'Idle'))}</td></tr>
-                  <tr><td>Readers</td><td>{active ? (status.readers ?? 0) : 0}</td></tr>
-                  <tr><td>Framerate</td><td>{running ? `${Number(status.fps || 0).toFixed(1)} fps` : '-'}</td></tr>
-                  {model.isIP && <tr><td>Decoder</td><td>{active && status.decoder ? status.decoder : '-'}</td></tr>}
-                  {active && status.error && <tr><td>Error</td><td>{status.error}</td></tr>}
-                  {active && status.note && <tr><td>Note</td><td>{status.note}</td></tr>}
-                  <tr><td>Path</td><td><code>/dev/shm/rpanion-vision</code></td></tr>
-                </tbody>
-              </Table>
+              <dl className="kv mt-3">
+                <dt>Status</dt><dd>{!active ? 'Off' : (status.error ? 'Error' : (status.active ? 'Active' : 'Idle'))}</dd>
+                <dt>Readers</dt><dd>{active ? (status.readers ?? 0) : 0}</dd>
+                <dt>Framerate</dt><dd>{running ? `${Number(status.fps || 0).toFixed(1)} fps` : '-'}</dd>
+                {model.isIP && <><dt>Decoder</dt><dd>{active && status.decoder ? status.decoder : '-'}</dd></>}
+                {active && status.error && <><dt>Error</dt><dd>{status.error}</dd></>}
+                {active && status.note && <><dt>Note</dt><dd>{status.note}</dd></>}
+                <dt>Path</dt><dd><code>/dev/shm/rpanion-vision</code></dd>
+              </dl>
             </>
           )}
-        </Accordion.Body>
-      </Accordion.Item>
+        </Section>
     );
   }
 
   renderMavlinkSection() {
     const { active } = this.state;
     return (
-      <Accordion.Item eventKey="mav">
-        <Accordion.Header>MAVLink Video Streaming Service</Accordion.Header>
-        <Accordion.Body>
+      <Section title="MAVLink Video Streaming Service">
           <Row label="Enable camera heartbeats" labelCols={5}>
             <Form.Check type="checkbox" disabled={active} checked={this.state.enableCameraHeartbeat} onChange={this.handleUseCameraHeartbeatChange} />
           </Row>
@@ -823,8 +851,7 @@ componentWillUnmount() {
               </Form.Select>
             </Row>
           )}
-        </Accordion.Body>
-      </Accordion.Item>
+        </Section>
     );
   }
 
@@ -844,10 +871,35 @@ componentWillUnmount() {
     const recording = this.isRecording();
     const delaySeconds = Math.ceil((pipeline.restartInMs || 0) / 1000);
 
-    return (
+    const state = !active ? 'off' : (restarting ? 'warn' : 'ok');
+    const stateText = !active ? 'Camera is inactive' : (restarting ? 'Camera restarting' : 'Camera active');
+    const recordingNow = this.isRecording();
+    const { waiting } = this.state;
+
+    const actions = (
       <>
-        <h3>Status</h3>
-        {!active && <p>Camera is inactive</p>}
+        {active && (
+          <>
+            <Button onClick={this.handleCaptureStill} variant="outline-primary" size="sm" disabled={waiting}>Take Photo</Button>
+            <Button onClick={this.handleToggleVideoRecording} variant="outline-primary" size="sm" disabled={waiting}>
+              {recordingNow ? 'Stop Recording' : 'Start Recording'}
+            </Button>
+            {transportSelected !== 'off' && (
+              <Button onClick={this.handleToggleStream} variant="outline-primary" size="sm" disabled={waiting}>
+                {this.isStreaming() ? 'Stop Stream' : 'Start Stream'}
+              </Button>
+            )}
+          </>
+        )}
+        <Button onClick={active ? this.handleStopCamera : this.handleStartCamera} variant="primary" size="sm" disabled={waiting}>
+          {waiting ? 'Processing...' : (active ? 'Stop Camera' : 'Start Camera')}
+        </Button>
+      </>
+    );
+
+    return (
+      <Section title="Status" actions={actions}>
+        <p><StatusDot state={state}>{stateText}</StatusDot></p>
         {!active && pipeline.abandoned && (
           <Alert variant="danger">
             Camera stopped after the pipeline could not be restarted.
@@ -864,8 +916,8 @@ componentWillUnmount() {
           <Alert variant="warning">Saved compression H.265 has no encoder on this device. Streaming with H.264.</Alert>
         )}
         {active && !restarting && (
-          <ul>
-            <li>{streamDesc}{transportSelected !== 'off' && pipeline.fallback ? ' (software encoder fallback)' : ''}</li>
+          <ul className="mb-0">
+            <li>{streamDesc}</li>
             <li>{recording ? 'Recording' : 'Not recording'}</li>
             {pipeline.restarts > 0 && pipeline.lastError && (
               <li>Restarted {pipeline.restarts} {pipeline.restarts === 1 ? 'time' : 'times'}, last error: {pipeline.lastError}</li>
@@ -873,121 +925,74 @@ componentWillUnmount() {
             <li>Onboard vision output: {visEnabled ? (vision.error ? 'error' : `${vision.active ? 'active' : 'idle'}, ${vision.readers ?? 0} ${vision.readers === 1 ? 'reader' : 'readers'}`) : 'off'}</li>
           </ul>
         )}
-      </>
+        {this.state.notification && (
+          <Alert variant={recordingNow ? 'warning' : 'info'} className="mt-3 mb-0" dismissible onClose={() => this.setState({ notification: '' })}>
+            {this.state.notification}
+          </Alert>
+        )}
+      </Section>
     );
   }
 
+  renderStrings(label, strings) {
+    return (
+      <div className="conn-block" key={label}>
+        <div className="conn-label">{label}</div>
+        {strings.map((str, i) => {
+          const key = `${label}-${i}`;
+          return (
+            <div className="conn-row" key={key}>
+              <code className="conn-code text-break user-select-all">{str}</code>
+              <Button size="sm" variant="outline-secondary" onClick={() => this.copyText(key, str)}>
+                {this.state.copiedLabel === key ? 'Copied' : 'Copy'}
+              </Button>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  renderConnectionStrings() {
+    const { active, transportSelected, streamAddresses, compression, pipelineStatus } = this.state;
+    if (!active || (pipelineStatus && pipelineStatus.restarting)) return null;
+    const h264 = compression === 'H264';
+    let rows = null;
+    if (transportSelected === 'RTSP') {
+      rows = (
+        <>
+          {this.renderStrings('RTSP', streamAddresses)}
+          {this.renderStrings('GStreamer', streamAddresses.map((item) => `gst-launch-1.0 rtspsrc location=${item} latency=0 is-live=True ! queue ! decodebin ! autovideosink`))}
+          {this.renderStrings('Mission Planner', streamAddresses.map((item) => `rtspsrc location=${item} latency=0 is-live=True ! queue ! application/x-rtp ! ${h264 ? 'rtph264depay' : 'rtph265depay'} ! ${h264 ? 'avdec_h264' : 'avdec_h265'} ! videoconvert ! video/x-raw,format=BGRA ! appsink name=outsink`))}
+        </>
+      );
+    } else if (transportSelected === 'RTP') {
+      rows = (
+        <>
+          {this.renderStrings('QGroundControl', [this.doQGCformatselection(), `Port: ${this.state.useUDPPort}`])}
+          {this.renderStrings('GStreamer', [this.doGstreamerRTPString()])}
+          {this.renderStrings('Mission Planner', [this.doMissionPlannerRTPString()])}
+        </>
+      );
+    }
+    if (!rows) return null;
+    return <Section title="Connection strings">{rows}</Section>;
+  }
+
   renderContent() {
-    const { active, waiting } = this.state;
     const model = this.getStreamingModel();
-    const recording = this.isRecording();
 
     return (
-      <Form style={{ width: 600 }}>
-        <p>Locally saved photos and videos can be viewed or deleted from the <Link to="/flightlogs">Flight Logs and Media</Link> page.</p>
-        <p>Use CAMn_TYPE=6 (MAVLinkCamV2) to allow ArduPilot to trigger photos and recording.</p>
-
-        <Accordion defaultActiveKey={['cam', 'stream', 'vis']} alwaysOpen>
-          {this.renderCameraSection(model)}
-          {this.renderStreamSection(model)}
-          {this.renderVisionSection(model)}
-          {this.renderMavlinkSection()}
-        </Accordion>
-
-        {/* --- Control Buttons --- */}
-        <div style={{ marginTop: '15px', display: 'flex', justifyContent: 'center' }}>
-          <div style={{ width: '600px', textAlign: 'center' }}>
-            {active && (
-              <>
-                <Button onClick={this.handleCaptureStill} variant="secondary" disabled={waiting} style={{ marginRight: '10px', marginBottom: '10px' }}>
-                  Take Photo
-                </Button>
-                <Button onClick={this.handleToggleVideoRecording} variant={recording ? 'warning' : 'secondary'} disabled={waiting} style={{ marginRight: '10px', marginBottom: '10px' }}>
-                  {recording ? 'Stop Recording' : 'Start Recording'}
-                </Button>
-                {this.state.transportSelected !== 'off' && (
-                  <Button onClick={this.handleToggleStream} variant={this.isStreaming() ? 'secondary' : 'warning'} disabled={waiting} style={{ marginRight: '10px', marginBottom: '10px' }}>
-                    {this.isStreaming() ? 'Stop Stream' : 'Start Stream'}
-                  </Button>
-                )}
-              </>
-            )}
-
-            <Button onClick={active ? this.handleStopCamera : this.handleStartCamera} disabled={waiting} className="btn btn-primary" style={{ marginBottom: '10px' }}>
-              {waiting ? 'Processing...' : (active ? 'Stop Camera' : 'Start Camera')}
-            </Button>
-
-            {this.state.notification && (
-              <Alert variant={recording ? 'warning' : 'info'} dismissible onClose={() => this.setState({ notification: '' })}>
-                {this.state.notification}
-              </Alert>
-            )}
-          </div>
-          <br />
-        </div>
-
+      <Form>
         {this.renderStreamingStatus(model)}
-
-        {/* --- Connection Strings --- */}
-        {active && !(this.state.pipelineStatus && this.state.pipelineStatus.restarting) && (
-          <>
-            <br />
-            <h3>Connection strings for video stream</h3>
-
-            {/* RTSP Strings */}
-            {this.state.transportSelected === 'RTSP' && (
-              <Accordion defaultActiveKey="0">
-                <Accordion.Item eventKey="0">
-                  <Accordion.Header>+ RTSP Streaming Addresses</Accordion.Header>
-                  <Accordion.Body>
-                    {this.state.streamAddresses.map((item, index) => <p key={index} style={{ fontFamily: "monospace" }}>{item}</p>)}
-                  </Accordion.Body>
-                </Accordion.Item>
-                <Accordion.Item eventKey="1">
-                  <Accordion.Header>+ GStreamer</Accordion.Header>
-                  <Accordion.Body>
-                    {this.state.streamAddresses.map((item, index) => <p key={index} style={{ fontFamily: "monospace" }}>gst-launch-1.0 rtspsrc location={item} latency=0 is-live=True ! queue ! decodebin ! autovideosink</p>)}
-                  </Accordion.Body>
-                </Accordion.Item>
-                <Accordion.Item eventKey="2">
-                  <Accordion.Header>+ Mission Planner</Accordion.Header>
-                  <Accordion.Body>
-                    {this.state.streamAddresses.map((item, index) => <p key={index} style={{ fontFamily: "monospace" }}>rtspsrc location={item} latency=0 is-live=True ! queue ! application/x-rtp ! {this.state.compression === "H264" ? "rtph264depay" : "rtph265depay"} ! {this.state.compression === "H264" ? "avdec_h264" : "avdec_h265"} ! videoconvert ! video/x-raw,format=BGRA ! appsink name=outsink</p>)}
-                  </Accordion.Body>
-                </Accordion.Item>
-              </Accordion>
-            )}
-
-            {/* RTP Strings */}
-            {this.state.transportSelected === 'RTP' && (
-              <Accordion defaultActiveKey="0">
-                <Accordion.Item eventKey="0">
-                  <Accordion.Header>+ QGroundControl</Accordion.Header>
-                  <Accordion.Body>
-                    <p style={{ fontFamily: "monospace" }}>{this.doQGCformatselection()}</p>
-                    <p style={{ fontFamily: "monospace" }}>Port: {this.state.useUDPPort}</p>
-                  </Accordion.Body>
-                </Accordion.Item>
-                <Accordion.Item eventKey="1">
-                  <Accordion.Header>+ GStreamer</Accordion.Header>
-                  <Accordion.Body>
-                    <p style={{ fontFamily: "monospace" }}>{this.doGstreamerRTPString()}</p>
-                  </Accordion.Body>
-                </Accordion.Item>
-                <Accordion.Item eventKey="2">
-                  <Accordion.Header>+ Mission Planner</Accordion.Header>
-                  <Accordion.Body>
-                    <p style={{ fontFamily: "monospace" }}>{this.doMissionPlannerRTPString()}</p>
-                  </Accordion.Body>
-                </Accordion.Item>
-              </Accordion>
-            )}
-          </>
-        )}
+        {this.renderCameraSection(model)}
+        {this.renderStreamSection(model)}
+        {this.renderVisionSection(model)}
+        {this.renderMavlinkSection()}
+        {this.renderConnectionStrings()}
       </Form>
     );
   }
 }
-
 
 export default VideoPage;

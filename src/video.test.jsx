@@ -79,7 +79,7 @@ async function renderPage() {
   return { div, root }
 }
 
-const labelled = (div, text) => [...div.querySelectorAll('.accordion label')].find(l => l.textContent === text)?.parentElement.querySelector('select, input')
+const labelled = (div, text) => [...div.querySelectorAll('.section label')].find(l => l.textContent === text)?.parentElement.querySelector('select, input')
 const options = (select) => [...select.querySelectorAll('option')].map(o => o.textContent)
 
 function change(el, value) {
@@ -100,24 +100,24 @@ afterEach(() => {
 })
 
 describe('video page', () => {
-  test('shows the four sections in order', async () => {
+  test('shows the sections in order', async () => {
     stubFetch(videoData())
     const { div } = await renderPage()
-    const headers = [...div.querySelectorAll('.accordion-header')].map(h => h.textContent)
-    expect(headers).toEqual(['Camera', 'Stream, Recording and Photos', 'Onboard Vision Output', 'MAVLink Video Streaming Service'])
+    const headers = [...div.querySelectorAll('.section-title')].map(h => h.textContent)
+    expect(headers).toEqual(['Status', 'Camera', 'Stream, Recording and Photos', 'Onboard Vision Output', 'MAVLink Video Streaming Service'])
   })
 
   test('lists camera modes, camera rates and stream options of the selected mode', async () => {
     stubFetch(videoData())
     const { div } = await renderPage()
     expect(options(labelled(div, 'Camera Mode'))).toEqual(['1280x720 MJPEG (max 30 fps)', '640x480 raw (max 25 fps)'])
-    const rateLabels = [...div.querySelectorAll('.accordion label')].filter(l => l.textContent === 'Framerate')
+    const rateLabels = [...div.querySelectorAll('.section label')].filter(l => l.textContent === 'Framerate')
     expect(options(rateLabels[0].parentElement.querySelector('select'))).toEqual(['30 fps', '15 fps'])
     expect(options(labelled(div, 'Stream Framerate'))).toEqual(['30 fps', '15 fps', '10 fps', '6 fps', '5 fps', '3 fps', '2 fps', '1 fps'])
     expect(options(labelled(div, 'Stream Resolution'))[0]).toBe('Same as camera (1280x720)')
     expect(options(labelled(div, 'Stream Resolution'))).not.toContain('640x480')
     expect(options(labelled(div, 'Resolution'))).toEqual(['1280x720', '960x540', '854x480', '640x360', '480x270', '320x180', '160x90'])
-    expect(options(labelled(div, 'Streaming Mode'))).toEqual(['Off', 'RTSP', 'RTP'])
+    expect(options(labelled(div, 'Protocol'))).toEqual(['RTSP', 'RTP'])
     expect(options(labelled(div, 'Compression'))).toEqual(['H.264', 'H.265 (software)'])
     expect(labelled(div, 'Record on Start')).not.toBeNull()
   })
@@ -184,6 +184,28 @@ describe('video page', () => {
     })
   })
 
+  test('unchecking Stream sends transport off and rechecking restores the previous protocol', async () => {
+    stubFetch(videoData({ selectedTransport: 'RTP' }))
+    const { div } = await renderPage()
+    const start = () => [...div.querySelectorAll('button')].find(b => b.textContent === 'Start Camera')
+    const streamBox = () => labelled(div, 'Stream')
+    expect(labelled(div, 'Protocol').value).toBe('RTP')
+    await act(async () => { streamBox().click() })
+    expect(labelled(div, 'Protocol')).toBeUndefined()
+    expect(labelled(div, 'Destination IP')).toBeUndefined()
+    expect(labelled(div, 'Record on Start')).not.toBeNull()
+    await act(async () => { streamBox().click() })
+    expect(labelled(div, 'Protocol').value).toBe('RTP')
+    await act(async () => { start().click() })
+    expect(startBody.transport).toBe('RTP')
+
+    stubFetch(videoData({ selectedTransport: 'RTP' }))
+    const second = (await renderPage()).div
+    await act(async () => { labelled(second, 'Stream').click() })
+    await act(async () => { [...second.querySelectorAll('button')].find(b => b.textContent === 'Start Camera').click() })
+    expect(startBody.transport).toBe('off')
+  })
+
   test('sends no stream size or rate when they equal the camera mode', async () => {
     stubFetch(videoData())
     const { div } = await renderPage()
@@ -207,7 +229,7 @@ describe('video page', () => {
     })
     expect(div.textContent).toContain('14.9 fps')
     expect(div.textContent).toContain('Stream: RTSP, 1 client')
-    expect(div.textContent).toContain('software encoder fallback')
+    expect(div.textContent).not.toContain('software encoder')
 
     await act(async () => {
       socket.handlers.CameraPipelineStatus({ clients: 0, restarts: 3, lastError: 'Could not read from resource /dev/video0', restarting: true, restartInMs: 3200 })

@@ -1,10 +1,17 @@
 import React from 'react'
+import Row from 'react-bootstrap/Row'
+import Col from 'react-bootstrap/Col'
+
 import basePage from './basePage.jsx'
-import { Card, Row, Col, Badge } from 'react-bootstrap'
+import Section from './components/ui/Section.jsx'
+import StatusDot from './components/ui/StatusDot.jsx'
+import SystemMonitor from './components/SystemMonitor.jsx'
+import { cameraState, cloudState, fcState, ntripState, ntripText, pppState } from './components/ui/status.js'
+import { formatByteRate } from './components/ui/format.js'
 
 class Home extends basePage {
   constructor (props) {
-    super(props, true) // Enable Socket.IO
+    super(props, true)
     this.state = {
       ...this.state,
       FCStatus: {
@@ -15,176 +22,68 @@ class Home extends basePage {
         FW: '',
         fcVersion: ''
       },
-      NTRIPStatus: 'Not connected',
-      PPPStatus: 'Not connected',
-      LogConversionStatus: 'N/A',
-      VideoStreamStatus: 'Not streaming'
+      NTRIPStatus: '',
+      PPPStatus: '',
+      CloudUploadStatus: '',
+      VideoStreamStatus: ''
     }
 
-    // Socket.io listeners for status updates
-    this.socket.on('FCStatus', (msg) => {
-      this.setState({ FCStatus: msg })
-    })
-
-    this.socket.on('NTRIPStatus', (msg) => {
-      this.setState({ NTRIPStatus: msg })
-    })
-
-    this.socket.on('PPPStatus', (msg) => {
-      this.setState({ PPPStatus: msg })
-    })
-
-    this.socket.on('LogConversionStatus', (msg) => {
-      this.setState({ LogConversionStatus: msg })
-    })
-
-    this.socket.on('VideoStreamStatus', (msg) => {
-      this.setState({ VideoStreamStatus: msg })
-    })
-
-    this.socket.on('reconnect', () => {
-      // refresh state on reconnection
-      this.componentDidMount()
-    })
+    for (const event of ['FCStatus', 'NTRIPStatus', 'PPPStatus', 'CloudUploadStatus', 'VideoStreamStatus']) {
+      this.socket.on(event, (msg) => this.setState({ [event]: msg }))
+    }
   }
 
   componentDidMount () {
     this.loadDone()
   }
 
-  // Helper method to determine status variant (color)
-  getStatusVariant (status) {
-    if (typeof status === 'string') {
-      if (status.toLowerCase().includes('active') || status.toLowerCase().includes('connected')) {
-        return 'success'
-      } else if (status.toLowerCase().includes('error') || status.toLowerCase().includes('failed')) {
-        return 'danger'
-      } else if (status.toLowerCase().includes('not') || status.toLowerCase().includes('no')) {
-        return 'secondary'
-      }
-    }
-    return 'warning'
+  renderTitle () {
+    return 'Overview'
   }
 
-  renderTitle () {
-    return 'System Status Overview'
+  // cards only for services that are not idle
+  renderService (title, status, toState, text = status) {
+    if (typeof status !== 'string' || toState(status) === 'off') return null
+    return (
+      <Col md={6} lg={4}>
+        <Section title={title}>
+          <StatusDot state={toState(status)}>{text}</StatusDot>
+        </Section>
+      </Col>
+    )
   }
 
   renderContent () {
-    
-    // Get the exact state of the camrea
-    const videoStatus = (this.state.VideoStreamStatus || '').toString();
-    let cameraBadgeLabel = 'Inactive';
-    if (videoStatus.toLowerCase().includes('inactive') || videoStatus.toLowerCase().includes('not')) {
-      cameraBadgeLabel = 'Inactive';
-    } else if (videoStatus.toLowerCase().includes('streaming')) {
-      cameraBadgeLabel = 'Active (Streaming)';
-    } else if (videoStatus.toLowerCase().includes('photo')) {
-      cameraBadgeLabel = 'Active (Photo)';
-    } else if (videoStatus.toLowerCase().includes('recording')) {
-      cameraBadgeLabel = 'Recording';
-    } else if (videoStatus.toLowerCase().includes('video')) {
-      cameraBadgeLabel = 'Active (Video)';
-    }
-    const cameraBadgeVariant = this.getStatusVariant(videoStatus);
+    const fc = this.state.FCStatus || {}
+    const conStatus = fc.conStatus || 'Not connected'
+    const video = (this.state.VideoStreamStatus || '').toString()
 
     return (
-      <div style={{ width: 650 }}>
-        <div className="mb-4">
-          <h5>Quick Links</h5>
-          <p>Use the navigation menu to configure system components:</p>
-          <ul>
-            <li><a href='https://github.com/stephendade/Rpanion-server'>Rpanion-server website</a></li>
-            <li><a href='https://www.docs.rpanion.com/software/rpanion-server'>Rpanion-server documentation</a></li>
-          </ul>
-        </div>
-
-        <p>Welcome to the Rpanion-server home page. Real-time system status is updated every second.</p>
-        
-        <Row className="mb-4">
-          <Col md={6} className="mb-3">
-            <Card>
-              <Card.Header>
-                <h5 className="mb-0">
-                  MAVLink Connection 
-                  <Badge bg={this.getStatusVariant(this.state.FCStatus.conStatus)} className="ms-2">
-                    {this.state.FCStatus.conStatus}
-                  </Badge>
-                </h5>
-              </Card.Header>
-              <Card.Body>
-                <p><strong>Packets:</strong> {this.state.FCStatus.numpackets}</p>
-                <p><strong>Data Rate:</strong> {this.state.FCStatus.byteRate} bytes/sec</p>
-                <p><strong>Vehicle:</strong> {this.state.FCStatus.vehType}</p>
-                <p><strong>Firmware:</strong> {this.state.FCStatus.FW} {this.state.FCStatus.fcVersion}</p>
-              </Card.Body>
-            </Card>
+      <div>
+        <Row className="card-row">
+          <Col md={6}>
+            <Section title="Flight Controller">
+              <p><StatusDot state={fcState(conStatus)}>{conStatus}</StatusDot></p>
+              <dl className="kv mb-0">
+                <dt>Vehicle</dt><dd>{fc.vehType || '-'}</dd>
+                <dt>Firmware</dt><dd>{[fc.FW, fc.fcVersion].filter(Boolean).join(' ') || '-'}</dd>
+                <dt>Packets</dt><dd>{fc.numpackets ?? 0}</dd>
+                <dt>Data rate</dt><dd>{formatByteRate(fc.byteRate ?? 0)}</dd>
+              </dl>
+            </Section>
           </Col>
-
-          <Col md={6} className="mb-3">
-            <Card>
-              <Card.Header>
-                <h5 className="mb-0">
-                  NTRIP Connection
-                  <Badge bg={this.getStatusVariant(this.state.NTRIPStatus)} className="ms-2">
-                    {this.state.NTRIPStatus.includes('Active') ? 'Active' : 'Inactive'}
-                  </Badge>
-                </h5>
-              </Card.Header>
-              <Card.Body>
-                <p>{this.state.NTRIPStatus}</p>
-              </Card.Body>
-            </Card>
-          </Col>
-
-          <Col md={6} className="mb-3">
-            <Card>
-              <Card.Header>
-                <h5 className="mb-0">
-                  PPP Connection
-                  <Badge bg={this.getStatusVariant(this.state.PPPStatus)} className="ms-2">
-                    {this.state.PPPStatus.includes('Active') ? 'Active' : 'Inactive'}
-                  </Badge>
-                </h5>
-              </Card.Header>
-              <Card.Body>
-                <p>{this.state.PPPStatus}</p>
-              </Card.Body>
-            </Card>
-          </Col>
-
-          <Col md={6} className="mb-3">
-            <Card>
-              <Card.Header>
-                <h5 className="mb-0">
-                  Camera
-                  <Badge bg={cameraBadgeVariant} className="ms-2">
-                    {cameraBadgeLabel}
-                  </Badge>
-                </h5>
-              </Card.Header>
-              <Card.Body>
-                <p>{videoStatus}</p>
-              </Card.Body>
-            </Card>
-          </Col>
-
-          <Col md={6} className="mb-3">
-            <Card>
-              <Card.Header>
-                <h5 className="mb-0">
-                  Log Conversion
-                  <Badge bg={this.getStatusVariant(this.state.LogConversionStatus)} className="ms-2">
-                    {this.state.LogConversionStatus === 'N/A' ? 'N/A' : (this.state.LogConversionStatus.includes('Active') ? 'Active' : 'Inactive')}
-                  </Badge>
-                </h5>
-              </Card.Header>
-              <Card.Body>
-                <p>{this.state.LogConversionStatus}</p>
-              </Card.Body>
-            </Card>
+          <Col md={6}>
+            <Section title="Camera">
+              <StatusDot state={cameraState(video)}>{video || 'No status'}</StatusDot>
+            </Section>
           </Col>
         </Row>
+        <Row className="card-row">
+          {this.renderService('NTRIP', this.state.NTRIPStatus, ntripState, ntripText(this.state.NTRIPStatus))}
+          {this.renderService('PPP', this.state.PPPStatus, pppState)}
+          {this.renderService('Cloud Upload', this.state.CloudUploadStatus, cloudState)}
+        </Row>
+        <SystemMonitor socket={this.socket} token={this.state.token} />
       </div>
     )
   }

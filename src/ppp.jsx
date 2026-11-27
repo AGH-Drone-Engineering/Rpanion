@@ -1,9 +1,11 @@
 import React from 'react';
 import { Card, Form, Button, Alert } from 'react-bootstrap';
 import basePage from './basePage.jsx';
+import Section from './components/ui/Section.jsx';
+import StatusDot from './components/ui/StatusDot.jsx';
+import { pppState } from './components/ui/status.js';
 import IPAddressInput from './components/IPAddressInput.jsx';
 
-import './css/styles.css';
 
 class PPPPage extends basePage {
     constructor(props, useSocketIO = true) {
@@ -120,67 +122,55 @@ class PPPPage extends basePage {
     };
 
     renderTitle() {
-        return "PPP Configuration";
+        return "PPP";
     }
 
     renderContent() {
+        const st = this.state.PPPStatus || ''
         return (
         <div>
-            <p><i>Configure a PPP connection to the flight controller. Requires SERIALn_PROTOCOL=48</i></p>
-            <p><i>Hardware flow control support is required on the Companion UART</i></p>
-            <p><i>Higher baud rates may not be supported on some UARTS</i></p>
-            <h2>Configuration</h2>
-                <Form style={{ width: 600 }}>
-                    <div className="form-group row" style={{ marginBottom: '5px' }}>
-                        <label className="col-sm-4 col-form-label">UART Port</label>
-                        <div className="col-sm-7">
-                            <Form.Select disabled={this.state.config.enabled === true} onChange={this.handleUartChange} value={this.state.config.selDevice}>
-                                {this.state.config.serialDevices.map((device, index) => (
-                                    <option key={index} value={device.value}>{device.label}</option>
-                                ))}
-                            </Form.Select>
-                        </div>
-                    </div>
-                    <div className="form-group row" style={{ marginBottom: '5px' }}>
-                        <label className="col-sm-4 col-form-label">Baudrate</label>
-                        <div className="col-sm-5">
-                            <Form.Select disabled={this.state.config.enabled === true} onChange={this.handleBaudrateChange} value={this.state.config.selBaudRate}>
-                                {this.state.config.baudRates.map((rate, index) => (
-                                    <option key={index} value={rate.value}>{rate.label}</option>
-                                ))}
-                            </Form.Select>
-                        </div>
-                    </div>
-                    <div className="form-group row" style={{ marginBottom: '5px' }}>
-                        <label className="col-sm-4 col-form-label">Local IP Address</label>
-                        <div className="col-sm-7">
-                            <IPAddressInput
+            <Section title="Status">
+                <StatusDot state={pppState(st)}>{st || 'Disconnected'}</StatusDot>
+            </Section>
+            <Section title="Configuration">
+                <Form>
+                    <Form.Group className="mb-3">
+                        <Form.Label>UART Port</Form.Label>
+                        <Form.Select disabled={this.state.config.enabled === true} onChange={this.handleUartChange} value={this.state.config.selDevice}>
+                            {this.state.config.serialDevices.map((device, index) => (
+                                <option key={index} value={device.value}>{device.label}</option>
+                            ))}
+                        </Form.Select>
+                    </Form.Group>
+                    <Form.Group className="mb-3">
+                        <Form.Label>Baudrate</Form.Label>
+                        <Form.Select disabled={this.state.config.enabled === true} onChange={this.handleBaudrateChange} value={this.state.config.selBaudRate}>
+                            {this.state.config.baudRates.map((rate, index) => (
+                                <option key={index} value={rate.value}>{rate.label}</option>
+                            ))}
+                        </Form.Select>
+                    </Form.Group>
+                    <Form.Group className="mb-3">
+                        <Form.Label>Local IP Address</Form.Label>
+                        <IPAddressInput
                             name="localIP"
                             value={this.state.config.localIP || ''}
                             onChange={this.handleConfigChange}
                             disabled={this.state.config.enabled === true}
-                            />
-                        </div>
-                    </div>
-                    <div className="form-group row" style={{ marginBottom: '5px' }}>
-                        <label className="col-sm-4 col-form-label">Remote IP Address</label>
-                        <div className="col-sm-7">
-                            <IPAddressInput
+                        />
+                    </Form.Group>
+                    <Form.Group className="mb-3">
+                        <Form.Label>Remote IP Address</Form.Label>
+                        <IPAddressInput
                             name="remoteIP"
                             value={this.state.config.remoteIP || ''}
                             onChange={this.handleConfigChange}
                             disabled={this.state.config.enabled === true}
-                            />
-                        </div>
-                    </div>
-                    <div className="form-group row" style={{ marginBottom: '5px' }}>
-                        <div className="col-sm-10">
-                            <Button onClick={this.handleSubmit} className="btn btn-primary">{this.state.config.enabled === true ? "Disable" : "Enable"}</Button>
-                        </div>
-                      </div>
+                        />
+                    </Form.Group>
+                    <Button onClick={this.handleSubmit} className="btn btn-primary">{this.state.config.enabled === true ? "Disable" : "Enable"}</Button>
                 </Form>
-            <h2>Status</h2>
-            <p>{this.state.PPPStatus}</p>
+            </Section>
         </div>
         );
     }

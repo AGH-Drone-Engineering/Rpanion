@@ -1,13 +1,33 @@
 import Button from 'react-bootstrap/Button';
 import Table from 'react-bootstrap/Table';
-import Accordion from 'react-bootstrap/Accordion';
+import Section from './components/ui/Section.jsx';
+import StatusDot from './components/ui/StatusDot.jsx';
 import Form from 'react-bootstrap/Form';
+import LockedHint from './components/ui/LockedHint.jsx';
+import HelpTip from './components/ui/HelpTip.jsx';
+import { fcState } from './components/ui/status.js';
+import { formatByteRate } from './components/ui/format.js';
+
+const LOCKED_TEXT = 'Stop telemetry first to change this';
 
 import React from 'react'
 
 import basePage from './basePage.jsx';
 
-import './css/styles.css';
+
+function ConsoleOutput({ value }) {
+  const ref = React.useRef(null);
+  const pinned = React.useRef(true);
+  React.useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [value]);
+  const onScroll = () => {
+    const el = ref.current;
+    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+  };
+  return <Form.Control as="textarea" readOnly rows={5} className="console-output" ref={ref} onScroll={onScroll} value={value} />;
+}
 
 class FCPage extends basePage {
   constructor(props, useSocketIO = true) {
@@ -23,7 +43,7 @@ class FCPage extends basePage {
       serialPortSelected: null,
       baudRateSelected: null,
       mavVersionSelected: null,
-      udpInputPort: 14551, // Add this line
+      udpInputPort: 14551,
       enableHeartbeat: null,
       enableTCP: null,
       FCStatus: {},
@@ -191,188 +211,164 @@ class FCPage extends basePage {
         <tr key={index}>
           <td>{output.IPPort}</td>
           <td>{output.desc}</td>
-          <td><Button size="sm" id={index} onClick={() => this.removeUdpOutput(output)}>Delete</Button></td>
+          <td><Button size="sm" variant="outline-danger" id={index} onClick={() => this.removeUdpOutput(output)}>Delete</Button></td>
         </tr>
       )
     });
   }
 
-  renderContent() {
+  renderCheck(id, label, checked, onChange, help) {
+    const locked = this.state.telemetryStatus;
     return (
-      <div style={{ width: 650 }}>
-        <Accordion defaultActiveKey="0">
-          <Accordion.Item eventKey="0">
-          <Accordion.Header>Flight Controller Input</Accordion.Header>
-          <Accordion.Body>
-            <p><i>Flight Controller connection to this device</i></p>
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-4 col-form-label">Input Type</label>
-              <div className="col-sm-8">
-                <Form.Select value={this.state.selInputType} onChange={this.handleInputTypeChange} disabled={this.state.telemetryStatus}>
-                  {this.state.inputTypes.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </Form.Select>
-              </div>
-            </div>
-            {this.state.selInputType === null || this.state.selInputType === 'UART' ? (
-            <>
-              <div className="form-group row" style={{ marginBottom: '5px' }}>
-                  <label className="col-sm-4 col-form-label">Serial Device</label>
-                  <div className="col-sm-8">
-                    <Form.Select disabled={this.state.telemetryStatus} onChange={this.handleSerialPortChange} value={this.state.serialPortSelected}>
-                      {this.state.serialPorts.map((option) => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
-                      ))}
-                    </Form.Select>
-                  </div>
-              </div>
-              <div className="form-group row" style={{ marginBottom: '5px' }}>
-                  <label className="col-sm-4 col-form-label">Baud Rate</label>
-                  <div className="col-sm-8">
-                    <Form.Select disabled={this.state.telemetryStatus} onChange={this.handleBaudRateChange} value={this.state.baudRateSelected}>
-                      {this.state.baudRates.map((option) => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
-                      ))}
-                    </Form.Select>
-                  </div>
-              </div>
-            </>
-            ) : (
-              <>
-                <div className="form-group row" style={{ marginBottom: '5px' }}>
-                  <label className="col-sm-5 col-form-label">UDP Input Port (NET_Pn_PORT)</label>
-                  <div className="col-sm-7">
-                    <input 
-                      type="number" 
-                      min="1000" 
-                      max="65535" 
-                      value={this.state.udpInputPort}
-                      onChange={this.handleUDPInputPortChange}
-                      disabled={this.state.telemetryStatus}
-                    />
-                  </div>
-                </div>
-                <div className="form-group row" style={{ marginBottom: '5px' }}>
-                  <p><i>Requires NET_Pn_TYPE=1 and NET_Pn_IP*=Rpanion IP Address</i></p>
-                </div>
-              </>
-            )}
+      <Form.Check type="checkbox" id={id} className="mb-2">
+        <LockedHint locked={locked} text={LOCKED_TEXT} as="span">
+          <Form.Check.Input type="checkbox" checked={!!checked} disabled={locked} onChange={onChange} />
+        </LockedHint>
+        <Form.Check.Label>
+          <LockedHint locked={locked} text={LOCKED_TEXT} as="span"><span>{label}</span></LockedHint>
+          <HelpTip text={help} />
+        </Form.Check.Label>
+      </Form.Check>
+    );
+  }
 
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-4 col-form-label">MAVLink Version</label>
-              <div className="col-sm-8">
-                <Form.Select disabled={this.state.telemetryStatus} onChange={this.handleMavVersionChange} value={this.state.mavVersionSelected}>
-                  {this.state.mavVersions.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </Form.Select>
-              </div>
-            </div>
-          </Accordion.Body>
-        </Accordion.Item>
-        <Accordion.Item eventKey="1">
-          <Accordion.Header>Telemetry Destinations</Accordion.Header>
-          <Accordion.Body>
-            <p><i>Telemetry must be stopped before the below options can be edited.</i></p>
-            <h3>UDP Client</h3>
-            <p><i>Send telemetry to a specific IP:port. Use &quot;UDP&quot; option in Mission Planner.</i></p>
-            <Table id='UDPOut' striped bordered hover size="sm">
+  renderStatusDot() {
+    const st = this.state.FCStatus.conStatus || 'Not connected';
+    return <StatusDot state={fcState(st)}>{st}</StatusDot>;
+  }
+
+  renderContent() {
+    const locked = this.state.telemetryStatus;
+    const fc = this.state.FCStatus;
+    const isUART = this.state.selInputType === null || this.state.selInputType === 'UART';
+    return (
+      <div>
+        <Section title="Status" actions={
+          <Button size="sm" disabled={!locked} onClick={this.handleFCReboot}>Reboot Flight Controller</Button>
+        }>
+          <p>{this.renderStatusDot()}</p>
+          <dl className="kv kv-rows">
+            {[
+              ['Vehicle', fc.vehType || '-'],
+              ['Firmware', [fc.FW, fc.fcVersion].filter(Boolean).join(' ') || '-'],
+              ['Packets', fc.numpackets ?? 0],
+              ['Data rate', formatByteRate(fc.byteRate ?? 0)],
+              ['Drone-facade', fc.facadeConnected ? 'Connected (1/192)' : 'Not connected'],
+              ...(fc.vehiclePosition && fcState(fc.conStatus) !== 'off' ? [
+                ['Position', fc.vehiclePosition.lat === 0 && fc.vehiclePosition.lon === 0 ? 'No fix' : `${fc.vehiclePosition.lat.toFixed(7)}, ${fc.vehiclePosition.lon.toFixed(7)}`],
+                ['Altitude', `${fc.vehiclePosition.relAlt.toFixed(2)}m (Rel) / ${fc.vehiclePosition.alt.toFixed(2)}m (MSL)`],
+                ['Heading', `${fc.vehiclePosition.hdg.toFixed(0)}°`]
+              ] : [])
+            ].map(([label, value]) => (
+              <React.Fragment key={label}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </React.Fragment>
+            ))}
+          </dl>
+          <Form.Group className="mt-3">
+            <Form.Label>Console Output</Form.Label>
+            <ConsoleOutput value={fc.statusText || ''} />
+          </Form.Group>
+        </Section>
+
+        <Section title="Input" actions={
+          <Button size="sm" disabled={this.state.selInputType === null || (this.state.serialPorts.length === 0 && this.state.selInputType === 'UART')} onClick={this.handleSubmit}>{locked ? "Stop Telemetry" : "Start Telemetry"}</Button>
+        }>
+          <div className="row g-3">
+            <Form.Group className="col-12 col-md-6">
+              <Form.Label>Input Type</Form.Label>
+              <LockedHint locked={locked} text={LOCKED_TEXT}><Form.Select value={this.state.selInputType ?? ''} onChange={this.handleInputTypeChange} disabled={locked}>
+                {this.state.inputTypes.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </Form.Select></LockedHint>
+            </Form.Group>
+            {isUART ? (
+              <>
+                <Form.Group className="col-12 col-md-6">
+                  <Form.Label>Serial Device</Form.Label>
+                  <LockedHint locked={locked} text={LOCKED_TEXT}><Form.Select disabled={locked} onChange={this.handleSerialPortChange} value={this.state.serialPortSelected ?? ''}>
+                    {this.state.serialPorts.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </Form.Select></LockedHint>
+                </Form.Group>
+                <Form.Group className="col-12 col-md-6">
+                  <Form.Label>Baud Rate</Form.Label>
+                  <LockedHint locked={locked} text={LOCKED_TEXT}><Form.Select disabled={locked} onChange={this.handleBaudRateChange} value={this.state.baudRateSelected ?? ''}>
+                    {this.state.baudRates.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </Form.Select></LockedHint>
+                </Form.Group>
+              </>
+            ) : (
+              <Form.Group className="col-12 col-md-6">
+                <Form.Label>UDP Input Port (NET_Pn_PORT)</Form.Label>
+                <LockedHint locked={locked} text={LOCKED_TEXT}><Form.Control type="number" min="1000" max="65535" value={this.state.udpInputPort}
+                  onChange={this.handleUDPInputPortChange} disabled={locked} /></LockedHint>
+              </Form.Group>
+            )}
+            <Form.Group className="col-12 col-md-6">
+              <Form.Label>MAVLink Version</Form.Label>
+              <LockedHint locked={locked} text={LOCKED_TEXT}><Form.Select disabled={locked} onChange={this.handleMavVersionChange} value={this.state.mavVersionSelected ?? ''}>
+                {this.state.mavVersions.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </Form.Select></LockedHint>
+            </Form.Group>
+          </div>
+        </Section>
+
+        <Section title="Telemetry destinations">
+          <h3 className="h6">UDP Client</h3>
+          <div className="table-responsive">
+            <Table id='UDPOut' className="dest-table" size="sm">
               <thead>
                 <tr><th>Destination IP:Port</th><th>Description</th><th>Action</th></tr>
               </thead>
               <tbody>
-                <tr key="rpanion"><td>127.0.0.1:14540</td><td>Rpanion-server</td><td><i>Required</i></td></tr>
-                <tr key="facade"><td>127.0.0.1:14542</td><td>rpanion-drone</td><td><i>Required</i></td></tr>
+                <tr key="rpanion"><td>127.0.0.1:14540</td><td>Rpanion-server</td><td className="text-muted">Built-in</td></tr>
+                <tr key="facade"><td>127.0.0.1:14542</td><td>Drone-facade</td><td className="text-muted">Built-in</td></tr>
                 {this.renderUDPTableData(this.state.UDPoutputs)}
               </tbody>
             </Table>
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-4 col-form-label">Add new destination</label>
-              <div className="col-sm-8">
-                <input type="text" placeholder="IP:port" onChange={this.changeaddrow} disabled={this.state.telemetryStatus} value={this.state.addrow} style={{ width: '150px' }} />{' '}
-                <input type="text" placeholder="Description or tag" maxLength={64} onChange={this.changeadddesc} disabled={this.state.telemetryStatus} value={this.state.adddesc} style={{ width: '180px' }} />{' '}
-                <Button size="sm" disabled={this.state.telemetryStatus} onClick={this.addUdpOutput}>Add</Button>
-              </div>
-            </div>
-            <br />
-            <h3>UDP Server</h3>
-            <p><i>Allow a single GCS to connect to this device&quot;s IP:port. Multiple GCS&quot;s cannot be connected here. Use &quot;UDPCI&quot; option in Mission Planner.</i></p>
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-4 col-form-label">Enable UDP Server</label>
-              <div className="col-sm-8">
-                <input type="checkbox" checked={this.state.enableUDPB} disabled={this.state.telemetryStatus} onChange={this.handleUseUDPBChange} />
-                </div>
-            </div>
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-4 col-form-label">UDP Server Port</label>
-              <div className="col-sm-8">
-                <input type="number" min="1000" max="20000" step="1" onChange={this.changeUDPBPort} value={this.state.UDPBPort} disabled={!this.state.enableUDPB || this.state.telemetryStatus} />
-              </div>
-            </div>
-            <br />
-            <h3>TCP Server</h3>
-            <p><i>Allow multiple GCS&quot;s to connect to this device&quot;s IP:port. Use &quot;TCP&quot; option in Mission Planner.</i></p>
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-5 col-form-label">Enable TCP Server at port 5760</label>
-              <div className="col-sm-7">
-              <input type="checkbox" checked={this.state.enableTCP} disabled={this.state.telemetryStatus} onChange={this.handleUseTCPChange} />
-              </div>
-            </div>
-          </Accordion.Body>
-        </Accordion.Item>
-        <Accordion.Item eventKey="2">
-          <Accordion.Header>Other Options</Accordion.Header>
-          <Accordion.Body>
-            <p><i>Advertise RPanion as an onboard companion computer on the MAVLink network</i></p>
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-5 col-form-label">Enable MAVLink heartbeats</label>
-              <div className="col-sm-7">
-              <input type="checkbox" checked={this.state.enableHeartbeat} disabled={this.state.telemetryStatus} onChange={this.handleUseHeartbeatChange} />
-              </div>
-            </div>
-            <br />
-            <p><i>Send SYSTEM_TIME messages to synchronize flight controller clock (every 10 seconds)</i></p>
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-5 col-form-label">Enable SYSTEM_TIME messages</label>
-              <div className="col-sm-7">
-              <input type="checkbox" checked={this.state.enableTimesync} disabled={this.state.telemetryStatus} onChange={this.handleTimesyncChange} />
-              </div>
-            </div>
-            <br />
-            <p><i>Send CPU, RAM, temperature and disk use to the flight controller as ONBOARD_COMPUTER_STATUS messages (every second)</i></p>
-            <div className="form-group row" style={{ marginBottom: '5px' }}>
-              <label className="col-sm-5 col-form-label">Enable companion health messages</label>
-              <div className="col-sm-7">
-              <input type="checkbox" checked={this.state.enableComputerStatus} disabled={this.state.telemetryStatus} onChange={this.handleComputerStatusChange} />
-              </div>
-            </div>
-          </Accordion.Body>
-        </Accordion.Item>
-        </Accordion>
-        <div className="form-group row" style={{ marginBottom: '5px' }}>
-          <div className="col-sm-8">
-            <Button disabled={this.state.selInputType === null || (this.state.serialPorts.length === 0 && this.state.selInputType === 'UART')} onClick={this.handleSubmit}>{this.state.telemetryStatus ? "Stop Telemetry" : "Start Telemetry"}</Button>
           </div>
-        </div>
-        <h2>Status</h2>
-        <p>Packets Received: {this.state.FCStatus.numpackets} ({this.state.FCStatus.byteRate} bytes/sec)</p>
-        <p>Connection Status: {this.state.FCStatus.conStatus}</p>
-        <p>Vehicle Type: {this.state.FCStatus.vehType}</p>
-        <p>Vehicle Firmware: {this.state.FCStatus.FW}{this.state.FCStatus.fcVersion === '' ? '' : (', Version: ' + this.state.FCStatus.fcVersion)}</p>
-        <p>Drone facade: {this.state.FCStatus.facadeConnected ? 'Connected (1/192)' : 'Not connected'}</p>
-        {this.state.FCStatus.vehiclePosition &&
-          <>
-            <p>Position: {this.state.FCStatus.vehiclePosition.lat.toFixed(7)}, {this.state.FCStatus.vehiclePosition.lon.toFixed(7)}</p>
-            <p>Altitude: {this.state.FCStatus.vehiclePosition.relAlt.toFixed(2)}m (Rel) / {this.state.FCStatus.vehiclePosition.alt.toFixed(2)}m (MSL)</p>
-            <p>Heading: {this.state.FCStatus.vehiclePosition.hdg.toFixed(0)}°</p>
-          </>
-        }
-        <label>Console Output:
-          <textarea readOnly rows="5" cols="50" value={this.state.FCStatus.statusText}></textarea>
-        </label>
-        <br />
-        <Button size="sm" disabled={!this.state.telemetryStatus} onClick={this.handleFCReboot}>Reboot Flight Controller</Button>
+          <div className="row g-2 mb-4">
+            <Form.Group className="col-12 col-md-4">
+              <Form.Label>Add new destination</Form.Label>
+              <LockedHint locked={locked} text={LOCKED_TEXT}><Form.Control type="text" placeholder="IP:port" onChange={this.changeaddrow} disabled={locked} value={this.state.addrow} /></LockedHint>
+            </Form.Group>
+            <Form.Group className="col-12 col-md-5">
+              <Form.Label>Description</Form.Label>
+              <LockedHint locked={locked} text={LOCKED_TEXT}><Form.Control type="text" placeholder="Description or tag" maxLength={64} onChange={this.changeadddesc} disabled={locked} value={this.state.adddesc} /></LockedHint>
+            </Form.Group>
+            <div className="col-12 col-md-3 d-flex align-items-end">
+              <LockedHint locked={locked} text={LOCKED_TEXT}><Button disabled={locked} onClick={this.addUdpOutput}>Add</Button></LockedHint>
+            </div>
+          </div>
+
+          <h3 className="h6">UDP Server</h3>
+          <div className="row g-3 mb-4">
+            <Form.Group className="col-12 col-md-6 d-flex align-items-end">
+              {this.renderCheck("enableUDPB", "Enable UDP Server", this.state.enableUDPB, this.handleUseUDPBChange, "Listens on the UDP server port below so a ground station can connect to this device and receive MAVLink.")}
+            </Form.Group>
+            <Form.Group className="col-12 col-md-6">
+              <Form.Label>UDP Server Port</Form.Label>
+              <LockedHint locked={locked} text={LOCKED_TEXT}><Form.Control type="number" min="1000" max="20000" step="1" onChange={this.changeUDPBPort} value={this.state.UDPBPort} disabled={!this.state.enableUDPB || locked} /></LockedHint>
+            </Form.Group>
+          </div>
+
+          <h3 className="h6">TCP Server</h3>
+          {this.renderCheck("enableTCP", "Enable TCP Server at port 5760", this.state.enableTCP, this.handleUseTCPChange, "Accepts MAVLink connections over TCP on port 5760.")}
+        </Section>
+
+        <Section title="Options">
+          {this.renderCheck("enableHeartbeat", "Enable MAVLink heartbeats", this.state.enableHeartbeat, this.handleUseHeartbeatChange, "Sends a heartbeat to the flight controller every second, identifying this device as an onboard computer.")}
+          {this.renderCheck("enableTimesync", "Enable SYSTEM_TIME messages", this.state.enableTimesync, this.handleTimesyncChange, "Sends this device's clock to the flight controller every 10 seconds.")}
+          {this.renderCheck("enableComputerStatus", "Enable companion health messages", this.state.enableComputerStatus, this.handleComputerStatusChange, "Sends ONBOARD_COMPUTER_STATUS every second with CPU load, RAM, temperature and disk use.")}
+        </Section>
       </div>
     );
   }

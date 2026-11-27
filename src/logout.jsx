@@ -2,7 +2,6 @@ import Button from 'react-bootstrap/Button';
 import basePage from './basePage.jsx'
 import React from 'react'
 
-import './css/styles.css';
 
 class logoutPage extends basePage {
     constructor (props) {

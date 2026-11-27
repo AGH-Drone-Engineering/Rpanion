@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
 import React from 'react'
 import { describe, test } from 'vitest'
 
-import About from './about.jsx'
+import System from './system.jsx'
 import Home from './home.jsx'
 import NetworkConfig from './networkconfig.jsx'
 import Video from './video.jsx'
@@ -12,7 +13,7 @@ import LogBrowser from './logBrowser.jsx'
 import NTRIPPage from './ntripcontroller.jsx'
 import AdhocConfig from './adhocwifi.jsx'
 import CloudConfig from './cloud.jsx'
-import DeviceSettings from './deviceSettings.jsx'
+import MorePage from './more.jsx'
 import PPPConnection from '../server/pppConnection.js'
 
 describe('#apptest()', function () {
@@ -23,10 +24,10 @@ describe('#apptest()', function () {
     root.unmount()
   })
 
-  test('about page renders without crashing', function () {
+  test('system page renders without crashing', function () {
     const div = document.createElement('div')
     const root = createRoot(div)
-    root.render(<About />)
+    root.render(<System />)
     root.unmount()
   })
 
@@ -79,17 +80,17 @@ describe('#apptest()', function () {
     root.unmount()
   })
 
-  test('device settings page renders without crashing', function () {
-    const div = document.createElement('div')
-    const root = createRoot(div)
-    root.render(<DeviceSettings />)
-    root.unmount()
-  })
-
   test('PPP connection page renders without crashing', function () {
     const div = document.createElement('div')
     const root = createRoot(div)
     root.render(<PPPConnection />)
+    root.unmount()
+  })
+
+  test('more page renders without crashing', function () {
+    const div = document.createElement('div')
+    const root = createRoot(div)
+    root.render(<MemoryRouter><MorePage authEnabled={false} /></MemoryRouter>)
     root.unmount()
   })
 })

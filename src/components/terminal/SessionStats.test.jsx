@@ -58,7 +58,7 @@ describe('SessionStats', () => {
     expect(bars).toHaveLength(2)
     expect(bars[0].getAttribute('aria-valuenow')).toBe('25')
     expect(bars[1].getAttribute('aria-valuenow')).toBe('100')
-    expect(div.textContent).toContain('512 MB of 2048 MB')
+    expect(div.textContent).toContain('512 / 2048 MB')
     expect(div.textContent).toContain('100% of 4 cores')
     expect(div.textContent).toContain('Killed when out of memory: 0')
     expect(div.querySelectorAll('[aria-label="Help"]')).toHaveLength(1)

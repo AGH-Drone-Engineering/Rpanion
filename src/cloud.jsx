@@ -2,9 +2,11 @@ import Button from 'react-bootstrap/Button'
 import Form from 'react-bootstrap/Form'
 import React from 'react'
 
+import Section from './components/ui/Section.jsx'
+import StatusDot from './components/ui/StatusDot.jsx'
+import { cloudState } from './components/ui/status.js'
 import basePage from './basePage.jsx'
 
-import './css/styles.css'
 
 class CloudConfig extends basePage {
   constructor (props, useSocketIO = true) {
@@ -152,70 +154,39 @@ class CloudConfig extends basePage {
   }
 
   renderContent () {
+    const st = this.state.uploadStatus || ''
     return (
-            <div style={{ width: 650 }}>
-              <p><i>Automatically upload flight logs and/or media to a remote (network) destination over an ssh connection</i></p>
-                <h3>Cloud Upload</h3>
-                <p>Selected items are synchronised to the remote destination below using rsync, every 20 seconds. Logs (tlogs, bin logs and kmz logs) are synced to the destination itself; Media (photos/videos) is synced to a <code>media</code> subfolder there.</p>
-                <p>Destination format is <code>username@server:/path/to/remote/dir</code>, where <code>username</code> has an ssh publickey on the remote server.</p>
-                <Form>
-                    <div className="form-group row" style={{ marginBottom: '5px' }}>
-                        <label className="col-sm-3 col-form-label">Rsync Destination</label>
-                        <div className="col-sm-7">
-                            <input type="text" className="form-control" name="binUploadLink" disabled={this.state.uploadEnabled === true ? true : false} onChange={this.changeHandler} value={this.state.binUploadLink}/>
-                        </div>
-                    </div>
-                    <div className="form-group row" style={{ marginBottom: '5px' }}>
-                        <label className="col-sm-3 col-form-label">Sync file deletions</label>
-                        <div className="col-sm-7">
-                        <input name="syncDeletions" type="checkbox" disabled={this.state.uploadEnabled === true ? true : false} checked={this.state.syncDeletions} onChange={this.toggleSyncDelete}/>
-                        </div>
-                    </div>
-                    <div className="form-group row" style={{ marginBottom: '5px' }}>
-                        <label className="col-sm-3 col-form-label">Destination is Windows</label>
-                        <div className="col-sm-7">
-                        <input name="windowsDestination" type="checkbox" disabled={this.state.uploadEnabled === true ? true : false} checked={this.state.windowsDestination} onChange={this.toggleWindowsDestination}/>
-                        </div>
-                    </div>
-                    <div className="form-group row" style={{ marginBottom: '5px' }}>
-                        <label className="col-sm-3 col-form-label">Only upload while disarmed</label>
-                        <div className="col-sm-7" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                        <input name="onlyWhenDisarmed" type="checkbox" disabled={this.state.uploadEnabled === true ? true : false} checked={this.state.onlyWhenDisarmed} onChange={this.toggleOnlyWhenDisarmed}/>
-                        <span>Vehicle state: {this.state.vehicleArmedState.charAt(0).toUpperCase() + this.state.vehicleArmedState.slice(1)}</span>
-                        </div>
-                    </div>
-                    <div className="form-group row" style={{ marginBottom: '5px' }}>
-                        <label className="col-sm-3 col-form-label">Upload</label>
-                        <div className="col-sm-7" style={{ display: 'flex', gap: '24px' }}>
-                          <Form.Check inline type="checkbox" label="Logs" name="uploadLogs" disabled={this.state.uploadEnabled === true ? true : false} checked={this.state.uploadLogs} onChange={this.toggleUploadLogs}/>
-                          <Form.Check inline type="checkbox" label="Media" name="uploadMedia" disabled={this.state.uploadEnabled === true ? true : false} checked={this.state.uploadMedia} onChange={this.toggleUploadMedia}/>
-                        </div>
-                    </div>
-
-                    <div className="form-group row" style={{ marginBottom: '5px' }}>
-                        <div className="col-sm-10" style={{ display: 'flex', gap: '10px' }}>
-                        <Button onClick={this.handleToggleUploadSubmit} className="btn btn-primary">{this.state.uploadEnabled === true ? 'Disable' : 'Enable'}</Button>
-                        <Button onClick={this.handleUploadNowSubmit} disabled={!this.state.binUploadLink} className="btn btn-secondary">Upload Now</Button>
-                        </div>
-                    </div>
-                    <p>Status: {this.state.uploadStatus}</p>
-                </Form>
-                <h3>Publickeys</h3>
-                <p><i>All rpanion-server publickeys on this device</i></p>
-                <p>One of the below keys must be added to <code>~/.ssh/authorized_keys</code> on the remote server, in order to allow rpanion-server to authenticate using SSH.</p>
-                  <div style={{ fontFamily: "monospace", width: 700, wordWrap: 'break-word' }}>
-                  <hr/>
-                    {this.state.pubkey.map(item => {
-                      return (
-                          <div key={item}>
-                            <p>{ item }</p>
-                            <hr/>
-                          </div>
-                          );
-                    })}
-                  </div>
+      <div>
+        <Section title="Status">
+          <StatusDot state={cloudState(st)}>{st || 'Disabled'}</StatusDot>
+        </Section>
+        <Section title="Configuration">
+          <Form>
+            <Form.Group className="mb-3">
+              <Form.Label>Rsync Destination</Form.Label>
+              <Form.Control type="text" name="binUploadLink" disabled={this.state.uploadEnabled === true} onChange={this.changeHandler} value={this.state.binUploadLink} />
+            </Form.Group>
+            <Form.Check type="checkbox" id="syncDeletions" className="mb-2" label="Sync file deletions" name="syncDeletions" disabled={this.state.uploadEnabled === true} checked={this.state.syncDeletions} onChange={this.toggleSyncDelete} />
+            <Form.Check type="checkbox" id="windowsDestination" className="mb-2" label="Destination is Windows" name="windowsDestination" disabled={this.state.uploadEnabled === true} checked={this.state.windowsDestination} onChange={this.toggleWindowsDestination} />
+            <Form.Check type="checkbox" id="onlyWhenDisarmed" className="mb-2" label={`Only upload while disarmed (vehicle: ${this.state.vehicleArmedState.charAt(0).toUpperCase() + this.state.vehicleArmedState.slice(1)})`} name="onlyWhenDisarmed" disabled={this.state.uploadEnabled === true} checked={this.state.onlyWhenDisarmed} onChange={this.toggleOnlyWhenDisarmed} />
+            <div className="mb-3">
+              <Form.Check inline type="checkbox" id="uploadLogs" label="Upload logs" name="uploadLogs" disabled={this.state.uploadEnabled === true} checked={this.state.uploadLogs} onChange={this.toggleUploadLogs} />
+              <Form.Check inline type="checkbox" id="uploadMedia" label="Upload media" name="uploadMedia" disabled={this.state.uploadEnabled === true} checked={this.state.uploadMedia} onChange={this.toggleUploadMedia} />
             </div>
+            <div className="d-flex flex-wrap gap-2">
+              <Button onClick={this.handleToggleUploadSubmit} className="btn btn-primary">{this.state.uploadEnabled === true ? 'Disable' : 'Enable'}</Button>
+              <Button onClick={this.handleUploadNowSubmit} variant="outline-primary" disabled={!this.state.binUploadLink}>Upload Now</Button>
+            </div>
+          </Form>
+        </Section>
+        <Section title="Public keys">
+          {this.state.pubkey.map(item => (
+            <p key={item} className="mb-2 font-monospace">{item}</p>
+          ))}
+        </Section>
+      </div>
     )
+
   }
 }
 

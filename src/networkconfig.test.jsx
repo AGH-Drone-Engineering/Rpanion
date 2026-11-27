@@ -27,6 +27,7 @@ const responses = {
   '/api/wifisettings': { apAutoReconnect: true },
   '/api/ethernetaliases': [],
   '/api/networkIP': { netConnectionDetails: { DHCP: 'shared', IP: '10.0.2.100', subnet: '255.255.255.0', mode: 'ap', band: 'bg', priority: 0 } },
+  '/api/networkclients': { apname: 'rpanion', apclients: [{ hostname: 'laptop', ip: '10.0.2.10' }] },
   '/api/auth': {}
 }
 
@@ -87,6 +88,25 @@ describe('NetworkConfig', () => {
     await act(async () => {})
     expect(div.querySelector('.deleteConnection').disabled).toBe(false)
     expect(div.querySelector('.activateConnection')).not.toBeNull()
+    act(() => root.unmount())
+    div.remove()
+  })
+
+  test('AP clients section lists clients and shows the empty state', async () => {
+    stubFetch()
+    let { div, root } = await renderPage()
+    const rows = div.querySelectorAll('#apclients tbody tr')
+    expect(rows.length).toBe(1)
+    expect(rows[0].textContent).toContain('laptop')
+    expect(rows[0].textContent).toContain('10.0.2.10')
+    act(() => root.unmount())
+    div.remove()
+
+    responses['/api/networkclients'] = { apname: '', apclients: [] }
+    stubFetch()
+    ;({ div, root } = await renderPage())
+    expect(div.textContent).toContain('No access point running')
+    expect(div.querySelector('#apclients')).toBeNull()
     act(() => root.unmount())
     div.remove()
   })

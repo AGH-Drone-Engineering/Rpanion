@@ -4,6 +4,14 @@ import basePage from './basePage.jsx'
 import TerminalSession from './components/terminal/TerminalSession.jsx'
 
 class terminalPage extends basePage {
+  constructor (props) {
+    super(props, false)
+  }
+
+  pageClassName () {
+    return 'page page-terminal'
+  }
+
   componentDidMount () {
     this.loadDone()
   }
