@@ -877,24 +877,27 @@ componentWillUnmount() {
     const recordingNow = this.isRecording();
     const { waiting } = this.state;
 
+    // capture actions filled, stream and camera control outlined
     const actions = (
       <>
         {active && (
-          <>
-            <Button onClick={this.handleCaptureStill} variant="outline-primary" size="sm" disabled={waiting}>Take Photo</Button>
-            <Button onClick={this.handleToggleVideoRecording} variant="outline-primary" size="sm" disabled={waiting}>
+          <div className="action-group">
+            <Button onClick={this.handleCaptureStill} variant="primary" size="sm" disabled={waiting}>Take Photo</Button>
+            <Button onClick={this.handleToggleVideoRecording} variant={recordingNow ? 'danger' : 'primary'} size="sm" disabled={waiting}>
               {recordingNow ? 'Stop Recording' : 'Start Recording'}
             </Button>
-            {transportSelected !== 'off' && (
-              <Button onClick={this.handleToggleStream} variant="outline-primary" size="sm" disabled={waiting}>
-                {this.isStreaming() ? 'Stop Stream' : 'Start Stream'}
-              </Button>
-            )}
-          </>
+          </div>
         )}
-        <Button onClick={active ? this.handleStopCamera : this.handleStartCamera} variant="primary" size="sm" disabled={waiting}>
-          {waiting ? 'Processing...' : (active ? 'Stop Camera' : 'Start Camera')}
-        </Button>
+        <div className="action-group">
+          {active && transportSelected !== 'off' && (
+            <Button onClick={this.handleToggleStream} variant="outline-secondary" size="sm" disabled={waiting}>
+              {this.isStreaming() ? 'Stop Stream' : 'Start Stream'}
+            </Button>
+          )}
+          <Button onClick={active ? this.handleStopCamera : this.handleStartCamera} variant={active ? 'outline-secondary' : 'primary'} size="sm" disabled={waiting}>
+            {waiting ? 'Processing...' : (active ? 'Stop Camera' : 'Start Camera')}
+          </Button>
+        </div>
       </>
     );
 
