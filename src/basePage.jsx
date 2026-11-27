@@ -4,6 +4,7 @@ import Modal from 'react-bootstrap/Modal';
 import Button from 'react-bootstrap/Button';
 import Spinner from 'react-bootstrap/Spinner';
 import React from 'react'
+import { PageTitle } from './components/DeviceName.jsx'
 
 class basePage extends Component {
   constructor(props, useSocketIO = false) {
@@ -97,7 +98,7 @@ class basePage extends Component {
   render() {
     return (
       <div className={this.pageClassName()}>
-        <title>{this.renderTitle()}</title>
+        <PageTitle title={this.renderTitle()} />
         <h1 className="page-title">{this.renderTitle()}</h1>
         {this.state.loading && (
           <div className="page-loading">

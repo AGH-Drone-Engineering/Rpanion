@@ -28,5 +28,5 @@ const EXTRA_TITLES = { '/more': 'More', '/logoutconfirm': 'Logout' }
 
 export function pageName (pathname) {
   const item = [...MAIN_NAV, ...MORE_NAV].find(n => n.to === pathname)
-  return item ? item.label : (EXTRA_TITLES[pathname] || 'Rpanion')
+  return item ? item.label : (EXTRA_TITLES[pathname] || '')
 }

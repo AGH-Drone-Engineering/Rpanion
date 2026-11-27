@@ -5,6 +5,7 @@ import io from 'socket.io-client'
 
 import StatusDot from '../ui/StatusDot.jsx'
 import IpAddresses from '../IpAddresses.jsx'
+import { useDeviceName } from '../DeviceName.jsx'
 import { MAIN_NAV, MORE_NAV, PHONE_NAV, pageName } from './nav.js'
 
 function readToken () {
@@ -46,6 +47,7 @@ const PHONE_DIRECT = PHONE_NAV.filter(n => n.to !== '/more').map(n => n.to)
 function AppShell ({ authEnabled, children }) {
   const connected = useServerConnected()
   const { pathname } = useLocation()
+  const deviceName = useDeviceName()
 
   const link = (item) => (
     <NavLink key={item.to} to={item.to} end className="nav-item-link">{item.label}</NavLink>
@@ -54,7 +56,7 @@ function AppShell ({ authEnabled, children }) {
   return (
     <div className="app">
       <nav className="app-sidebar" aria-label="Main">
-        <div className="app-brand">Rpanion</div>
+        <div className="app-brand">{deviceName}</div>
         <div className="nav-group">{MAIN_NAV.map(link)}</div>
         <div className="nav-group nav-group-more">
           <div className="nav-group-title">More</div>
@@ -70,7 +72,7 @@ function AppShell ({ authEnabled, children }) {
       </nav>
 
       <header className="app-topbar">
-        <span className="app-topbar-title">{pageName(pathname)}</span>
+        <span className="app-topbar-title">{pageName(pathname) || deviceName}</span>
         <ServerStatus connected={connected} />
       </header>
 

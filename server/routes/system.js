@@ -25,6 +25,9 @@ function createSystemRouter ({ systemIdentity, authenticateToken }) {
     })
   }
 
+  // no auth: the login page shows the name, mDNS already announces it
+  router.get('/api/devicename', (req, res) => res.json({ hostname: systemIdentity.getIdentity().hostname }))
+
   route('get', '/api/system/identity', [], async () => systemIdentity.getIdentity())
 
   route('post', '/api/system/hostname',

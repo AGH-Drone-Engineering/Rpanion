@@ -5,6 +5,7 @@ import Button from 'react-bootstrap/Button';
 import Form from 'react-bootstrap/Form';
 import Modal from 'react-bootstrap/Modal';
 import { createSystemApi } from '../../api/systemApi.js';
+import { setDeviceName } from '../DeviceName.jsx';
 
 // Same rules as server/systemIdentity.js; the name is also the AP SSID (max 32 bytes)
 const DEVICE_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/;
@@ -31,6 +32,7 @@ function DeviceNameSection({ token }) {
     api.getIdentity()
       .then((identity) => {
         setCurrent(identity.hostname);
+      setDeviceName(identity.hostname);
         setName(identity.hostname);
       })
       .catch((err) => setError(err.message));

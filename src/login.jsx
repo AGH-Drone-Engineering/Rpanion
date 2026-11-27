@@ -5,12 +5,14 @@ import Button from 'react-bootstrap/Button';
 import Card from 'react-bootstrap/Card';
 import Form from 'react-bootstrap/Form';
 import React from 'react'
+import { PageTitle, useDeviceName } from './components/DeviceName.jsx'
 
 
 export default function loginPage() {
   const [username, setUserName] = useState()
   const [password, setPassword] = useState()
   const [errorMessage, setErrorMessage] = useState('');
+  const deviceName = useDeviceName()
 
   const handleCloseError = () => {
     // user has closed the error window
@@ -53,7 +55,8 @@ export default function loginPage() {
   return(
     <Card className="login-card">
       <Card.Body>
-        <h1 className="page-title">Rpanion</h1>
+        <PageTitle title="Log in" />
+        <h1 className="page-title">{deviceName}</h1>
         <Form onSubmit={handleSubmit}>
           <Form.Group className="mb-3" controlId="loginUsername">
             <Form.Label>Username</Form.Label>
