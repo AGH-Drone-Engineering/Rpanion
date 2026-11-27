@@ -1,4 +1,4 @@
-"""EXIF GPS tags: from a position given by the caller (camera producer) or the position file (photovideo.py)."""
+"""EXIF GPS tags from a position given by the caller (camera producer) or a JSON position file."""
 import json
 import os
 import sys

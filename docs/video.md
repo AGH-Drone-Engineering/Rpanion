@@ -24,7 +24,7 @@ Contents:
 | `control.py` | `Producer`: pipeline, bus handling, valves, commands, status lines, vision ring |
 | `decoders.py` | decoder choice for encoded sources |
 | `encoders.py` | encoder choice |
-| `geotag.py` | EXIF GPS tags, also used by `python/photovideo.py`; `piexif` is optional |
+| `geotag.py` | EXIF GPS tags; `piexif` is optional |
 | `photo.py` | photo requests and the JPEG writer thread |
 | `status.py` | `VISION` and `STREAM` status lines |
 
@@ -96,7 +96,7 @@ The pipeline serves all three beside each other; none of them restarts it. Node 
 - USB, CSI and `testsrc` sources: the `photo` branch is attached at start. At most two frames are in the branch at once. `ph_guard` in front of the queue copies the frame to system memory (once per photo, in the `tee` thread), so the source buffer (`v4l2src` mmap, `libcamerasrc` dmabuf) returns to the pool without waiting for `jpegenc`. NVMM buffers (Jetson) are not copied. The MJPEG gate passes frames while a request is pending.
 - A writer thread saves the file, so a slow card does not stall the branch: first a hidden `.RPN...jpg.part`, then the geotag, then a rename, so an interrupted write leaves no truncated JPEG. Names are `RPN%Y%m%d_%H%M%S_<ms>.jpg`.
 - Free space in the target directory is checked before each photo, with the same minimum as for recording (200 MB). No frame within 5 s gives `Photo failed: no frame within 5 s`.
-- Geotag: Node passes the position in the command. The producer does not read `/tmp/rpanion_gps.json`; only `python/photovideo.py` still does. `geotag.py` needs `piexif`; without it the photo is saved untagged and a message goes to stderr.
+- Geotag: Node passes the position in the command. `geotag.py` needs `piexif`; without it the photo is saved untagged and a message goes to stderr.
 - At SIGTERM, pending photos and photos in the branch fail with `Photo failed: shutting down`; photos already in the writer are saved and answered before exit (up to 2 s).
 
 ### Recording
@@ -354,7 +354,6 @@ Photos are always encoded with `jpegenc`, MJPEG cameras included. One path serve
 - The stream resolution and rate are separate from the camera mode; the buffer may need a higher camera mode than the stream.
 - Access goes through group `video`, which `rpanion` and `pi` belong to, so the systemd unit is unchanged. Scripts run by another user need `sudo usermod -aG video <user>` and a new login.
 - `video-server.py` changes stay small; the pipeline code is in `python/pipeline/`.
-- `python/photovideo.py` is no longer started by Node; it stays until it is removed in a later commit and imports `pipeline.geotag`.
 
 ## Development
 
