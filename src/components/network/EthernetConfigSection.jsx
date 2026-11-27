@@ -24,6 +24,8 @@ function EthernetConfigSection({
   onAddAlias,
   onPromptDeleteAlias
 }) {
+  if (currentEthConn !== 'server' && currentEthConn !== 'static') return null;
+
   return (
     <Accordion className="mt-4 eth-accordion" defaultActiveKey="0">
       <Accordion.Item eventKey="0">

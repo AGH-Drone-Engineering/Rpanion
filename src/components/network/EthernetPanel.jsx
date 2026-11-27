@@ -206,7 +206,7 @@ function EthernetPanel({
                   {waiting ? 'Activating...' : 'Activate'}
                 </Button>
               )}
-              <Button size="sm" variant="outline-secondary" onClick={onRefresh} className="refreshConnection ms-auto">
+              <Button size="sm" variant="outline-secondary" onClick={onRefresh} className="refreshConnection">
                 Refresh
               </Button>
             </div>
