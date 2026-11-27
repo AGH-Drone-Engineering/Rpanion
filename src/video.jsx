@@ -731,7 +731,7 @@ componentWillUnmount() {
             <Form.Check type="checkbox" disabled={active} checked={transportSelected !== 'off'} onChange={this.handleStreamEnabledChange} />
           </Row>
           {transportSelected !== 'off' && (
-            <Row label="Protocol">
+            <Row label="Stream Protocol">
               <Form.Select disabled={active} value={transportSelected} onChange={(e) => this.setState({ transportSelected: e.target.value })}>
                 {this.state.transportOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
               </Form.Select>
@@ -743,13 +743,13 @@ componentWillUnmount() {
             </Row>
           ) : (
             <>
-              <Row label="Stream Resolution">
+              <Row label="Resolution">
                 <Form.Select disabled={active} value={model.streamSizeValue} onChange={(e) => this.setState({ streamSize: e.target.value })}>
                   <option value="camera">Same as camera ({model.cameraSize ? sizeKey(model.cameraSize) : ''})</option>
                   {model.streamOptions.slice(1).map((s) => <option key={sizeKey(s)} value={sizeKey(s)}>{sizeKey(s)}</option>)}
                 </Form.Select>
               </Row>
-              <Row label="Stream Framerate">
+              <Row label="Framerate">
                 <Form.Select disabled={active} value={model.streamRate} onChange={(e) => this.setState({ streamFps: Number(e.target.value) })}>
                   {model.rateOptions.map((r) => <option key={r} value={r}>{r} fps</option>)}
                 </Form.Select>

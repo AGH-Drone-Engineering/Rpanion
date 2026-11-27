@@ -79,7 +79,11 @@ async function renderPage() {
   return { div, root }
 }
 
-const labelled = (div, text) => [...div.querySelectorAll('.section label')].find(l => l.textContent === text)?.parentElement.querySelector('select, input')
+const labelIn = (root, text) => [...root.querySelectorAll('label')].find(l => l.textContent === text)?.parentElement.querySelector('select, input')
+const labelled = (div, text) => labelIn(div, text)
+const sectionField = (title) => (div, text) => labelIn([...div.querySelectorAll('.section')].find(s => s.querySelector('.section-title').textContent === title), text)
+const streamField = sectionField('Stream, Recording and Photos')
+const visionField = sectionField('Onboard Vision Output')
 const options = (select) => [...select.querySelectorAll('option')].map(o => o.textContent)
 
 function change(el, value) {
@@ -113,11 +117,11 @@ describe('video page', () => {
     expect(options(labelled(div, 'Camera Mode'))).toEqual(['1280x720 MJPEG (max 30 fps)', '640x480 raw (max 25 fps)'])
     const rateLabels = [...div.querySelectorAll('.section label')].filter(l => l.textContent === 'Framerate')
     expect(options(rateLabels[0].parentElement.querySelector('select'))).toEqual(['30 fps', '15 fps'])
-    expect(options(labelled(div, 'Stream Framerate'))).toEqual(['30 fps', '15 fps', '10 fps', '6 fps', '5 fps', '3 fps', '2 fps', '1 fps'])
-    expect(options(labelled(div, 'Stream Resolution'))[0]).toBe('Same as camera (1280x720)')
-    expect(options(labelled(div, 'Stream Resolution'))).not.toContain('640x480')
-    expect(options(labelled(div, 'Resolution'))).toEqual(['1280x720', '960x540', '854x480', '640x360', '480x270', '320x180', '160x90'])
-    expect(options(labelled(div, 'Protocol'))).toEqual(['RTSP', 'RTP'])
+    expect(options(streamField(div, 'Framerate'))).toEqual(['30 fps', '15 fps', '10 fps', '6 fps', '5 fps', '3 fps', '2 fps', '1 fps'])
+    expect(options(streamField(div, 'Resolution'))[0]).toBe('Same as camera (1280x720)')
+    expect(options(streamField(div, 'Resolution'))).not.toContain('640x480')
+    expect(options(visionField(div, 'Resolution'))).toEqual(['1280x720', '960x540', '854x480', '640x360', '480x270', '320x180', '160x90'])
+    expect(options(labelled(div, 'Stream Protocol'))).toEqual(['RTSP', 'RTP'])
     expect(options(labelled(div, 'Compression'))).toEqual(['H.264', 'H.265'])
     expect(labelled(div, 'Record on Start')).not.toBeNull()
   })
@@ -159,22 +163,22 @@ describe('video page', () => {
     expect(labelled(div, 'RTSP Source URL')).not.toBeNull()
     expect(labelled(div, 'Camera Mode')).toBeUndefined()
     expect(options(labelled(div, 'Compression'))).toEqual(['H.264 (source, not re-encoded)'])
-    expect(labelled(div, 'Stream Resolution')).toBeUndefined()
-    expect(options(labelled(div, 'Resolution'))).toEqual(['1280x720', '960x540', '640x360', '320x180'])
+    expect(streamField(div, 'Resolution')).toBeUndefined()
+    expect(options(visionField(div, 'Resolution'))).toEqual(['1280x720', '960x540', '640x360', '320x180'])
   })
 
   test('swaps the vision sizes for a 90 degree rotation', async () => {
     stubFetch(videoData())
     const { div } = await renderPage()
     await act(async () => { change(labelled(div, 'Rotation'), '90') })
-    expect(options(labelled(div, 'Resolution'))[0]).toBe('720x1280')
+    expect(options(visionField(div, 'Resolution'))[0]).toBe('720x1280')
   })
 
   test('sends the stream and vision settings on start', async () => {
     stubFetch(videoData())
     const { div } = await renderPage()
-    await act(async () => { change(labelled(div, 'Stream Framerate'), '10') })
-    await act(async () => { change(labelled(div, 'Resolution'), '320x180') })
+    await act(async () => { change(streamField(div, 'Framerate'), '10') })
+    await act(async () => { change(visionField(div, 'Resolution'), '320x180') })
     const start = [...div.querySelectorAll('button')].find(b => b.textContent === 'Start Camera')
     await act(async () => { start.click() })
     expect(startBody).toMatchObject({
@@ -189,13 +193,13 @@ describe('video page', () => {
     const { div } = await renderPage()
     const start = () => [...div.querySelectorAll('button')].find(b => b.textContent === 'Start Camera')
     const streamBox = () => labelled(div, 'Stream')
-    expect(labelled(div, 'Protocol').value).toBe('RTP')
+    expect(labelled(div, 'Stream Protocol').value).toBe('RTP')
     await act(async () => { streamBox().click() })
-    expect(labelled(div, 'Protocol')).toBeUndefined()
+    expect(labelled(div, 'Stream Protocol')).toBeUndefined()
     expect(labelled(div, 'Destination IP')).toBeUndefined()
     expect(labelled(div, 'Record on Start')).not.toBeNull()
     await act(async () => { streamBox().click() })
-    expect(labelled(div, 'Protocol').value).toBe('RTP')
+    expect(labelled(div, 'Stream Protocol').value).toBe('RTP')
     await act(async () => { start().click() })
     expect(startBody.transport).toBe('RTP')
 
@@ -209,8 +213,8 @@ describe('video page', () => {
   test('sends no stream size or rate when they equal the camera mode', async () => {
     stubFetch(videoData())
     const { div } = await renderPage()
-    await act(async () => { change(labelled(div, 'Stream Framerate'), '15') })
-    await act(async () => { change(labelled(div, 'Stream Framerate'), '30') })
+    await act(async () => { change(streamField(div, 'Framerate'), '15') })
+    await act(async () => { change(streamField(div, 'Framerate'), '30') })
     const start = [...div.querySelectorAll('button')].find(b => b.textContent === 'Start Camera')
     await act(async () => { start.click() })
     expect(startBody.fps).toBe(30)
