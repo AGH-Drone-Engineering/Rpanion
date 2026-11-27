@@ -1,6 +1,6 @@
 // Import dependencies
 const assert = require('assert');
-const { describe, it, before, after } = require('mocha');
+const { describe, it, before, after, afterEach } = require('mocha');
 const http = require('http');
 const os = require('os');
 
@@ -142,6 +142,36 @@ describe('Express server', function () {
     it('rejects an invalid token on /api/camera/startsaved', async function () {
       const response = await request('POST', '/api/camera/startsaved', {}, { Authorization: 'Bearer invalid' });
       assert.equal(response.statusCode, 403);
+    });
+  });
+
+  // vManager.startWithSavedSettings is replaced so no camera starts
+  describe('POST /api/camera/startsaved', function () {
+    const VideoStream = require('./videostream');
+    const original = VideoStream.prototype.startWithSavedSettings;
+    afterEach(function () {
+      VideoStream.prototype.startWithSavedSettings = original;
+    });
+
+    it('starts the camera with the saved settings and returns its result', async function () {
+      let calls = 0;
+      VideoStream.prototype.startWithSavedSettings = function (callback) {
+        calls++;
+        callback(null, { active: true, addresses: ['rtsp://10.0.0.5:8554/video'] });
+      };
+      const response = await request('POST', '/api/camera/startsaved', {});
+      assert.equal(response.statusCode, 200);
+      assert.deepEqual(response.json, { active: true, addresses: ['rtsp://10.0.0.5:8554/video'], error: null });
+      assert.equal(calls, 1);
+    });
+
+    it('returns 500 with the error message when the start fails', async function () {
+      VideoStream.prototype.startWithSavedSettings = function (callback) {
+        callback(new Error('No camera found'));
+      };
+      const response = await request('POST', '/api/camera/startsaved', {});
+      assert.equal(response.statusCode, 500);
+      assert.deepEqual(response.json, { error: 'No camera found' });
     });
   });
 

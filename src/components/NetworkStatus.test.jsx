@@ -1,5 +1,8 @@
-import { describe, it, expect } from 'vitest'
-import { groupByNetwork, linkSummary, networkName, visibleLinks } from './NetworkStatus.jsx'
+// @vitest-environment happy-dom
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest'
+import NetworkStatus, { groupByNetwork, linkSummary, networkName, visibleLinks } from './NetworkStatus.jsx'
 
 const link = (over) => ({ iface: 'wlan0', type: 'wifi', state: 'connected', connection: '', mode: '', ssid: '', method: '', addresses: [], ...over })
 
@@ -80,5 +83,70 @@ describe('groupByNetwork', () => {
 
   it('uses interface names before the network status loads', () => {
     expect(groupByNetwork([{ iface: 'wlan0', address: '192.168.1.76' }])).toEqual([{ iface: 'wlan0', name: 'wlan0', addresses: ['192.168.1.76'] }])
+  })
+})
+
+describe('NetworkStatus card', () => {
+  beforeAll(() => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    document.body.innerHTML = ''
+  })
+
+  async function render (status, addresses) {
+    vi.stubGlobal('fetch', vi.fn((url) => Promise.resolve({
+      ok: status !== null || url !== '/api/networkstatus',
+      json: () => Promise.resolve(url === '/api/networkstatus' ? status : { addresses })
+    })))
+    const div = document.createElement('div')
+    document.body.appendChild(div)
+    const root = createRoot(div)
+    await act(async () => { root.render(<NetworkStatus />) })
+    await act(async () => {})
+    const rows = [...div.querySelectorAll('dt')].map(dt => ({
+      name: dt.textContent,
+      dot: dt.querySelector('.status')?.className.replace('status status-', ''),
+      value: dt.nextElementSibling.textContent
+    }))
+    return { div, root, rows }
+  }
+
+  it('puts the status dot by the interface and prefixes addresses with IP', async () => {
+    const { root, rows } = await render({
+      wirelessEnabled: true,
+      links: [
+        link({ iface: 'wlan0', mode: 'ap', ssid: 'rpanion', addresses: ['10.0.2.100'] }),
+        link({ iface: 'eth0', type: 'ethernet', state: 'unavailable' })
+      ]
+    }, [{ iface: 'wlan0', address: '10.0.2.100' }, { iface: 'zt0', address: '172.27.13.200' }])
+    expect(rows).toEqual([
+      { name: 'wlan0', dot: 'ok', value: 'Access point rpanionIP: 10.0.2.100' },
+      { name: 'zt0', dot: 'ok', value: 'IP: 172.27.13.200' }
+    ])
+    act(() => root.unmount())
+  })
+
+  it('shows Wi-Fi Off and the Ethernet state while the radio is off', async () => {
+    const { root, rows } = await render({
+      wirelessEnabled: false,
+      links: [
+        link({ iface: 'wlan0', state: 'unavailable' }),
+        link({ iface: 'eth0', type: 'ethernet', state: 'unavailable' })
+      ]
+    }, [])
+    expect(rows).toEqual([
+      { name: 'Wi-Fi', dot: 'off', value: 'Off' },
+      { name: 'eth0', dot: 'off', value: 'No cable' }
+    ])
+    act(() => root.unmount())
+  })
+
+  it('says No IP address without a status or addresses', async () => {
+    const { div, root } = await render(null, [])
+    expect(div.textContent).toBe('No IP address')
+    act(() => root.unmount())
   })
 })
