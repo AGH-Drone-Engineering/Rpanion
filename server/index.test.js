@@ -2,6 +2,7 @@
 const assert = require('assert');
 const { describe, it, before, after } = require('mocha');
 const http = require('http');
+const os = require('os');
 
 // Import the Express app
 const app = require('./index');
@@ -11,8 +12,9 @@ let server;
 // Start the server before all tests
 before(function(done) {
   // The app should export the Express app, not start the server directly
-  server = app.listen(3001, () => {
-    console.log('Test server started on port 3001');
+  // random port: the live rpanion-server service holds 3001
+  server = app.listen(0, () => {
+    console.log(`Test server started on port ${server.address().port}`);
     done();
   });
 });
@@ -30,7 +32,7 @@ function request(method, path, body, headers = {}) {
   return new Promise((resolve, reject) => {
     const options = {
       hostname: 'localhost',
-      port: 3001,
+      port: server.address().port,
       path: path,
       method: method,
       headers: {
@@ -99,6 +101,47 @@ describe('Express server', function () {
       assert.ok(Array.isArray(response.json.samples));
       assert.ok(response.json.samples.length >= 1);
       assert.ok(response.json.latest);
+    });
+  });
+
+  describe('with authentication enforced', function () {
+    let savedEnv;
+    before(function () {
+      savedEnv = { NODE_ENV: process.env.NODE_ENV, DISABLE_AUTH: process.env.DISABLE_AUTH };
+      process.env.NODE_ENV = 'production';
+      delete process.env.DISABLE_AUTH;
+    });
+    after(function () {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
+    it('GET /api/devicename returns the hostname without a token', async function () {
+      const response = await request('GET', '/api/devicename');
+      assert.equal(response.statusCode, 200);
+      assert.deepEqual(response.json, { hostname: os.hostname() });
+    });
+
+    for (const [method, path] of [
+      ['GET', '/api/system/identity'],
+      ['GET', '/api/networkstatus'],
+      ['GET', '/api/ipaddresses'],
+      ['GET', '/api/FCDetails'],
+      ['POST', '/api/FCModify'],
+      ['POST', '/api/camera/startsaved'],
+      ['POST', '/api/camera/stop']
+    ]) {
+      it(`${method} ${path} needs a token`, async function () {
+        const response = await request(method, path, method === 'POST' ? {} : undefined);
+        assert.equal(response.statusCode, 401);
+      });
+    }
+
+    it('rejects an invalid token on /api/camera/startsaved', async function () {
+      const response = await request('POST', '/api/camera/startsaved', {}, { Authorization: 'Bearer invalid' });
+      assert.equal(response.statusCode, 403);
     });
   });
 
