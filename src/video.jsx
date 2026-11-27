@@ -789,6 +789,7 @@ componentWillUnmount() {
           <Row label="Record on Start">
             <Form.Check type="checkbox" disabled={active} onChange={this.handleRecordLocallyChange} checked={this.state.recordLocally} />
           </Row>
+          {this.renderConnectionStrings()}
         </Section>
     );
   }
@@ -976,7 +977,12 @@ componentWillUnmount() {
       );
     }
     if (!rows) return null;
-    return <Section title="Connection strings">{rows}</Section>;
+    return (
+      <div className="conn-strings">
+        <h3 className="conn-strings-title">Connection strings</h3>
+        {rows}
+      </div>
+    );
   }
 
   renderContent() {
@@ -989,7 +995,6 @@ componentWillUnmount() {
         {this.renderStreamSection(model)}
         {this.renderVisionSection(model)}
         {this.renderMavlinkSection()}
-        {this.renderConnectionStrings()}
       </Form>
     );
   }
