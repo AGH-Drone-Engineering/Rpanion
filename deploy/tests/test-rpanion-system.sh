@@ -28,6 +28,10 @@ cat > "$TMP/bin/nmcli" <<'EOF'
 echo "$*" >> "$STATE/nmcli.log"
 [ -f "$STATE/ap_ssid" ] || { [ "$1" = -g ] && exit 10; }
 case "$*" in
+    # $STATE/profiles: uuid:type:mode:ssid per line
+    "-t -f UUID,TYPE connection show") cut -d: -f1,2 "$STATE/profiles" 2>/dev/null ;;
+    "-e no -g 802-11-wireless.mode,802-11-wireless.ssid connection show uuid "*)
+        grep "^$8:" "$STATE/profiles" | cut -d: -f3,4 | tr ':' '\n' ;;
     "-g connection.id connection show WiFiAP") echo WiFiAP ;;
     "-g 802-11-wireless.ssid connection show WiFiAP") cat "$STATE/ap_ssid" ;;
     "-g GENERAL.STATE connection show WiFiAP") cat "$STATE/ap_state" ;;
@@ -71,6 +75,7 @@ setup() {
     if [ "$2" != none ]; then
         echo "$1" > "$STATE/ap_ssid"; echo "$1" > "$STATE/ssid_before"
         [ "$2" = active ] && echo activated > "$STATE/ap_state" || echo "" > "$STATE/ap_state"
+        echo "ap1:802-11-wireless:ap:$1" > "$STATE/profiles"
     fi
 }
 
@@ -102,6 +107,19 @@ FAIL_NMCLI_UP=1 RUN_SCHEDULED=1 run hostname drone-1 --ap; check "failed re-acti
 check "failed re-activation: SSID restored" "$(cat "$STATE/ap_ssid")" rpanion
 check "failed re-activation: AP up with the old SSID" "$(tr '\n' ' ' < "$STATE/up.log")" "up drone-1 up rpanion "
 check "failed re-activation: hostname kept" "$(cat "$STATE/hostname")" drone-1
+
+# AP SSID matching a saved Wi-Fi client network (ignoring case) is refused before any change
+setup rpanion active
+printf 'e1:802-3-ethernet::\nc1:802-11-wireless:infrastructure:Bajer\n' >> "$STATE/profiles"
+run hostname bajer --ap; check "SSID clash: exits 4" "$?" 4
+check "SSID clash: hostname kept" "$(cat "$STATE/hostname")" rpanion
+check "SSID clash: SSID kept" "$(cat "$STATE/ap_ssid")" rpanion
+grep -q "would match the saved Wi-Fi network Bajer" "$STATE/out" && ok "SSID clash: message names the network" || fail "SSID clash: message names the network"
+grep -q "connection modify" "$STATE/nmcli.log" && fail "SSID clash: nothing modified" || ok "SSID clash: nothing modified"
+run hostname bajer; check "SSID clash, hostname only: exits 0" "$?" 0
+check "SSID clash, hostname only: hostname set" "$(cat "$STATE/hostname")" bajer
+setup rpanion active
+run hostname rpanion-2 --ap; check "own AP profile and Ethernet do not clash" "$?" 0
 
 # Inactive AP: SSID changed, no re-activation
 setup rpanion inactive

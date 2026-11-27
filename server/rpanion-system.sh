@@ -20,6 +20,22 @@ valid_device_name() {
         ! [[ "$1" =~ ^[0-9]+$ ]]
 }
 
+# Prints the SSID of a saved non-AP Wi-Fi profile equal to $1 ignoring case; fails when none matches
+client_ssid_matching() {
+    local uuid type mode ssid
+    while IFS=: read -r uuid type; do
+        [ "$type" = 802-11-wireless ] || continue
+        mode="" ssid=""
+        { IFS= read -r mode || true; IFS= read -r ssid || true; } < <(nmcli -e no -g 802-11-wireless.mode,802-11-wireless.ssid connection show uuid "$uuid" 2>/dev/null)
+        [ "$mode" = ap ] && continue
+        if [ -n "$ssid" ] && [ "${ssid,,}" = "${1,,}" ]; then
+            printf '%s\n' "$ssid"
+            return 0
+        fi
+    done < <(nmcli -t -f UUID,TYPE connection show 2>/dev/null)
+    return 1
+}
+
 update_hosts() {
     # sudo resolves the own hostname through the 127.0.1.1 entry
     if grep -q '^127\.0\.1\.1[[:space:]]' "$HOSTS_FILE"; then
@@ -37,7 +53,7 @@ restart_avahi() {
 }
 
 set_device_name() {
-    local name=$1 update_ap=$2 old_name hosts_backup ap_exists=0 ap_active=0 old_ssid=""
+    local name=$1 update_ap=$2 old_name hosts_backup ap_exists=0 ap_active=0 old_ssid="" clash
 
     old_name=$(hostname)
     if [ "$update_ap" = 1 ] && nmcli -g connection.id connection show "$AP_CON" >/dev/null 2>&1; then
@@ -46,6 +62,11 @@ set_device_name() {
         if nmcli -g GENERAL.STATE connection show "$AP_CON" 2>/dev/null | grep -q activated; then
             ap_active=1
         fi
+    fi
+    # An AP with the SSID of a network this device or its users join breaks the fallback
+    if [ "$ap_exists" = 1 ] && clash=$(client_ssid_matching "$name"); then
+        echo "Access point SSID $name would match the saved Wi-Fi network $clash" >&2
+        exit 4
     fi
     hosts_backup=$(mktemp)
     cp -p "$HOSTS_FILE" "$hosts_backup"
