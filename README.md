@@ -203,18 +203,28 @@ making changes to the system via the GUI.
 
 The access control does *not* apply to any MAVLink or video streams
 
-The default username is ``admin`` and password ``admin``. This can be changed
+The default username is ``admin`` and password ``admin``. Change it on first use
 on the "Device Settings" page.
 
-Usernames and passwords are stored in the ``user.json`` file in the Rpanion-server folder. Resetting this file (via ``git checkout user.json``)
-will reset the usernames/passwords back to it's defaults.
+Usernames and passwords are stored in ``/etc/rpanion-server/config/user.json`` (``config/user.json`` in
+development mode). Restoring the file from the .deb package (``config/user.json`` in this repository)
+resets the users to ``admin``/``admin``.
 
 If Rpanion-server runs in a trusted network or you ensure access control by other means, you can choose to disable the built-in access control by setting an environment variable `DISABLE_AUTH=1` on the node process, e.g. in the systemd `rpanion-server.service`.
 
 ## Device name and SSH password
 
-Rpanion images ship with the device name ``rpanion`` (reachable as ``rpanion.local``), SSH user ``pi`` with the
-password from the image, and the Web GUI user ``admin``/``admin``. The "Device Settings" page changes:
+Rpanion images ship with these defaults:
+
+| Setting | Default |
+| --- | --- |
+| Device name | ``rpanion`` (``rpanion.local``) |
+| SSH | user ``pi``, password ``raspberry`` |
+| Web GUI | user ``admin``, password ``admin`` |
+| Wi-Fi access point | SSID ``rpanion``, password ``rpanion123`` |
+
+Change them on first use: the access point on the "Network" page, the others on the "Device Settings"
+("System") page. The "Device Settings" page changes:
 
 - the device name: hostname and mDNS name (``<name>.local``). On saving, the page asks whether to set the
   SSID of the ``WiFiAP`` access point to the same name (recommended).
@@ -229,8 +239,8 @@ by mDNS to ``rpanion.local`` and ``rpanion-2.local`` in start-up order. Configur
 
 The settings are applied by ``/usr/local/sbin/rpanion-system``, installed by the .deb package and by
 ``deploy/configure_system.sh``. ``deploy/configure_system.sh`` also installs an ``ssh.service`` drop-in that
-generates missing SSH host keys; ``deploy/create_image.sh`` removes the host keys from the image only when
-the drop-in is present. If the Web GUI is not reachable, the name and password can be changed
+generates missing SSH host keys; ``deploy/clean_image.sh`` (run by ``deploy/create_image.sh``) removes the
+host keys from the image only when the drop-in is present. If the Web GUI is not reachable, the name and password can be changed
 on the SD card before the first boot by editing ``user-data`` on the boot partition (``hostname:`` and ``user:``).
 
 ## Terminal
@@ -346,4 +356,7 @@ Then update the changelog.md and amend this to the commit.
 Then "git push --tags" to create the release PR.
 
 To produce a disk image from a SD card, insert the card and run ``./deploy/create_image.sh``.
+It copies the card and runs ``deploy/clean_image.sh`` on the copy: personal data, Wi-Fi client profiles,
+logs and per-device keys are removed and the defaults listed in "Device name and SSH password" are set.
+The card itself is not changed.
 
