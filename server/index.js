@@ -1393,6 +1393,17 @@ app.post('/api/camera/start', authenticateToken, [
   });
 });
 
+// Start with the saved settings (Overview page)
+app.post('/api/camera/startsaved', authenticateToken, (req, res) => {
+  vManager.startWithSavedSettings((err, result) => {
+    if (err) {
+      console.error('Error starting camera:', err);
+      return res.status(500).json({ error: err.message || err });
+    }
+    res.json({ ...result, error: null });
+  });
+});
+
 // POST to STOP the currently active camera mode
 app.post('/api/camera/stop', authenticateToken, (req, res) => {
   vManager.stopCamera(true, (err, active) => {

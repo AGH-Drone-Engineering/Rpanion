@@ -17,6 +17,7 @@ describe('Flight Controller Functions', function () {
 
     // check initial status
     assert.equal(FC.getSystemStatus().conStatus, 'Not connected')
+    assert.equal(FC.getSystemStatus().telemetryActive, false)
     assert.equal(FC.previousConnection, false)
   })
 

@@ -313,6 +313,7 @@ class FCDetails {
     if (this.m !== null) {
       return {
         facadeConnected: this.isFacadeConnected(),
+        telemetryActive: !!this.active,
         numpackets: this.m.statusNumRxPackets,
         FW: this.m.autopilotFromID(),
         vehType: this.m.vehicleFromID(),
@@ -327,6 +328,7 @@ class FCDetails {
       return {
         facadeConnected: false,
         numpackets: 0,
+        telemetryActive: !!this.active,
         FW: '',
         vehType: '',
         conStatus: 'Not connected',

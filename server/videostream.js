@@ -619,6 +619,13 @@ class videoStream {
   // (MJPEG 1280x720 if offered, else the first capability of the first device) so a
   // MAVLink command can still start it.
   // Persists the result so it behaves like a normal saved configuration from here on.
+  // Start from the Overview page: saved settings, or defaults for the first camera
+  startWithSavedSettings(callback) {
+    this.ensureDefaultStreamingSettings();
+    if (!this.videoSettings) return callback(new Error('No camera found'));
+    this.startCamera(callback);
+  }
+
   ensureDefaultStreamingSettings() {
     if (this.videoSettings) return;
     const device = (this.devices || []).find(d => d.caps && d.caps.length > 0);

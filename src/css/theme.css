@@ -488,6 +488,12 @@ body {
     align-self: center;
   }
 
+  /* a single header button stays right of the title */
+  .section > .card-header:has(> .section-actions > .btn:only-child) {
+    flex-direction: row;
+    align-items: center;
+  }
+
   .action-group > .btn {
     flex: 1 1 0;
   }
