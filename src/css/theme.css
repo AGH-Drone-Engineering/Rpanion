@@ -778,26 +778,66 @@ span.locked-hint {
   text-overflow: ellipsis;
 }
 
-/* Connection strings */
+/* Connection strings: collapsible list with collapsible groups */
 .conn-strings {
   margin-top: 1rem;
-  padding-top: 1rem;
+  padding-top: 0.75rem;
   border-top: 1px solid var(--app-border);
+}
+
+.conn-strings > summary,
+.conn-block > summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.conn-strings > summary::-webkit-details-marker,
+.conn-block > summary::-webkit-details-marker {
+  display: none;
+}
+
+.conn-strings > summary::before,
+.conn-block > summary::before {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+  flex: none;
+}
+
+.conn-strings[open] > summary::before,
+.conn-block[open] > summary::before {
+  transform: translateY(-0.15rem) rotate(45deg);
 }
 
 .conn-strings-title {
   font-size: 1rem;
   font-weight: 700;
-  margin-bottom: 0.75rem;
+  padding: 0.25rem 0;
+}
+
+.conn-strings-body {
+  padding: 0.5rem 0 0 1rem;
 }
 
 .conn-block + .conn-block {
-  margin-top: 1rem;
+  margin-top: 0.5rem;
 }
 
 .conn-label {
-  font-size: 0.85rem;
+  font-size: 0.9rem;
   font-weight: 700;
+  padding: 0.2rem 0;
+}
+
+.conn-block[open] > .conn-label {
   margin-bottom: 0.35rem;
 }
 

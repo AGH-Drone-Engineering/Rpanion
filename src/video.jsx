@@ -935,10 +935,10 @@ componentWillUnmount() {
     );
   }
 
-  renderStrings(label, strings) {
+  renderStrings(label, strings, open = false) {
     return (
-      <div className="conn-block" key={label}>
-        <div className="conn-label">{label}</div>
+      <details className="conn-block" key={label} open={open}>
+        <summary className="conn-label">{label}</summary>
         {strings.map((str, i) => {
           const key = `${label}-${i}`;
           return (
@@ -950,7 +950,7 @@ componentWillUnmount() {
             </div>
           );
         })}
-      </div>
+      </details>
     );
   }
 
@@ -962,7 +962,7 @@ componentWillUnmount() {
     if (transportSelected === 'RTSP') {
       rows = (
         <>
-          {this.renderStrings('RTSP', streamAddresses)}
+          {this.renderStrings('RTSP', streamAddresses, true)}
           {this.renderStrings('GStreamer', streamAddresses.map((item) => `gst-launch-1.0 rtspsrc location=${item} latency=0 is-live=True ! queue ! decodebin ! autovideosink`))}
           {this.renderStrings('Mission Planner', streamAddresses.map((item) => `rtspsrc location=${item} latency=0 is-live=True ! queue ! application/x-rtp ! ${h264 ? 'rtph264depay' : 'rtph265depay'} ! ${h264 ? 'avdec_h264' : 'avdec_h265'} ! videoconvert ! video/x-raw,format=BGRA ! appsink name=outsink`))}
         </>
@@ -970,7 +970,7 @@ componentWillUnmount() {
     } else if (transportSelected === 'RTP') {
       rows = (
         <>
-          {this.renderStrings('QGroundControl', [this.doQGCformatselection(), `Port: ${this.state.useUDPPort}`])}
+          {this.renderStrings('QGroundControl', [this.doQGCformatselection(), `Port: ${this.state.useUDPPort}`], true)}
           {this.renderStrings('GStreamer', [this.doGstreamerRTPString()])}
           {this.renderStrings('Mission Planner', [this.doMissionPlannerRTPString()])}
         </>
@@ -978,10 +978,10 @@ componentWillUnmount() {
     }
     if (!rows) return null;
     return (
-      <div className="conn-strings">
-        <h3 className="conn-strings-title">Connection strings</h3>
-        {rows}
-      </div>
+      <details className="conn-strings">
+        <summary className="conn-strings-title">Connection strings</summary>
+        <div className="conn-strings-body">{rows}</div>
+      </details>
     );
   }
 
