@@ -85,10 +85,17 @@ class FCDetails {
     // Files currently written by the DataFlash logger
     this.activeLogs = { tlog: null, bin: null }
 
-    this.doLogging = false
+    this.logTlog = false
+    this.logBin = false
 
     // DataFlash logger process
     this.dflogger = null
+    // Log types of the running logger
+    this.dfloggerTypes = null
+    // Logger sent SIGTERM and not yet exited
+    this.dfloggerExiting = null
+    // Start deferred until dfloggerExiting exits
+    this.dfloggerPendingStart = false
     this.startGuard = null
 
     // Is the connection active?
@@ -119,7 +126,10 @@ class FCDetails {
     this.UDPBPort = this.settings.value('flightcontroller.UDPBPort', 14550)
     this.enableTimesync = this.settings.value('flightcontroller.enableTimesync', false)
     this.enableComputerStatus = this.settings.value('flightcontroller.enableComputerStatus', false)
-    this.doLogging = this.settings.value('flightcontroller.doLogging', false)
+    // Migration: both log types follow the former single setting
+    const legacyLogging = this.settings.value('flightcontroller.doLogging', false) === true
+    this.logTlog = this.settings.value('flightcontroller.logTlog', legacyLogging)
+    this.logBin = this.settings.value('flightcontroller.logBin', legacyLogging)
     this.active = this.settings.value('flightcontroller.active', false)
 
     const savedOutputs = this.UDPoutputs.length
@@ -365,19 +375,29 @@ class FCDetails {
       console.log('DFLogger already running')
       return
     }
+    if (!this.logTlog && !this.logBin) {
+      return
+    }
+    if (this.dfloggerExiting !== null) {
+      this.dfloggerPendingStart = true
+      return
+    }
 
     console.log('Starting DataFlash logger')
     const pythonPath = logpaths.getPythonPath()
     const dfloggerPath = path.join(__dirname, '..', 'python', 'dflogger.py')
-    
-    const proc = spawn(pythonPath, [
-      dfloggerPath,
-      '--connection', 'udp:127.0.0.1:14541',
-      '--tlogdir', logpaths.tlogDir,
-      '--bindir', logpaths.binDir,
-      '--rotate-on-disarm'
-    ])
+    const args = [dfloggerPath, '--connection', 'udp:127.0.0.1:14541']
+    if (this.logTlog) {
+      args.push('--tlogdir', logpaths.tlogDir)
+    }
+    if (this.logBin) {
+      args.push('--bindir', logpaths.binDir)
+    }
+    args.push('--rotate-on-disarm')
+
+    const proc = spawn(pythonPath, args)
     this.dflogger = proc
+    this.dfloggerTypes = { tlog: this.logTlog, bin: this.logBin }
 
     let stdoutBuf = ''
     proc.stdout.on('data', (data) => {
@@ -404,41 +424,78 @@ class FCDetails {
       // clearing unconditionally would orphan the new process.
       if (this.dflogger === proc) {
         this.dflogger = null
+        this.dfloggerTypes = null
         this.activeLogs = { tlog: null, bin: null }
+      }
+      if (this.dfloggerExiting === proc) {
+        this.dfloggerExiting = null
+        if (this.dfloggerPendingStart) {
+          this.dfloggerPendingStart = false
+          this.startDFLogger()
+        }
       }
     })
   }
 
+  // enabled: boolean for both log types, or { tlog, bin } with optional fields
   setLogging (enabled) {
-    this.doLogging = enabled
-    this.settings.setValue('flightcontroller.doLogging', enabled)
+    const req = typeof enabled === 'boolean' ? { tlog: enabled, bin: enabled } : (enabled || {})
+    if (typeof req.tlog === 'boolean') {
+      this.logTlog = req.tlog
+    }
+    if (typeof req.bin === 'boolean') {
+      this.logBin = req.bin
+    }
+    this.settings.setValue('flightcontroller.logTlog', this.logTlog)
+    this.settings.setValue('flightcontroller.logBin', this.logBin)
+    this.settings.delete('flightcontroller.doLogging')
     if (!this.active) {
       return
     }
-    if (enabled) {
-      this.startDFLogger()
-    } else {
+    if (!this.logTlog && !this.logBin) {
       this.stopDFLogger()
+    } else if (this.dflogger === null) {
+      this.startDFLogger()
+    } else if (this.dfloggerTypes === null || this.dfloggerTypes.tlog !== this.logTlog || this.dfloggerTypes.bin !== this.logBin) {
+      // Restart with the new log types; the start waits for the old process to exit
+      this.stopDFLogger()
+      this.startDFLogger()
     }
   }
 
   getLoggingStatus () {
+    const tlog = { enabled: this.logTlog, recording: this.activeLogs.tlog !== null }
+    const bin = { enabled: this.logBin, recording: this.activeLogs.bin !== null }
     return {
-      doLogging: this.doLogging,
-      recording: this.activeLogs.tlog !== null || this.activeLogs.bin !== null
+      tlog,
+      bin,
+      doLogging: tlog.enabled || bin.enabled,
+      recording: tlog.recording || bin.recording
     }
   }
 
   stopDFLogger () {
     // Stop the dataflash logger Python process
+    this.dfloggerPendingStart = false
     if (this.dflogger === null) {
       console.log('DFLogger not running')
       return
     }
 
     console.log('Stopping DataFlash logger')
-    this.dflogger.kill('SIGTERM')
+    const proc = this.dflogger
+    proc.kill('SIGTERM')
+    this.dfloggerExiting = proc
+    // SIGKILL if the logger does not exit after SIGTERM
+    const timer = setTimeout(() => {
+      if (this.dfloggerExiting === proc) {
+        proc.kill('SIGKILL')
+      }
+    }, 5000)
+    timer.unref()
+    proc.once('close', () => clearTimeout(timer))
     this.dflogger = null
+    this.dfloggerTypes = null
     this.activeLogs = { tlog: null, bin: null }
   }
 
@@ -564,7 +621,7 @@ class FCDetails {
     this.eventEmitter.emit('newLink')
 
     // Start dataflash logger if logging enabled
-    if (this.doLogging === true) {
+    if (this.logTlog || this.logBin) {
       this.startDFLogger()
     }
 

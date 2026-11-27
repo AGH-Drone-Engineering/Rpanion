@@ -6,11 +6,12 @@ Based on MAVProxy's dataflash_logger module.
 Logs ArduPilot DataFlash logs transmitted over MAVLink.
 
 Usage:
-    python3 dflogger.py --connection <mavlink_connection> --tlogdir <dir> --bindir <dir>
+    python3 dflogger.py --connection <mavlink_connection> [--tlogdir <dir>] [--bindir <dir>]
     python3 dflogger.py --connection <mavlink_connection> --logdir <log_directory>
 
 Examples:
     python3 dflogger.py --connection udp:127.0.0.1:14550 --tlogdir ./tlogs --bindir ./bins
+    python3 dflogger.py --connection udp:127.0.0.1:14550 --tlogdir ./tlogs
     python3 dflogger.py --connection udp:127.0.0.1:14550 --logdir ./logs
     python3 dflogger.py --connection /dev/ttyUSB0 --logdir /var/logs/flight
     python3 dflogger.py --connection tcp:192.168.1.10:5760 --logdir ./logs --verbose
@@ -49,14 +50,14 @@ class DataFlashLogger:
             target_system: Target system ID (0 = any)
             target_component: Target component ID
             rotate_on_disarm: Rotate log file when vehicle disarms
-            tlogdir: Directory for .tlog files
-            bindir: Directory for .bin files
+            tlogdir: Directory for .tlog files (None: no tlog)
+            bindir: Directory for .bin files (None: no bin log)
         """
         self.connection_string = connection_string
         self.tlogdir = tlogdir or logdir
         self.bindir = bindir or logdir
-        if not self.tlogdir or not self.bindir:
-            raise ValueError("tlogdir and bindir (or logdir) are required")
+        if not self.tlogdir and not self.bindir:
+            raise ValueError("tlogdir, bindir or logdir is required")
         self.verbose = verbose
         self.target_system = target_system
         self.target_component = target_component
@@ -102,6 +103,8 @@ class DataFlashLogger:
         self.last_sync_time = time.time()
 
         for d in (self.tlogdir, self.bindir):
+            if not d:
+                continue
             try:
                 os.makedirs(d, exist_ok=True)
             except OSError as e:
@@ -405,7 +408,7 @@ class DataFlashLogger:
             disarmed = self.tlog_armed and not armed
             self.tlog_armed = armed
         self.write_tlog(msg)
-        if disarmed and self.rotate_on_disarm:
+        if disarmed and self.rotate_on_disarm and self.tlogdir:
             print("DFLogger: Vehicle disarmed, rotating TLOG", flush=True)
             self.open_tlog()
 
@@ -554,6 +557,8 @@ class DataFlashLogger:
 
     def idle_task(self):
         """Called regularly to perform background tasks"""
+        if not self.bindir:
+            return
         if self.sender is not None:
             self.idle_task_started()
         else:
@@ -568,12 +573,15 @@ class DataFlashLogger:
         if not self.connect():
             return False
 
-        print("DFLogger: Starting dataflash and telemetry logging...")
-        print(f"TLOG directory: {self.tlogdir}")
-        print(f"BIN directory: {self.bindir}")
+        print("DFLogger: Starting logging...")
+        if self.tlogdir:
+            print(f"TLOG directory: {self.tlogdir}")
+        if self.bindir:
+            print(f"BIN directory: {self.bindir}")
         print("Press Ctrl+C to stop", flush=True)
 
-        self.open_tlog()
+        if self.tlogdir:
+            self.open_tlog()
 
         try:
             while self.running:
@@ -583,7 +591,8 @@ class DataFlashLogger:
                 if msg is not None:
                     # Handle dataflash blocks specifically
                     if msg.get_type() == 'REMOTE_LOG_DATA_BLOCK':
-                        self.handle_datablock(msg)
+                        if self.bindir:
+                            self.handle_datablock(msg)
                     else:
                         # don't include remote data blocks in tlog
                         if msg.get_type() == 'HEARTBEAT':
@@ -669,6 +678,7 @@ def main():
         epilog="""
 Examples:
   %(prog)s --connection udp:127.0.0.1:14550 --tlogdir ./tlogs --bindir ./bins
+  %(prog)s --connection udp:127.0.0.1:14550 --bindir ./bins
   %(prog)s --connection /dev/ttyUSB0 --logdir /var/logs/flight
   %(prog)s --connection tcp:192.168.1.10:5760 --logdir ./logs --verbose
   %(prog)s --connection udpin:0.0.0.0:14550 --logdir ./logs --rotate-on-disarm
@@ -683,17 +693,17 @@ Examples:
 
     parser.add_argument(
         '--logdir',
-        help='Directory for both log types (used when --tlogdir/--bindir are not given)'
+        help='Directory for the log types without --tlogdir/--bindir'
     )
 
     parser.add_argument(
         '--tlogdir',
-        help='Directory to store .tlog files'
+        help='Directory to store .tlog files; omit to disable the tlog'
     )
 
     parser.add_argument(
         '--bindir',
-        help='Directory to store .bin files'
+        help='Directory to store .bin files; omit to disable DataFlash logging'
     )
 
     parser.add_argument(
@@ -723,8 +733,8 @@ Examples:
     )
 
     args = parser.parse_args()
-    if not args.logdir and not (args.tlogdir and args.bindir):
-        parser.error('--tlogdir and --bindir (or --logdir) are required')
+    if not (args.logdir or args.tlogdir or args.bindir):
+        parser.error('--tlogdir, --bindir or --logdir is required')
     sys.stdout.reconfigure(line_buffering=True)
 
     # Create logger instance

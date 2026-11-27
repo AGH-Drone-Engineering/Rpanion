@@ -139,5 +139,125 @@ class DFLoggerTlogTest(unittest.TestCase):
             self.assertEqual(fs.call_count, 1)
 
 
+
+class FakeMsg:
+    def __init__(self, mtype, payload=b'msg', base_mode=0):
+        self.mtype = mtype
+        self.payload = payload
+        self.base_mode = base_mode
+
+    def get_type(self):
+        return self.mtype
+
+    def get_msgbuf(self):
+        return self.payload
+
+
+class RunMaster(FakeMaster):
+    """Returns the queued messages, then stops the logger"""
+
+    def __init__(self, logger, msgs):
+        self.logger = logger
+        self.msgs = list(msgs)
+        self.mav = mock.Mock()
+        self.mav.srcSystem = 255
+        self.mav.srcComponent = 0
+
+    def recv_match(self, **kwargs):
+        if self.msgs:
+            return self.msgs.pop(0)
+        self.logger.idle_task()
+        self.logger.running = False
+        return None
+
+    def motors_armed(self):
+        return False
+
+    def close(self):
+        pass
+
+
+@unittest.skipIf(dflogger is None, 'pymavlink not installed')
+class DFLoggerModesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tlogdir = os.path.join(self.tmp.name, 'telemetry')
+        self.bindir = os.path.join(self.tmp.name, 'bin')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_logger(self, lg, msgs):
+        master = RunMaster(lg, msgs)
+
+        def connect():
+            lg.master = master
+            return True
+        lg.connect = connect
+        with mock.patch('time.sleep'):
+            self.assertTrue(lg.run())
+        return master
+
+    def test_requires_a_directory(self):
+        with self.assertRaises(ValueError):
+            dflogger.DataFlashLogger('udp:127.0.0.1:0')
+
+    def test_tlog_only(self):
+        lg = dflogger.DataFlashLogger('udp:127.0.0.1:0', tlogdir=self.tlogdir)
+        self.assertIsNone(lg.bindir)
+        block = FakeMsg('REMOTE_LOG_DATA_BLOCK')
+        block.target_system = 255
+        block.target_component = 0
+        block.seqno = 0
+        block.data = b'x' * 200
+        block.get_srcSystem = lambda: 1
+        block.get_srcComponent = lambda: 1
+        master = self.run_logger(lg, [FakeMsg('ATTITUDE', b'att'), block])
+        master.mav.remote_log_block_status_send.assert_not_called()
+        self.assertEqual(len(os.listdir(self.tlogdir)), 1)
+        self.assertFalse(os.path.exists(self.bindir))
+        self.assertIsNone(lg.logfile)
+
+    def test_bin_only(self):
+        lg = dflogger.DataFlashLogger('udp:127.0.0.1:0', bindir=self.bindir)
+        self.assertIsNone(lg.tlogdir)
+        lg.rotate_on_disarm = True
+        master = self.run_logger(lg, [FakeMsg('HEARTBEAT', b'hb', ARMED), FakeMsg('HEARTBEAT', b'hb', 0)])
+        self.assertTrue(master.mav.remote_log_block_status_send.called)
+        self.assertIsNone(lg.tlogfile)
+        self.assertFalse(os.path.exists(self.tlogdir))
+        self.assertTrue(os.path.isdir(self.bindir))
+
+    def test_tlog_stdout_line(self):
+        lg = dflogger.DataFlashLogger('udp:127.0.0.1:0', tlogdir=self.tlogdir)
+        with mock.patch('builtins.print') as p:
+            self.run_logger(lg, [])
+        lines = [c.args[0] for c in p.call_args_list if c.args]
+        self.assertTrue(any(line.startswith('TLOG: ' + self.tlogdir) for line in lines))
+        self.assertFalse(any(line.startswith('BIN') for line in lines))
+
+    def test_cli_accepts_one_directory(self):
+        for args, tlog, binlog in ((['--tlogdir', 't'], 't', None),
+                                   (['--bindir', 'b'], None, 'b'),
+                                   (['--logdir', 'l'], 'l', 'l')):
+            with mock.patch.object(sys, 'argv', ['dflogger.py', '--connection', 'udp:x:1'] + args), \
+                    mock.patch('dflogger.DataFlashLogger') as cls, \
+                    mock.patch('signal.signal'), \
+                    mock.patch.object(sys.stdout, 'reconfigure', create=True):
+                cls.return_value.run.return_value = True
+                with self.assertRaises(SystemExit) as cm:
+                    dflogger.main()
+                self.assertEqual(cm.exception.code, 0)
+                kw = cls.call_args.kwargs
+                self.assertEqual(kw['tlogdir'] or kw['logdir'], tlog)
+                self.assertEqual(kw['bindir'] or kw['logdir'], binlog)
+
+    def test_cli_requires_a_directory(self):
+        with mock.patch.object(sys, 'argv', ['dflogger.py', '--connection', 'udp:x:1']), \
+                mock.patch('sys.stderr'):
+            with self.assertRaises(SystemExit) as cm:
+                dflogger.main()
+            self.assertEqual(cm.exception.code, 2)
+
 if __name__ == '__main__':
     unittest.main()
