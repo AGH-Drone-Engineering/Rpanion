@@ -68,8 +68,11 @@ set_device_name() {
 
     # A new SSID needs re-activation, which drops clients of the AP, possibly the
     # operator's own session. Delayed so the HTTP response is delivered first.
+    # The AP is the fallback link: if it does not come up, restore the old SSID.
     if [ "$ap_active" = 1 ]; then
-        if ! systemd-run --quiet --collect --on-active=3 /usr/bin/nmcli connection up "$AP_CON" >/dev/null; then
+        if ! systemd-run --quiet --collect --on-active=3 /bin/sh -c \
+            'nmcli connection up "$1" || { nmcli connection modify "$1" 802-11-wireless.ssid "$2"; nmcli connection up "$1"; }' \
+            sh "$AP_CON" "$old_ssid" >/dev/null; then
             echo "Device name changed; $AP_CON keeps the old SSID until it is re-activated" >&2
         fi
     fi

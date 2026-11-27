@@ -14,6 +14,8 @@ const DEVICE_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/
 const DEVICE_NAME_RULES = 'Device name must be 1-32 characters: lowercase letters, digits and hyphens, ' +
   'not starting or ending with a hyphen, not only digits, not "localhost"'
 const MIN_PASSWORD_LENGTH = 8
+// nss-mdns waits up to 5 s for a name nobody answers; hosts that hold a name reply well within this
+const MDNS_LOOKUP_MS = 3000
 const MAX_PASSWORD_LENGTH = 64
 
 // All-digit names are read as IPv4 numbers by inet_aton()
@@ -21,13 +23,27 @@ function isValidDeviceName (name) {
   return typeof name === 'string' && DEVICE_NAME_RE.test(name) && name !== 'localhost' && !/^[0-9]+$/.test(name)
 }
 
-function invalid (message) {
+function invalid (message, status = 422) {
   const error = new Error(message)
-  error.status = 422
+  error.status = status
   return error
 }
 
-function createSystemIdentity ({ execFile = childProcess.execFile, getHostname = os.hostname } = {}) {
+// IPv4 addresses answering for <name>.local (through nss-mdns); [] when none answers in time
+function lookupMdns (name) {
+  return new Promise((resolve) => {
+    childProcess.execFile('getent', ['ahostsv4', `${name}.local`], { timeout: MDNS_LOOKUP_MS }, (err, stdout) => {
+      if (err) return resolve([])
+      resolve([...new Set(String(stdout).split('\n').map(line => line.split(/\s+/)[0]).filter(Boolean))])
+    })
+  })
+}
+
+function ownAddresses () {
+  return Object.values(os.networkInterfaces()).flat().map(a => a.address)
+}
+
+function createSystemIdentity ({ execFile = childProcess.execFile, getHostname = os.hostname, lookup = lookupMdns, getOwnAddresses = ownAddresses } = {}) {
   // input is written to the helper's stdin so passwords stay out of argv
   const runHelper = (args, input) => new Promise((resolve, reject) => {
     // -n: fail instead of waiting for a password when the sudoers rule is missing
@@ -50,6 +66,14 @@ function createSystemIdentity ({ execFile = childProcess.execFile, getHostname =
     async setHostname (name, { updateApSsid = false } = {}) {
       if (!isValidDeviceName(name)) {
         throw invalid(DEVICE_NAME_RULES)
+      }
+      // avahi would rename this host to <name>-2.local on a conflict
+      if (name !== getHostname()) {
+        const own = new Set(getOwnAddresses())
+        const other = (await lookup(name)).find(address => !own.has(address))
+        if (other) {
+          throw invalid(`${name}.local is already used by ${other} on the network. Choose another name.`, 409)
+        }
       }
       await runHelper(updateApSsid ? ['hostname', name, '--ap'] : ['hostname', name])
     },

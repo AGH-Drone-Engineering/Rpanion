@@ -31,6 +31,10 @@ case "$*" in
     "-g connection.id connection show WiFiAP") echo WiFiAP ;;
     "-g 802-11-wireless.ssid connection show WiFiAP") cat "$STATE/ap_ssid" ;;
     "-g GENERAL.STATE connection show WiFiAP") cat "$STATE/ap_state" ;;
+    "connection up WiFiAP")
+        echo "up $(cat "$STATE/ap_ssid")" >> "$STATE/up.log"
+        [ "${FAIL_NMCLI_UP:-}" = 1 ] && [ "$(cat "$STATE/ap_ssid")" != "$(cat "$STATE/ssid_before")" ] && exit 1
+        exit 0 ;;
     "connection modify WiFiAP 802-11-wireless.ssid "*)
         [ "${FAIL_NMCLI_MODIFY:-}" = 1 ] && [ "$5" != "$(cat "$STATE/ssid_before")" ] && exit 1
         echo "$5" > "$STATE/ap_ssid" ;;
@@ -49,6 +53,11 @@ EOF
 cat > "$TMP/bin/systemd-run" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$STATE/systemd-run.log"
+# RUN_SCHEDULED=1: run the scheduled command now (options dropped)
+if [ "${RUN_SCHEDULED:-}" = 1 ]; then
+    while [ "${1#--}" != "$1" ]; do shift; done
+    "$@"
+fi
 EOF
 chmod +x "$TMP/bin/"*
 
@@ -78,8 +87,21 @@ check "hosts entry updated" "$(grep '^127.0.1.1' "$STATE/hosts")" "127.0.1.1 rpa
 check "localhost line kept" "$(grep -c '^127.0.0.1 localhost$' "$STATE/hosts")" 1
 check "AP SSID follows name" "$(cat "$STATE/ap_ssid")" rpanion-07
 check "avahi restarted" "$(wc -l < "$STATE/avahi.log")" 1
-grep -q "on-active=3 /usr/bin/nmcli connection up WiFiAP" "$STATE/systemd-run.log" 2>/dev/null \
+grep -q "on-active=3 /bin/sh -c" "$STATE/systemd-run.log" 2>/dev/null \
     && ok "active AP re-activation scheduled" || fail "active AP re-activation scheduled"
+
+# Scheduled re-activation: new SSID comes up
+setup rpanion active
+RUN_SCHEDULED=1 run hostname drone-1 --ap; check "re-activation: exits 0" "$?" 0
+check "re-activation: AP up with the new SSID" "$(cat "$STATE/up.log")" "up drone-1"
+check "re-activation: SSID kept" "$(cat "$STATE/ap_ssid")" drone-1
+
+# Scheduled re-activation fails: old SSID restored and brought up, hostname kept
+setup rpanion active
+FAIL_NMCLI_UP=1 RUN_SCHEDULED=1 run hostname drone-1 --ap; check "failed re-activation: exits 0" "$?" 0
+check "failed re-activation: SSID restored" "$(cat "$STATE/ap_ssid")" rpanion
+check "failed re-activation: AP up with the old SSID" "$(tr '\n' ' ' < "$STATE/up.log")" "up drone-1 up rpanion "
+check "failed re-activation: hostname kept" "$(cat "$STATE/hostname")" drone-1
 
 # Inactive AP: SSID changed, no re-activation
 setup rpanion inactive
