@@ -48,6 +48,9 @@ function createNetworkRouter ({ networkManager, authenticateToken }) {
   route('get', '/api/ipaddresses', [],
     async () => ({ addresses: networkManager.getIPv4Addresses() }), { addresses: [] })
 
+  route('get', '/api/networkstatus', [],
+    async () => networkManager.getLinkStatus(), { wirelessEnabled: false, links: [] })
+
   route('get', '/api/wifiscan', [],
     async () => ({ detWifi: await networkManager.getWifiScan() }), { detWifi: [] })
 

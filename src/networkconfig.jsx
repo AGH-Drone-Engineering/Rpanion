@@ -295,7 +295,7 @@ class NetworkConfig extends basePage {
         <Form.Check
           type="checkbox"
           id="wifi-enabled-check"
-          label="Wi-Fi interfaces enabled"
+          label="Wi-Fi interface enabled"
           className="mb-2"
           checked={this.state.wirelessEnabled}
           onChange={this.handleWifiCheckboxChange}
@@ -303,7 +303,7 @@ class NetworkConfig extends basePage {
         <Form.Check
           type="checkbox"
           id="ap-autoreconnect-switch"
-          label="Auto-reconnect to Wi-Fi networks while in AP"
+          label="Auto-reconnect to Wi-Fi networks while in AP fallback"
           checked={this.state.apAutoReconnect}
           onChange={this.handleToggleApAutoReconnect}
           disabled={this.state.savingWifiSettings || !this.state.wirelessEnabled}

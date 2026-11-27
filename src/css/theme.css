@@ -124,6 +124,15 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.net-status dd {
+  overflow-wrap: anywhere;
+}
+
+/* Address under the status text, past the dot */
+.net-status dd > .ip-addr {
+  padding-left: 1.15em;
+}
+
 .app-main {
   margin-left: var(--app-sidebar-width);
   padding: 1.25rem 1.5rem 2rem;

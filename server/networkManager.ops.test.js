@@ -36,6 +36,40 @@ describe('networkManager operations', function () {
     fs.rmSync(stateDir, { recursive: true, force: true })
   })
 
+  describe('getLinkStatus', function () {
+    it('reports Wi-Fi mode and SSID, Ethernet method and addresses per device', async function () {
+      sinon.stub(require('os'), 'networkInterfaces').returns({
+        wlan0: [{ family: 'IPv4', address: '10.0.2.100', internal: false }],
+        eth0: [{ family: 'IPv4', address: '192.168.1.57', internal: false }]
+      })
+      fakeNmcli([
+        ['DEVICE,TYPE,STATE,CONNECTION', () => 'wlan0:wifi:connected:WiFiAP\neth0:ethernet:connected:Ethernet-Client\nlo:loopback:connected (externally):lo\n'],
+        ['802-11-wireless.mode', () => 'ap\nrpanion\nshared\n'],
+        ['-g ipv4.method', () => 'auto\n'],
+        ['radio wifi', () => 'enabled\n']
+      ])
+      assert.deepStrictEqual(await networkManager.getLinkStatus(), {
+        wirelessEnabled: true,
+        links: [
+          { iface: 'wlan0', type: 'wifi', state: 'connected', connection: 'WiFiAP', mode: 'ap', ssid: 'rpanion', method: 'shared', addresses: ['10.0.2.100'] },
+          { iface: 'eth0', type: 'ethernet', state: 'connected', connection: 'Ethernet-Client', mode: '', ssid: '', method: 'auto', addresses: ['192.168.1.57'] }
+        ]
+      })
+    })
+
+    it('skips profile lookups for devices without a connection', async function () {
+      sinon.stub(require('os'), 'networkInterfaces').returns({})
+      const calls = fakeNmcli([
+        ['DEVICE,TYPE,STATE,CONNECTION', () => 'wlan0:wifi:unavailable:\neth0:ethernet:unavailable:\n'],
+        ['radio wifi', () => 'disabled\n']
+      ])
+      const status = await networkManager.getLinkStatus()
+      assert.strictEqual(status.wirelessEnabled, false)
+      assert.deepStrictEqual(status.links.map(l => [l.iface, l.state, l.method]), [['wlan0', 'unavailable', ''], ['eth0', 'unavailable', '']])
+      assert.ok(!calls.some(c => c.includes('connection show')))
+    })
+  })
+
   describe('activateConnection', function () {
     it('brings the profile up before enabling autoconnect', async function () {
       const calls = fakeNmcli([['-g connection.id,connection.type', () => 'bajer\n802-11-wireless\n']])

@@ -53,6 +53,13 @@ describe('network router', function () {
     assert.deepStrictEqual(res, { status: 200, body: { addresses: [{ iface: 'wlan0', address: '192.168.1.76' }] } })
   })
 
+  it('returns link status', async function () {
+    const status = { wirelessEnabled: true, links: [{ iface: 'wlan0', type: 'wifi', state: 'connected', connection: 'WiFiAP', mode: 'ap', ssid: 'rpanion', method: 'shared', addresses: ['10.0.2.100'] }] }
+    server = await startApp({ getLinkStatus: async () => status })
+    const res = await request(server, 'GET', '/api/networkstatus')
+    assert.deepStrictEqual(res, { status: 200, body: status })
+  })
+
   it('reports failures with status 500, message and empty payload', async function () {
     server = await startApp({ getAdapters: async () => { throw new Error('nmcli not running') } })
     const res = await request(server, 'GET', '/api/networkadapters')

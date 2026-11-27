@@ -62,7 +62,7 @@ function AppShell ({ authEnabled, children }) {
         </div>
         <div className="app-sidebar-footer">
           <ServerStatus connected={connected} />
-          <IpAddresses compact />
+          <IpAddresses />
           {authEnabled && (
             <NavLink to="/logoutconfirm" className="nav-item-link">Logout</NavLink>
           )}
