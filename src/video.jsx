@@ -6,7 +6,7 @@ import React from 'react'
 import IPAddressInput from './components/IPAddressInput.jsx';
 import {
   sizeKey, parseSize, rotatedSize, resolutionOptions, fitSize, divisorsOf, fitRate, cameraRates, capLabel, isEncodedCap,
-  compressionOptions, defaultCap, defaultFps
+  compressionLabel, compressionOptions, defaultCap, defaultFps
 } from './components/video/visionOptions.js';
 
 import basePage from './basePage.jsx';
@@ -756,7 +756,7 @@ componentWillUnmount() {
               </Row>
               <Row label="Compression">
                 <Form.Select disabled={active} value={this.state.compression} onChange={(e) => this.setState({ compression: e.target.value, compressionReplaced: false })}>
-                  {this.state.compressionOptions.map((o) => <option key={o.value} value={o.value} disabled={!!o.disabled}>{o.label}</option>)}
+                  {this.state.compressionOptions.map((o) => <option key={o.value} value={o.value} disabled={!!o.disabled}>{compressionLabel(o)}</option>)}
                 </Form.Select>
               </Row>
               <Row label="Max Bitrate">

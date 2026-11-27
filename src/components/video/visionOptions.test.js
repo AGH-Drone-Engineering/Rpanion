@@ -170,7 +170,7 @@ describe('camera mode labels', () => {
 describe('compression labels', () => {
   test('follow the encoders of the device', () => {
     const csiPi4 = compressionOptions({ H264: 'hardware', H265: 'software' })
-    expect(csiPi4.map((o) => o.label)).toEqual(['H.264', 'H.265 (software)'])
+    expect(csiPi4.map((o) => o.label)).toEqual(['H.264', 'H.265'])
     expect(csiPi4[0].encoder).toBe('hardware')
     const noH265 = compressionOptions({ H264: 'software', H265: null })
     expect(noH265[1]).toEqual({ value: 'H265', label: 'H.265 (not available)', encoder: null, disabled: true })

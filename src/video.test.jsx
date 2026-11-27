@@ -118,7 +118,7 @@ describe('video page', () => {
     expect(options(labelled(div, 'Stream Resolution'))).not.toContain('640x480')
     expect(options(labelled(div, 'Resolution'))).toEqual(['1280x720', '960x540', '854x480', '640x360', '480x270', '320x180', '160x90'])
     expect(options(labelled(div, 'Protocol'))).toEqual(['RTSP', 'RTP'])
-    expect(options(labelled(div, 'Compression'))).toEqual(['H.264', 'H.265 (software)'])
+    expect(options(labelled(div, 'Compression'))).toEqual(['H.264', 'H.265'])
     expect(labelled(div, 'Record on Start')).not.toBeNull()
   })
 

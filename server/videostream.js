@@ -1856,12 +1856,11 @@ videoStream.normalizeVision = function (vision) {
 videoStream.compressionOptions = function (encoders) {
   const h265 = encoders ? encoders.H265 : undefined;
   const h264 = encoders ? encoders.H264 : undefined;
-  const suffix = (kind) => kind ? ` (${kind})` : '';
   return [
     { value: 'H264', label: 'H.264', encoder: h264 ?? null, disabled: false },
     h265 === null
       ? { value: 'H265', label: 'H.265 (not available)', encoder: null, disabled: true }
-      : { value: 'H265', label: 'H.265' + suffix(h265), encoder: h265 ?? null, disabled: false }
+      : { value: 'H265', label: 'H.265', encoder: h265 ?? null, disabled: false }
   ];
 };
 
