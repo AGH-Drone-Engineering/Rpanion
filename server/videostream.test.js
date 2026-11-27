@@ -746,11 +746,11 @@ describe('Video Functions', function () {
   })
 
   describe('compression options', function () {
-    it('labels H.265 with its encoder type and keeps it selectable', function () {
+    it('labels H.265 without the encoder type and keeps it selectable', function () {
       const software = VideoStream.compressionOptions({ H264: 'software', H265: 'software' })
-      assert.deepEqual(software.map(o => [o.value, o.label, o.disabled]), [['H264', 'H.264', false], ['H265', 'H.265 (software)', false]])
+      assert.deepEqual(software.map(o => [o.value, o.label, o.disabled]), [['H264', 'H.264', false], ['H265', 'H.265', false]])
       const hardware = VideoStream.compressionOptions({ H264: 'hardware', H265: 'hardware' })
-      assert.equal(hardware[1].label, 'H.265 (hardware)')
+      assert.equal(hardware[1].label, 'H.265')
       assert.equal(hardware[1].disabled, false)
       assert.equal(hardware[1].encoder, 'hardware')
     })

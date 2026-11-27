@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import React from 'react'
 
 import 'bootstrap/dist/css/bootstrap.css'
-import 'startbootstrap-simple-sidebar/dist/css/styles.css'
+import './css/theme.css'
 
 import AppRouter from './AppRouter'
 import * as serviceWorker from './serviceWorker'

@@ -1,7 +1,8 @@
 const assert = require('assert')
 const mavManager = require('./mavManager')
 const udp = require('dgram')
-const { minimal, MavLinkProtocolV2 } = require('node-mavlink')
+const { minimal, common, MavLinkProtocolV2 } = require('node-mavlink')
+const sinon = require('sinon')
 
 describe('MAVLink Functions', function () {
   it('#startup()', function () {
@@ -142,6 +143,31 @@ describe('MAVLink Functions', function () {
         console.error(error)
       }
     })
+  })
+
+  it('#receiveStatusText() prefixes each line with the local time', function () {
+    const clock = sinon.useFakeTimers({ now: new Date(2026, 10, 27, 9, 5, 7), toFake: ['Date'] })
+    const m = new mavManager(2, '127.0.0.1', 15400)
+    try {
+      // heartbeat from 42/150 selects the vehicle
+      m.inStream.write(Buffer.from([0xfd, 0x09, 0x00, 0x00, 0x07, 0x2a, 0x96, 0x00, 0x00, 0x00, 0x44, 0x00, 0x00, 0x00, 0x05, 0x03, 0x2d, 0x0d, 0x02, 0x7e, 0xfd]))
+      const protocol = new MavLinkProtocolV2(42, 150)
+      const text = (value, seq) => {
+        const msg = new common.StatusText()
+        msg.severity = 6
+        msg.text = value
+        msg.id = 0
+        msg.chunkSeq = 0
+        return protocol.serialize(msg, seq)
+      }
+      m.inStream.write(text('  EKF3 IMU0 is using GPS  ', 1))
+      clock.tick(61000)
+      m.inStream.write(text('Arming checks \u00b0passed', 2))
+      assert.equal(m.statusText, '09:05:07 EKF3 IMU0 is using GPS\n09:06:08 Arming checks passed\n')
+    } finally {
+      clock.restore()
+      m.close()
+    }
   })
 
   it('#statusTextSend()', function (done) {

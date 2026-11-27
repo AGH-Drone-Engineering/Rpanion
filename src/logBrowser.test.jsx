@@ -35,16 +35,20 @@ let fetchMock
 let root
 let fcLogging
 let tlogs = []
+let mediaFiles = media
 
 function stubFetch () {
-  fcLogging = { doLogging: false, recording: false }
+  fcLogging = { tlog: { enabled: false, recording: false }, bin: { enabled: false, recording: false } }
   fetchMock = vi.fn((url, options) => {
     if (url === '/api/fclogging' && options && options.method === 'POST') {
-      fcLogging = { ...fcLogging, doLogging: JSON.parse(options.body).doLogging }
+      const body = JSON.parse(options.body)
+      for (const type of ['tlog', 'bin']) {
+        if (type in body) fcLogging = { ...fcLogging, [type]: { ...fcLogging[type], enabled: body[type] } }
+      }
     }
     const bodies = {
       '/api/fclogging': fcLogging,
-      '/api/logfiles': { TlogFiles: tlogs, BinlogFiles: [], KMZlogFiles: [], MediaFiles: media },
+      '/api/logfiles': { TlogFiles: tlogs, BinlogFiles: [], KMZlogFiles: [], MediaFiles: mediaFiles },
       '/api/terminal/logs': { enabled: true, files: [] },
       '/api/diskinfo': { diskSpaceStatus: '1 GB' },
       '/api/logconversioninfo': { conversionLogStatus: 'N/A', doLogConversion: false }
@@ -56,7 +60,8 @@ function stubFetch () {
 
 const count = (url) => fetchMock.mock.calls.filter(([u]) => u === url).length
 
-async function renderPage () {
+async function renderPage (view) {
+  if (view) localStorage.setItem('logsView', view)
   const div = document.createElement('div')
   document.body.appendChild(div)
   root = createRoot(div)
@@ -71,6 +76,7 @@ async function advance (ms) {
 
 beforeEach(() => {
   tlogs = []
+  mediaFiles = media
   fakes.sockets.length = 0
   vi.useFakeTimers()
   stubFetch()
@@ -81,6 +87,7 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
+  localStorage.clear()
 })
 
 describe('LoggerPage live lists', () => {
@@ -123,39 +130,45 @@ describe('LoggerPage live lists', () => {
     expect(count('/api/logfiles')).toBe(before + 1)
     expect(count('/api/terminal/logs')).toBe(terminalBefore + 1)
   })
-
-  test('expanding a section refetches its list', async () => {
-    const div = await renderPage()
-    const headers = div.querySelectorAll('.accordion-button')
-    const before = count('/api/logfiles')
-    const terminalBefore = count('/api/terminal/logs')
-    await act(async () => { headers[1].click() })
-    expect(count('/api/logfiles')).toBe(before + 1)
-    await act(async () => { headers[2].click() })
-    expect(count('/api/terminal/logs')).toBe(terminalBefore + 1)
-    expect(count('/api/logfiles')).toBe(before + 1)
-  })
 })
 
 describe('LoggerPage flight controller logging', () => {
-  const status = (div) => [...div.querySelectorAll('p')].find(p => p.textContent.startsWith('Status:')).textContent
+  const status = (div) => div.querySelector('.status').textContent
 
-  test('the button toggles logging and shows its status', async () => {
+  const posts = () => fetchMock.mock.calls
+    .filter(([u, o]) => u === '/api/fclogging' && o && o.method === 'POST')
+    .map(([, o]) => JSON.parse(o.body))
+
+  test('the button toggles tlog logging and shows its status', async () => {
     const div = await renderPage()
     const button = div.querySelector('#fclogging')
     expect(button.textContent).toBe('Enable')
-    expect(status(div)).toBe('Status: Disabled')
+    expect(status(div)).toBe('Disabled')
     await act(async () => { button.click() })
+    expect(posts()).toEqual([{ tlog: true }])
     expect(button.textContent).toBe('Disable')
-    expect(status(div)).toBe('Status: Waiting for telemetry')
+    expect(status(div)).toBe('Waiting for telemetry')
+  })
+
+  test('disabling in the Bin view posts bin only and leaves tlog enabled', async () => {
+    fcLogging = { tlog: { enabled: true, recording: true }, bin: { enabled: true, recording: true } }
+    const div = await renderPage('bin')
+    expect(status(div)).toBe('Recording')
+    await act(async () => { div.querySelector('#fclogging').click() })
+    expect(posts()).toEqual([{ bin: false }])
+    expect(div.querySelector('#fclogging').textContent).toBe('Enable')
+    expect(status(div)).toBe('Disabled')
+    await act(async () => { div.querySelector('#view-tlog').click() })
+    expect(div.querySelector('#fclogging').textContent).toBe('Disable')
+    expect(status(div)).toBe('Recording')
   })
 
   test('a telemetry log event refetches the logging status', async () => {
     const div = await renderPage()
-    fcLogging = { doLogging: true, recording: true }
+    fcLogging = { ...fcLogging, tlog: { enabled: true, recording: true } }
     act(() => fakes.sockets[0].fire('logs:changed', { type: 'telemetry' }))
     await advance(600)
-    expect(status(div)).toBe('Status: Recording')
+    expect(status(div)).toBe('Recording')
   })
 })
 
@@ -181,7 +194,7 @@ describe('LoggerPage photo viewer', () => {
   }
 
   test('lists media newest first and opens an image without loading others', async () => {
-    const div = await renderPage()
+    const div = await renderPage('media')
     const names = [...div.querySelectorAll('a[download]')].map(a => a.textContent)
     expect(names).toEqual(['RPN4.png', 'RPN3.jpg', 'RPN2.avi', 'RPN1.jpg'])
     expect(viewerImage()).toBeNull()
@@ -192,13 +205,13 @@ describe('LoggerPage photo viewer', () => {
   })
 
   test('a video link is not opened in the viewer', async () => {
-    const div = await renderPage()
+    const div = await renderPage('media')
     await open(div, 'RPN2.avi')
     expect(viewerImage()).toBeNull()
   })
 
   test('previous and next buttons follow the table order and skip videos', async () => {
-    const div = await renderPage()
+    const div = await renderPage('media')
     await open(div, 'RPN3.jpg')
     await act(async () => { document.getElementById('mediaViewerNext').click() })
     expect(viewerImage().getAttribute('src')).toBe('/media/RPN1.jpg')
@@ -210,7 +223,7 @@ describe('LoggerPage photo viewer', () => {
   })
 
   test('arrow keys navigate and Escape closes', async () => {
-    const div = await renderPage()
+    const div = await renderPage('media')
     await open(div, 'RPN3.jpg')
     await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
     expect(viewerImage().getAttribute('src')).toBe('/media/RPN1.jpg')
@@ -219,5 +232,77 @@ describe('LoggerPage photo viewer', () => {
     await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     await advance(500)
     expect(viewerImage()).toBeNull()
+  })
+})
+
+describe('LoggerPage pagination', () => {
+  // 25 images, RPN25 newest
+  const manyImages = () => Array.from({ length: 25 }, (_, i) => ({
+    key: `RPN${i + 1}.jpg`, name: `RPN${i + 1}.jpg`, size: 10, modified: String(i), mtime: Date.UTC(2026, 0, 1, 0, i)
+  }))
+  const mediaNames = (div) => [...div.querySelectorAll('#Mediafile a')].map(a => a.textContent)
+  const pager = (div) => div.querySelector('#Mediafile').closest('.card-body').querySelector('.pager')
+
+  test('shows 20 rows per page with a pager', async () => {
+    mediaFiles = manyImages()
+    const div = await renderPage('media')
+    expect(mediaNames(div).length).toBe(20)
+    expect(mediaNames(div)[0]).toBe('RPN25.jpg')
+    expect(pager(div).textContent).toContain('1–20 of 25')
+    const next = [...pager(div).querySelectorAll('button')].find(b => b.textContent.includes('Next'))
+    await act(async () => { next.click() })
+    expect(mediaNames(div)).toEqual(['RPN5.jpg', 'RPN4.jpg', 'RPN3.jpg', 'RPN2.jpg', 'RPN1.jpg'])
+    expect(pager(div).textContent).toContain('21–25 of 25')
+  })
+
+  test('no pager for 20 rows or fewer', async () => {
+    const div = await renderPage('media')
+    expect(div.querySelector('.pager')).toBeNull()
+  })
+
+  test('viewer Next crosses a page boundary and the table follows', async () => {
+    mediaFiles = manyImages()
+    const div = await renderPage('media')
+    const link = [...div.querySelectorAll('#Mediafile a')].find(a => a.textContent === 'RPN6.jpg')
+    await act(async () => { link.click() })
+    await act(async () => { document.getElementById('mediaViewerNext').click() })
+    expect(document.getElementById('mediaViewerImage').getAttribute('src')).toBe('/media/RPN5.jpg')
+    expect(mediaNames(div)).toContain('RPN5.jpg')
+    expect(pager(div).textContent).toContain('21–25 of 25')
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })) })
+    expect(document.getElementById('mediaViewerImage').getAttribute('src')).toBe('/media/RPN6.jpg')
+    expect(pager(div).textContent).toContain('1–20 of 25')
+  })
+})
+
+describe('LoggerPage view switcher', () => {
+  const click = async (el) => { await act(async () => { el.click() }) }
+  const tab = (div, text) => [...div.querySelectorAll('.view-switch button')].find(b => b.textContent.startsWith(text))
+
+  test('switching to Media shows the media table, hides Tlog, and is restored', async () => {
+    const div = await renderPage()
+    expect(div.querySelector('#Tlogfile')).not.toBeNull()
+    expect(div.querySelector('#Mediafile')).toBeNull()
+    expect(tab(div, 'Media').textContent).toBe('Media (4)')
+    await click(tab(div, 'Media'))
+    expect(div.querySelector('#Mediafile')).not.toBeNull()
+    expect(div.querySelector('#Tlogfile')).toBeNull()
+    expect(localStorage.getItem('logsView')).toBe('media')
+    act(() => root.unmount())
+    document.body.innerHTML = ''
+    const again = await renderPage()
+    expect(again.querySelector('#Mediafile')).not.toBeNull()
+    expect(again.querySelector('#Tlogfile')).toBeNull()
+  })
+
+  test('fclogging exists once in the Tlog and Bin views only', async () => {
+    const div = await renderPage()
+    expect(div.querySelectorAll('#fclogging').length).toBe(1)
+    await click(tab(div, 'Bin'))
+    expect(div.querySelectorAll('#fclogging').length).toBe(1)
+    expect(div.querySelector('#binlog')).not.toBeNull()
+    await click(tab(div, 'Server'))
+    expect(div.querySelector('#fclogging')).toBeNull()
+    expect(div.querySelector('#serverlog')).not.toBeNull()
   })
 })

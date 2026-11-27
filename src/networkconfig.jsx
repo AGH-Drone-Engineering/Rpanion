@@ -1,8 +1,7 @@
 import Modal from 'react-bootstrap/Modal';
 import Button from 'react-bootstrap/Button';
 import Form from 'react-bootstrap/Form';
-import OverlayTrigger from 'react-bootstrap/OverlayTrigger';
-import Tooltip from 'react-bootstrap/Tooltip';
+import Table from 'react-bootstrap/Table';
 import React from 'react';
 import { createNetworkApi } from './api/networkApi.js';
 import ConnectionActions from './components/network/ConnectionActions.jsx';
@@ -17,11 +16,14 @@ import {
   pickDefaultDevice,
   resolveSelectedConnection
 } from './components/network/networkModel.js';
+import Section from './components/ui/Section.jsx';
+import { AdapterAddresses } from './components/IpAddresses.jsx';
+import LockedHint from './components/ui/LockedHint.jsx';
 import basePage from './basePage.jsx';
-import './css/styles.css';
 
 // NetworkManager needs a moment after deleting a profile before it is gone from `connection show`
 const DELETE_RELOAD_DELAY_MS = 500;
+const WIFI_OFF_TEXT = 'Enable the Wi-Fi interface first';
 
 class NetworkConfig extends basePage {
   constructor(props) {
@@ -41,14 +43,24 @@ class NetworkConfig extends basePage {
       confirm: null,
       showModalDisableWifi: false,
       // Incremented after each load; child components re-read their data when it changes
-      reloadSeq: 0
+      reloadSeq: 0,
+      apName: '',
+      apClients: []
     };
     this.reloadTimer = null;
   }
 
   componentDidMount() {
     this.loadAll();
+    this.loadClients();
   }
+
+  loadClients = () => {
+    fetch('/api/networkclients', { headers: { Authorization: `Bearer ${this.state.token}` } })
+      .then(response => response.json())
+      .then(data => this.setState({ apName: data.apname || '', apClients: data.apclients || [] }))
+      .catch(error => console.error('Error loading AP clients: ' + error.message));
+  };
 
   componentWillUnmount() {
     clearTimeout(this.reloadTimer);
@@ -276,53 +288,52 @@ class NetworkConfig extends basePage {
   }
 
   renderTitle() {
-    return 'Network Configuration';
+    return 'Network';
   }
 
   renderWifiSettings() {
     return (
       <>
-        <div className="form-group row" style={{ marginBottom: '10px' }}>
-          <label className="col-sm-4 col-form-label"></label>
-          <div className="col-sm-8">
-            <Form.Check
-              type="checkbox"
-              id="wifi-enabled-check"
-              label="Wifi interfaces enabled"
-              checked={this.state.wirelessEnabled}
-              onChange={this.handleWifiCheckboxChange}
-            />
-          </div>
-        </div>
+        <Form.Check
+          type="checkbox"
+          id="wifi-enabled-check"
+          label="Wi-Fi interface enabled"
+          className="mb-2"
+          checked={this.state.wirelessEnabled}
+          onChange={this.handleWifiCheckboxChange}
+        />
+        <Form.Check
+          type="checkbox"
+          id="ap-autoreconnect-switch"
+          label="Auto-reconnect to Wi-Fi networks while in AP fallback"
+          checked={this.state.apAutoReconnect}
+          onChange={this.handleToggleApAutoReconnect}
+          disabled={this.state.savingWifiSettings || !this.state.wirelessEnabled}
+        />
+      </>
+    );
+  }
 
-        <div className="form-group row" style={{ marginBottom: '15px' }}>
-          <label className="col-sm-4 col-form-label" htmlFor="ap-autoreconnect-switch">AP Fallback Mode</label>
-          <div className="col-sm-8 d-flex align-items-center">
-            <Form.Check
-              type="switch"
-              id="ap-autoreconnect-switch"
-              label="Auto-reconnect to Wi-Fi networks while in AP"
-              checked={this.state.apAutoReconnect}
-              onChange={this.handleToggleApAutoReconnect}
-              disabled={this.state.savingWifiSettings || !this.state.wirelessEnabled}
-              className="mb-0"
-            />
-            <OverlayTrigger
-              placement="top"
-              overlay={
-                <Tooltip id="ap-reconnect-tooltip">
-                  Periodically scans for known Wi-Fi networks to reconnect. May cause brief Wi-Fi latency/jitter.
-                </Tooltip>
-              }
-            >
-              <span
-                className="badge rounded-pill bg-light text-secondary border ms-2"
-                style={{ cursor: 'help', fontSize: '0.75rem', padding: '3px 7px' }}
-              >
-                ?
-              </span>
-            </OverlayTrigger>
-          </div>
+  renderClients() {
+    const { apName, apClients } = this.state;
+    if (apName === '') return <div>No access point running</div>;
+    return (
+      <>
+        <div className="mb-2">{apName}</div>
+        <div className="table-responsive">
+          <Table id="apclients" striped size="sm">
+            <thead>
+              <tr><th>Name</th><th>IP</th></tr>
+            </thead>
+            <tbody>
+              {apClients.map((client, index) => (
+                <tr key={index}>
+                  <td>{client.hostname}</td>
+                  <td>{client.ip}</td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
         </div>
       </>
     );
@@ -339,7 +350,7 @@ class NetworkConfig extends basePage {
 
     return (
       <>
-        <div className="form-group row" style={{ marginBottom: '10px' }}>
+        <div className="form-group row mb-2">
           <label className="col-sm-4 col-form-label" htmlFor="connection-select">Connection</label>
           <div className="col-sm-8 d-flex align-items-center">
             <Form.Select
@@ -388,25 +399,26 @@ class NetworkConfig extends basePage {
         </div>
 
         <div>
-          {isWifi && this.renderWifiSettings()}
-
           <ConnectionActions
             connection={selectedConnection}
             disabled={wifiDisabled}
+            lockedText={wifiDisabled ? WIFI_OFF_TEXT : undefined}
             onActivate={this.activateConnection}
             onDeactivate={this.promptDeactivate}
             onDelete={this.promptDelete}
             onRefresh={this.refresh}
           >
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={this.openAddModal}
-              disabled={Boolean(selectedConnection && selectedConnection.type === 'tun') || wifiDisabled}
-              className="addConnection"
-            >
-              + Add Connection
-            </Button>
+            <LockedHint locked={wifiDisabled} text={WIFI_OFF_TEXT} as="span">
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={this.openAddModal}
+                disabled={Boolean(selectedConnection && selectedConnection.type === 'tun') || wifiDisabled}
+                className="addConnection"
+              >
+                + Add Connection
+              </Button>
+            </LockedHint>
           </ConnectionActions>
 
           {selectedConnection && (
@@ -433,12 +445,9 @@ class NetworkConfig extends basePage {
     const confirmName = confirm ? (confirm.con.labelPre || confirm.con.label) : '';
 
     return (
-      <div style={{ maxWidth: 760, width: '100%' }}>
-        <p><i>Create, view, edit and delete network connections</i></p>
-        <h2>Select Connection</h2>
-        <p><i>Show a specific network connection, filtered by network adapter</i></p>
-
-        <div className="form-group row" style={{ marginBottom: '10px' }}>
+      <div>
+        <Section title="Connections">
+        <div className="form-group row mb-2">
           <label className="col-sm-4 col-form-label" htmlFor="adapter-select">Adapter</label>
           <div className="col-sm-8">
             <Form.Select id="adapter-select" onChange={this.handleAdapterChange} value={this.state.netDeviceSelected || ''}>
@@ -448,8 +457,16 @@ class NetworkConfig extends basePage {
             </Form.Select>
           </div>
         </div>
+        <div className="form-group row mb-2">
+          <span className="col-sm-4 col-form-label">IP address</span>
+          <div className="col-sm-8 col-form-label adapter-ip"><AdapterAddresses iface={this.state.netDeviceSelected} /></div>
+        </div>
 
-        {isEthernet ? (
+        {!isEthernet && this.renderConnectionPanel(selectedDevice, filtered)}
+        </Section>
+
+        {isEthernet && (
+        <Section title="Ethernet">
           <EthernetPanel
             api={this.getApi()}
             device={selectedDevice}
@@ -466,9 +483,16 @@ class NetworkConfig extends basePage {
             onError={this.showError}
             onInfo={this.showInfo}
           />
-        ) : (
-          this.renderConnectionPanel(selectedDevice, filtered)
+        </Section>
         )}
+
+        <Section title="Wi-Fi options">
+          {this.renderWifiSettings()}
+        </Section>
+
+        <Section title="Access Point clients" actions={<Button size="sm" variant="outline-secondary" onClick={this.loadClients}>Refresh</Button>}>
+          {this.renderClients()}
+        </Section>
 
         <NewConnectionModal
           key={this.state.newCon.key}

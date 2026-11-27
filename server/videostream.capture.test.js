@@ -575,6 +575,29 @@ describe('Photos and recording through the camera pipeline', function () {
       assert.equal(vManager.videoSettings.fps, 30)
     })
 
+    it('startWithSavedSettings starts with the saved settings', function () {
+      const { vManager } = stoppedRig()
+      const saved = vManager.videoSettings = { device: '/dev/video9', width: 640, height: 480 }
+      let started = 0
+      vManager.startCamera = (cb) => { started++; cb(null, { active: true }) }
+      vManager.startWithSavedSettings((err, result) => {
+        assert.equal(err, null)
+        assert.deepEqual(result, { active: true })
+      })
+      assert.equal(started, 1)
+      assert.strictEqual(vManager.videoSettings, saved)
+    })
+
+    it('startWithSavedSettings fails without saved settings or a camera', function () {
+      const { vManager } = stoppedRig()
+      vManager.videoSettings = null
+      vManager.devices = []
+      vManager.startCamera = () => assert.fail('startCamera called')
+      let error = null
+      vManager.startWithSavedSettings((err) => { error = err })
+      assert.equal(error.message, 'No camera found')
+    })
+
     it('keeps the first mode when the device has no MJPEG 1280x720', function () {
       const { vManager } = stoppedRig()
       vManager.videoSettings = null

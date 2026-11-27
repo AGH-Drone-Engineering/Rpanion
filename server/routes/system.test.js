@@ -58,6 +58,14 @@ describe('system router', function () {
     assert.deepStrictEqual(res.body, { hostname: 'rpanion', sshUser: 'pi' })
   })
 
+  it('GET /api/devicename returns only the hostname without auth', async function () {
+    const deny = (req, res) => res.status(401).json({ error: 'denied' })
+    server = await startApp(stubIdentity(), deny)
+    const res = await request(server, 'GET', '/api/devicename')
+    assert.strictEqual(res.status, 200)
+    assert.deepStrictEqual(res.body, { hostname: 'rpanion' })
+  })
+
   it('POST /api/system/hostname lowercases and trims the name', async function () {
     const identity = stubIdentity()
     server = await startApp(identity)

@@ -2,9 +2,12 @@ import Button from 'react-bootstrap/Button';
 import Form from 'react-bootstrap/Form';
 import React from 'react'
 
+import Section from './components/ui/Section.jsx';
+import StatusDot from './components/ui/StatusDot.jsx';
+import { ntripState, ntripText } from './components/ui/status.js';
+
 import basePage from './basePage.jsx';
 
-import './css/styles.css';
 
 class NTRIPPage extends basePage {
   constructor(props, useSocketIO = true) {
@@ -76,57 +79,43 @@ class NTRIPPage extends basePage {
   }
 
   renderTitle() {
-    return "NTRIP Configuration";
+    return "NTRIP";
   }
 
   renderContent() {
+    const st = this.state.NTRIPStatus || ''
     return (
       <div>
-        <p><i>Stream NTRIP (GPS correction) data from a web service to the flight controller</i></p>
-        <h2>Configuration</h2>
-        <Form style={{ width: 500 }}>
-          <div className="form-group row" style={{ marginBottom: '5px' }}>
-            <label className="col-sm-2 col-form-label">Host</label>
-            <div className="col-sm-10">
-              <input type="text" className="form-control" name="host" disabled={this.state.active === true} onChange={this.changeHandler} value={this.state.host} />
-            </div>
-          </div>
-          <div className="form-group row" style={{ marginBottom: '5px' }}>
-            <label className="col-sm-2 col-form-label">Port</label>
-            <div className="col-sm-10">
-              <input type="number" min="100" max="60000" step="1" className="form-control" name="port" disabled={this.state.active === true} onChange={this.changeHandler} value={this.state.port} />
-              <input type="checkbox" name="useTLS" disabled={this.state.active === true} onChange={this.toggleuseTLS} checked={this.state.useTLS} /><label>Use TLS</label>
-            </div>
-          </div>
-          <div className="form-group row" style={{ marginBottom: '5px' }}>
-            <label className="col-sm-2 col-form-label">Mountpoint</label>
-            <div className="col-sm-10">
-              <input type="text" className="form-control" name="mountpoint" disabled={this.state.active === true} onChange={this.changeHandler} value={this.state.mountpoint} />
-            </div>
-          </div>
-
-          <div className="form-group row" style={{ marginBottom: '5px' }}>
-            <label className="col-sm-2 col-form-label">Username</label>
-            <div className="col-sm-10">
-              <input type="text" className="form-control" name="username" disabled={this.state.active === true} onChange={this.changeHandler} value={this.state.username} />
-            </div>
-          </div>
-          <div className="form-group row" style={{ marginBottom: '5px' }}>
-            <label className="col-sm-2 col-form-label">Password</label>
-            <div className="col-sm-10">
-              <input type={this.state.showPW === true ? "text" : "password"} className="form-control" name="password" disabled={this.state.active === true} onChange={this.changeHandler} value={this.state.password} />
-              <input name="showpassword" type="checkbox" checked={this.state.showPW} onChange={this.togglePasswordVisible} /><label>Show Password</label>
-            </div>
-          </div>
-
-          <div className="form-group row" style={{ marginBottom: '5px' }}>
-            <div className="col-sm-10">
-              <Button onClick={this.handleNTRIPSubmit} className="btn btn-primary">{this.state.active === true ? "Disable" : "Enable"}</Button>
-            </div>
-          </div>
-        </Form>
-        <h2>Status</h2>
-        <p>{this.state.NTRIPStatus}</p>
+        <Section title="Status">
+          <StatusDot state={ntripState(st)}>{ntripText(st)}</StatusDot>
+        </Section>
+        <Section title="Configuration">
+          <Form>
+          <Form.Group className="mb-3">
+            <Form.Label>Host</Form.Label>
+            <Form.Control type="text" name="host" disabled={this.state.active === true} onChange={this.changeHandler} value={this.state.host} />
+          </Form.Group>
+          <Form.Group className="mb-3">
+            <Form.Label>Port</Form.Label>
+            <Form.Control type="number" min="100" max="60000" step="1" name="port" disabled={this.state.active === true} onChange={this.changeHandler} value={this.state.port} />
+            <Form.Check type="checkbox" id="useTLS" label="Use TLS" name="useTLS" disabled={this.state.active === true} onChange={this.toggleuseTLS} checked={this.state.useTLS} />
+          </Form.Group>
+          <Form.Group className="mb-3">
+            <Form.Label>Mountpoint</Form.Label>
+            <Form.Control type="text" name="mountpoint" disabled={this.state.active === true} onChange={this.changeHandler} value={this.state.mountpoint} />
+          </Form.Group>
+          <Form.Group className="mb-3">
+            <Form.Label>Username</Form.Label>
+            <Form.Control type="text" name="username" disabled={this.state.active === true} onChange={this.changeHandler} value={this.state.username} />
+          </Form.Group>
+          <Form.Group className="mb-3">
+            <Form.Label>Password</Form.Label>
+            <Form.Control type={this.state.showPW === true ? "text" : "password"} name="password" disabled={this.state.active === true} onChange={this.changeHandler} value={this.state.password} />
+            <Form.Check type="checkbox" id="showpassword" label="Show Password" name="showpassword" checked={this.state.showPW} onChange={this.togglePasswordVisible} />
+          </Form.Group>
+            <Button onClick={this.handleNTRIPSubmit} className="btn btn-primary">{this.state.active === true ? "Disable" : "Enable"}</Button>
+          </Form>
+        </Section>
       </div>
     );
   }

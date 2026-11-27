@@ -6,6 +6,7 @@
 const { execFile } = require('child_process')
 const util = require('util')
 const fs = require('fs')
+const os = require('os')
 const settings = require('settings-store')
 const nmcli = require('./nmcli')
 const ipCommand = require('./ipCommand')
@@ -92,6 +93,50 @@ async function getAdapters () {
     })
   }
   return adapters
+}
+
+// IPv4 addresses of all non-loopback interfaces
+function getIPv4Addresses (ifaces = os.networkInterfaces()) {
+  const addresses = []
+  for (const [iface, entries] of Object.entries(ifaces)) {
+    for (const entry of entries || []) {
+      if ((entry.family === 'IPv4' || entry.family === 4) && !entry.internal) {
+        addresses.push({ iface, address: entry.address })
+      }
+    }
+  }
+  return addresses
+}
+
+// Wi-Fi and Ethernet devices with their active profile and IPv4 addresses
+async function getLinkStatus () {
+  const out = await nmcli.run(['-t', '-f', 'DEVICE,TYPE,STATE,CONNECTION', 'dev'])
+  const addresses = getIPv4Addresses()
+  const links = []
+  for (const line of out.split('\n').filter(Boolean)) {
+    const [iface, type, state, connection = ''] = nmcli.parseTerseRow(line)
+    if (type !== 'wifi' && type !== 'ethernet') continue
+    const link = {
+      iface,
+      type,
+      state,
+      connection,
+      mode: '',
+      ssid: '',
+      method: '',
+      addresses: addresses.filter(a => a.iface === iface).map(a => a.address)
+    }
+    if (connection) {
+      // nmcli -g skips settings missing from the profile, so fields depend on the type
+      const fields = type === 'wifi' ? ['802-11-wireless.mode', '802-11-wireless.ssid', 'ipv4.method'] : ['ipv4.method']
+      const values = (await nmcli.run(['-e', 'no', '-g', fields.join(','), 'connection', 'show', 'id', connection])
+        .catch(() => '')).split('\n')
+      if (type === 'wifi') [link.mode = '', link.ssid = '', link.method = ''] = values
+      else link.method = values[0] || ''
+    }
+    links.push(link)
+  }
+  return { wirelessEnabled: await getWirelessStatus(), links }
 }
 
 async function getWirelessStatus () {
@@ -530,6 +575,7 @@ module.exports = {
   getStaticIPv4Subnets,
   migrateLegacyAliasSettings,
   getAdapters,
+  getIPv4Addresses,
   getConnections,
   getConnectionDetails,
   getPrimaryEthernetDevice,
@@ -539,6 +585,7 @@ module.exports = {
   editConnection,
   addConnection,
   getWirelessStatus,
+  getLinkStatus,
   setWirelessStatus,
   getWifiScan,
   getEthernetAliases,

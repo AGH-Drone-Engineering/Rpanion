@@ -1,16 +1,20 @@
 import Button from 'react-bootstrap/Button';
 import Table from 'react-bootstrap/Table';
-import Accordion from 'react-bootstrap/Accordion';
 import Modal from 'react-bootstrap/Modal';
 import React from 'react'
 
 import basePage from './basePage.jsx';
-
-import './css/styles.css';
+import Section from './components/ui/Section.jsx';
+import StatusDot from './components/ui/StatusDot.jsx';
+import Pager, { PAGE_SIZE, clampPage, pageSlice } from './components/ui/Pager.jsx';
+import { cameraState, enabledState, fcLoggingState, fcLoggingText, logConversionState } from './components/ui/status.js';
+import { formatKB } from './components/ui/format.js';
 
 const IMAGE_FILE = /\.(jpe?g|png|gif)$/i;
+const VIEW_KEY = 'logsView';
+const VIEWS = [['tlog', 'Tlog'], ['bin', 'Bin'], ['kmz', 'KMZ'], ['terminal', 'Terminal'], ['media', 'Media'], ['server', 'Server log']];
 const LOGS_CHANGED_DEBOUNCE_MS = 500;
-const SECTION_TYPES = { '0': 'telemetry', '1': 'kmz', '2': 'terminal', '3': 'media' };
+const LOGGING_OFF = { enabled: false, recording: false };
 
 class LoggerPage extends basePage {
   constructor (props, useSocketIO = true) {
@@ -24,12 +28,13 @@ class LoggerPage extends basePage {
       terminalLogFiles: [],
       terminalLogsEnabled: true,
       diskSpaceStatus: "",
-      conversionLogStatus: 'N/A',
-      videoStreamStatus: 'N/A',
+      conversionLogStatus: '',
+      videoStreamStatus: '',
       doLogConversion: true,
-      doLogging: false,
-      recording: false,
-      viewerKey: null
+      fcLogging: { tlog: LOGGING_OFF, bin: LOGGING_OFF },
+      viewerKey: null,
+      view: LoggerPage.storedView(),
+      pages: { tlog: 0, bin: 0, kmz: 0, terminal: 0, media: 0 }
     }
     this.pendingTypes = new Set()
     this.logsChangedTimer = null
@@ -51,6 +56,14 @@ class LoggerPage extends basePage {
   }
 
 
+  static storedView () {
+    try {
+      const view = localStorage.getItem(VIEW_KEY);
+      if (VIEWS.some(([id]) => id === view)) return view;
+    } catch (e) { /* storage unavailable */ }
+    return 'tlog';
+  }
+
   handleDoLogConversion = () => {
     //user clicked enable/disable log conversion
     fetch('/api/logconversion', {
@@ -65,7 +78,8 @@ class LoggerPage extends basePage {
         })
       }).then(response => response.json()).then(state => { this.setState(state) });
   }
-  handleFCLogging = () => {
+  // type: 'tlog' or 'bin'
+  handleFCLogging = (type) => {
     fetch('/api/fclogging', {
         method: 'POST',
         headers: {
@@ -73,13 +87,12 @@ class LoggerPage extends basePage {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${this.state.token}`
         },
-        body: JSON.stringify({ doLogging: !this.state.doLogging })
-      }).then(response => response.json()).then(state => { this.setState(state) });
+        body: JSON.stringify({ [type]: !this.state.fcLogging[type].enabled })
+      }).then(response => response.json()).then(this.setFCLogging);
   }
 
-  fcLoggingStatus() {
-    if (!this.state.doLogging) return 'Disabled';
-    return this.state.recording ? 'Recording' : 'Waiting for telemetry';
+  setFCLogging = (status) => {
+    this.setState({ fcLogging: { tlog: status.tlog || LOGGING_OFF, bin: status.bin || LOGGING_OFF } });
   }
 
   componentDidMount() {
@@ -95,7 +108,7 @@ class LoggerPage extends basePage {
   }
 
   loadFCLogging() {
-    return fetch('/api/fclogging', {headers: {Authorization: `Bearer ${this.state.token}`}}).then(response => response.json()).then(state => { this.setState(state) });
+    return fetch('/api/fclogging', {headers: {Authorization: `Bearer ${this.state.token}`}}).then(response => response.json()).then(this.setFCLogging);
   }
 
   queueLogsRefresh(type) {
@@ -112,13 +125,6 @@ class LoggerPage extends basePage {
     if ([...types].some(type => type !== 'terminal')) this.loadLogFiles();
     if (types.has('telemetry') || types.has('bin')) this.loadFCLogging();
     if (types.has('terminal')) this.loadTerminalLogs();
-  }
-
-  handleSectionSelect = (eventKey) => {
-    const type = SECTION_TYPES[eventKey];
-    if (!type) return;
-    if (type === 'terminal') this.loadTerminalLogs();
-    else this.loadLogFiles();
   }
 
   componentWillUnmount() {
@@ -160,10 +166,13 @@ class LoggerPage extends basePage {
     this.setState({ viewerKey: null });
   }
 
+  // Keeps the media table on the page holding the viewed item
   stepViewer = (step) => {
     const images = this.viewerImages();
     const target = images[this.viewerIndex() + step];
-    if (target) this.setState({ viewerKey: target.key });
+    if (!target) return;
+    const row = this.sortedMedia().findIndex(log => log.key === target.key);
+    this.setState(state => ({ viewerKey: target.key, pages: { ...state.pages, media: Math.floor(row / PAGE_SIZE) } }));
   }
 
   handleViewerKey = (event) => {
@@ -248,48 +257,78 @@ class LoggerPage extends basePage {
       });
   }
 
-  renderTerminalLogTableData(logfilelist) {
-    return logfilelist.map((log) => {
-      return (
-        <tr key={log.name}>
-          <td><a href="#" onClick={(event) => this.downloadTerminalLog(event, log.name)}>{log.name}</a></td>
-          <td>{log.size} KB</td>
-          <td>{log.modified}</td>
-        </tr>
-      )
+  getlogs = () => {
+    fetch('/api/logfile', {
+      method: 'GET',
+      headers: {
+      'Authorization': `Bearer ${this.state.token}`
+      }
+    })
+    .then(response => response.blob())
+    .then(blob => {
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.style.display = 'none';
+      a.href = url;
+      a.download = 'rpanion.log';
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
     });
   }
 
   renderTitle() {
-    return "Flight Log and Media Browser";
+    return "Logs & Media";
   }
 
-  // create an html table from a list of logfiles, newest first
-  renderLogTableData(logfilelist, folder) {
-    const baseUrl = window.location.origin;
-    return this.newestFirst(logfilelist).map((log) => {
-      return (
-        <tr key={log.key}>
-          <td><a href={baseUrl + "/logdownload/" + folder + "/" + log.key} download={log.name}>{log.key}</a></td>
-          <td>{log.size} KB</td>
-          <td>{log.modified}</td>
-        </tr>
-      )
-    });
+  setPage(list, page) {
+    this.setState(state => ({ pages: { ...state.pages, [list]: page } }));
   }
 
-  // Media files, newest first
-  renderMediaTableData() {
-    const baseUrl = window.location.origin;
-    return this.sortedMedia().map((log) => {
+  // One page of a file table with its pager
+  renderFiles(list, tableId, files, renderName) {
+    const page = clampPage(this.state.pages[list], files.length);
+    return (
+      <>
+        <div className="table-responsive">
+          <Table id={tableId} striped size="sm" className="file-table">
+            <thead>
+              <tr><th>File Name</th><th className="file-size">Size</th><th className="file-date">Modified</th></tr>
+            </thead>
+            <tbody>
+              {files.length === 0 && <tr><td colSpan={3} className="text-body-secondary">No files</td></tr>}
+              {pageSlice(files, page).map(log => (
+                <tr key={log.key || log.name}>
+                  <td className="file-name">{renderName(log)}</td>
+                  <td className="file-size">{formatKB(log.size)}</td>
+                  <td className="file-date">{log.modified}</td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        </div>
+        <Pager page={page} total={files.length} onPage={(p) => this.setPage(list, p)} />
+      </>
+    );
+  }
+
+  renderLogFiles(list, tableId, files, folder) {
+    return this.renderFiles(list, tableId, this.newestFirst(files), log => (
+      <a href={window.location.origin + "/logdownload/" + folder + "/" + log.key} download={log.name}>{log.key}</a>
+    ));
+  }
+
+  renderTerminalLogFiles() {
+    return this.renderFiles('terminal', 'Terminallogfile', this.state.terminalLogFiles || [], log => (
+      <a href="#" onClick={(event) => this.downloadTerminalLog(event, log.name)}>{log.name}</a>
+    ));
+  }
+
+  renderMediaFiles() {
+    return this.renderFiles('media', 'Mediafile', this.sortedMedia(), log => {
       const isImage = IMAGE_FILE.test(log.key);
-      return (
-        <tr key={log.key}>
-          <td><a href={baseUrl + "/media/" + log.key} download={log.name} onClick={isImage ? (event) => this.openViewer(event, log.key) : undefined}>{log.key}</a></td>
-          <td>{log.size} KB</td>
-          <td>{log.modified}</td>
-        </tr>
-      )
+      return <a href={window.location.origin + "/media/" + log.key} download={log.name} onClick={isImage ? (event) => this.openViewer(event, log.key) : undefined}>{log.key}</a>;
     });
   }
 
@@ -342,8 +381,8 @@ class LoggerPage extends basePage {
         <Modal.Header closeButton>
           <Modal.Title>{current ? current.name : ''}</Modal.Title>
         </Modal.Header>
-        <Modal.Body style={{ textAlign: 'center' }}>
-          {current && <img id="mediaViewerImage" src={"/media/" + current.key} alt={current.name} style={{ maxWidth: '100%', maxHeight: '70vh' }} />}
+        <Modal.Body className="media-viewer-body">
+          {current && <img id="mediaViewerImage" src={"/media/" + current.key} alt={current.name} />}
         </Modal.Body>
         <Modal.Footer>
           <Button id="mediaViewerPrev" variant="secondary" disabled={index <= 0} onClick={() => this.stepViewer(-1)}>Previous</Button>
@@ -354,138 +393,127 @@ class LoggerPage extends basePage {
     );
   }
 
+  setView(view) {
+    this.setState({ view });
+    try { localStorage.setItem(VIEW_KEY, view); } catch (e) { /* storage unavailable */ }
+  }
+
+  viewCount(id) {
+    const lists = {
+      tlog: this.state.TlogFiles,
+      bin: this.state.BinlogFiles,
+      kmz: this.state.KMZlogFiles,
+      terminal: this.state.terminalLogFiles,
+      media: this.state.MediaFiles
+    };
+    return lists[id] ? ` (${lists[id].length})` : '';
+  }
+
+  renderSwitcher() {
+    return (
+      <div className="view-switch" role="group" aria-label="Log view">
+        {VIEWS.map(([id, label]) => (
+          <Button
+            key={id}
+            id={'view-' + id}
+            variant={this.state.view === id ? 'primary' : 'outline-primary'}
+            active={this.state.view === id}
+            aria-pressed={this.state.view === id}
+            onClick={() => this.setView(id)}
+          >{label + this.viewCount(id)}</Button>
+        ))}
+      </div>
+    );
+  }
+
+  renderView() {
+    const conversion = this.state.conversionLogStatus;
+    const videoStatus = this.state.videoStreamStatus;
+    const fcLogging = (type) => {
+      const { enabled, recording } = this.state.fcLogging[type];
+      return (
+        <>
+          <StatusDot state={fcLoggingState(enabled, recording)}>{fcLoggingText(enabled, recording)}</StatusDot>
+          <Button id='fclogging' onClick={() => this.handleFCLogging(type)}>{enabled ? 'Disable' : 'Enable'}</Button>
+        </>
+      );
+    };
+    switch (this.state.view) {
+      case 'bin':
+        return (
+          <Section title="Bin logs" actions={<>{fcLogging('bin')}<Button id='binlog' variant="danger" onClick={this.clearLogs}>Clear inactive logs</Button></>}>
+            {this.renderLogFiles('bin', 'Binlogfile', this.state.BinlogFiles, "bin")}
+          </Section>
+        );
+      case 'kmz':
+        return (
+          <Section
+            title="KMZ files"
+            actions={
+              <>
+                <StatusDot state={logConversionState(conversion)}>{conversion || 'Disabled'}</StatusDot>
+                <Button onClick={this.handleDoLogConversion}>{this.state.doLogConversion === true ? 'Disable' : 'Enable'}</Button>
+                <Button id='kmzlog' variant="danger" onClick={this.clearLogs}>Clear KMZ files</Button>
+              </>
+            }
+          >
+            {this.renderLogFiles('kmz', 'KMZlogfile', this.state.KMZlogFiles, "kmz")}
+          </Section>
+        );
+      case 'terminal':
+        return (
+          <Section
+            title="Terminal logs"
+            actions={
+              <>
+                <StatusDot state={enabledState(this.state.terminalLogsEnabled === true)}>{this.state.terminalLogsEnabled === true ? 'Enabled' : 'Disabled'}</StatusDot>
+                <Button onClick={this.handleTerminalLogsEnabled}>{this.state.terminalLogsEnabled === true ? 'Disable' : 'Enable'}</Button>
+                <Button id='terminallog' variant="danger" onClick={this.clearTerminalLogs}>Clear inactive logs</Button>
+              </>
+            }
+          >
+            {this.renderTerminalLogFiles()}
+          </Section>
+        );
+      case 'media':
+        return (
+          <Section
+            title="Photo and video"
+            actions={
+              <>
+                <StatusDot state={cameraState(videoStatus)}>{videoStatus || 'Camera is inactive'}</StatusDot>
+                <Button id='media' variant="danger" onClick={this.clearLogs}>Delete all media</Button>
+              </>
+            }
+          >
+            {this.renderMediaFiles()}
+          </Section>
+        );
+      case 'server':
+        return (
+          <Section title="Rpanion-server log">
+            <Button id="serverlog" size="sm" onClick={this.getlogs}>Download</Button>
+          </Section>
+        );
+      default:
+        return (
+          <Section title="Tlog files" actions={<>{fcLogging('tlog')}<Button id='tlog' variant="danger" onClick={this.clearLogs}>Clear inactive logs</Button></>}>
+            {this.renderLogFiles('tlog', 'Tlogfile', this.state.TlogFiles, "telemetry")}
+          </Section>
+        );
+    }
+  }
+
   renderContent() {
     return (
-      <div style={{ width: 600 }}>
-        <p><i>Save and download flight logs and saved photos/videos</i></p>
-        <p>Disk Space: {this.state.diskSpaceStatus}</p>
-        <Accordion defaultActiveKey="0" onSelect={this.handleSectionSelect}>
-          <Accordion.Item eventKey="0">
-            <Accordion.Header>Telemetry Logs</Accordion.Header>
-            <Accordion.Body>
-              <div className="form-group row" style={{ marginBottom: '5px' }}>
-                <label className="col-auto col-form-label">Flight controller logging</label>
-                <div className="col-auto">
-                  <Button id='fclogging' onClick={this.handleFCLogging} className="btn btn-primary">{this.state.doLogging ? 'Disable' : 'Enable'}</Button>
-                </div>
-              </div>
-              <p>Status: {this.fcLoggingStatus()}</p>
-              <h5>Tlog files</h5>
-              <div className="form-group row" style={{ marginBottom: '5px' }}>
-                <div className="col-sm-8">
-                <Button id='tlog' onClick={this.clearLogs}>Clear inactive logs</Button>
-                </div>
-              </div>
-              <Table id='Tlogfile' striped bordered hover size="sm">
-                <thead>
-                  <tr><th>File Name</th><th>Size</th><th>Modified</th></tr>
-                </thead>
-                <tbody>
-                  {this.renderLogTableData(this.state.TlogFiles, "telemetry")}
-                </tbody>
-              </Table>
-              <h5>Bin files</h5>
-              <p>This requires the <code>LOG_BACKEND_TYPE</code> parameter in ArduPilot set to <code>Mavlink</code>. A high baudrate to the flight controller (921500 or greater) is required.</p>
-              <div className="form-group row" style={{ marginBottom: '5px' }}>
-                <div className="col-sm-8">
-                <Button id='binlog' onClick={this.clearLogs}>Clear inactive logs</Button>
-                </div>
-              </div>
-              <Table id='Binlogfile' striped bordered hover size="sm">
-                <thead>
-                  <tr><th>File Name</th><th>Size</th><th>Modified</th></tr>
-                </thead>
-                <tbody>
-                  {this.renderLogTableData(this.state.BinlogFiles, "bin")}
-                </tbody>
-              </Table>
-            </Accordion.Body>
-          </Accordion.Item>
-          <Accordion.Item eventKey="1">
-            <Accordion.Header>KMZ Files</Accordion.Header>
-            <Accordion.Body>
-              <p>KMZ files created from the Telemetry Logs every 20 seconds.</p>
-              
-              <div className="form-group row" style={{ marginBottom: '5px' }}>
-                <div className="col-sm-8">
-                  <Button onClick={this.handleDoLogConversion} className="btn btn-primary">{this.state.doLogConversion === true ? 'Disable' : 'Enable'}</Button>
-                </div>
-              </div>
-              <p>Status: {this.state.conversionLogStatus}</p>
-              <div className="form-group row" style={{ marginBottom: '5px' }}>
-                <div className="col-sm-8">
-                <Button id='kmzlog' onClick={this.clearLogs}>Clear KMZ files</Button>
-                </div>
-              </div>
-              <Table id='KMZlogfile' striped bordered hover size="sm">
-                <thead>
-                  <tr><th>File Name</th><th>Size</th><th>Modified</th></tr>
-                </thead>
-                <tbody>
-                  {this.renderLogTableData(this.state.KMZlogFiles, "kmz")}
-                </tbody>
-              </Table>
-            </Accordion.Body>
-          </Accordion.Item>
-          <Accordion.Item eventKey="2">
-            <Accordion.Header>Terminal Logs</Accordion.Header>
-            <Accordion.Body>
-              <div className="form-group row" style={{ marginBottom: '5px' }}>
-                <div className="col-sm-8">
-                  <Button onClick={this.handleTerminalLogsEnabled} className="btn btn-primary">{this.state.terminalLogsEnabled === true ? 'Disable' : 'Enable'}</Button>
-                </div>
-              </div>
-              <p>Status: {this.state.terminalLogsEnabled === true ? 'Enabled' : 'Disabled'}</p>
-              <div className="form-group row" style={{ marginBottom: '5px' }}>
-                <div className="col-sm-8">
-                <Button id='terminallog' onClick={this.clearTerminalLogs}>Clear inactive logs</Button>
-                </div>
-              </div>
-              <Table id='Terminallogfile' striped bordered hover size="sm">
-                <thead>
-                  <tr><th>File Name</th><th>Size</th><th>Modified</th></tr>
-                </thead>
-                <tbody>
-                  {this.renderTerminalLogTableData(this.state.terminalLogFiles)}
-                </tbody>
-              </Table>
-            </Accordion.Body>
-          </Accordion.Item>
-          <Accordion.Item eventKey="3">
-            <Accordion.Header>Photo and Video Files</Accordion.Header>
-            <Accordion.Body>
-              <p>Photos and video files recorded by Rpanion</p>
-              
-              <div className="form-group row" style={{ marginBottom: '5px' }}>
-                <div className="col-sm-8">
-                  <p>Status: {this.state.videoStreamStatus}</p>
-                </div>
-              </div>
-              <div className="form-group row" style={{ marginBottom: '5px' }}>
-                <div className="form-group row" style={{ marginBottom: '5px' }}>
-                <div className="col-sm-8">
-                <Button id='media' onClick={this.clearLogs}>Delete all media files and subdirectories</Button>
-                </div>
-              </div>
-              </div>
-              <Table id='Mediafile' striped bordered hover size="sm">
-                <thead>
-                  <tr><th>File Name</th><th>Size</th><th>Modified</th></tr>
-                </thead>
-              </Table>
-
-              <div style={{ maxHeight: '300px', overflowY: 'auto' }}>
-                <Table striped bordered hover size="sm">
-                  <tbody>
-                    {this.renderMediaTableData()}
-                  </tbody>
-                </Table>
-              </div>
-            </Accordion.Body>
-          </Accordion.Item>
-        </Accordion>
+      <>
+        <dl className="kv">
+          <dt>Disk space</dt><dd>{this.state.diskSpaceStatus}</dd>
+        </dl>
+        {this.renderSwitcher()}
+        {this.renderView()}
         {this.renderViewer()}
-      </div>
+      </>
     );
   }
 }

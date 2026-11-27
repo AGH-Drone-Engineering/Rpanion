@@ -5,9 +5,13 @@ import Button from 'react-bootstrap/Button';
 import Form from 'react-bootstrap/Form';
 import Modal from 'react-bootstrap/Modal';
 import { createSystemApi } from '../../api/systemApi.js';
+import { setDeviceName } from '../DeviceName.jsx';
 
 // Same rules as server/systemIdentity.js; the name is also the AP SSID (max 32 bytes)
 const DEVICE_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/;
+
+const DEVICE_NAME_RULES = '1-32 characters: lowercase letters, digits and hyphens, ' +
+  'not starting or ending with a hyphen, not only digits, not "localhost"';
 
 function isValidDeviceName(name) {
   return DEVICE_NAME_RE.test(name) && name !== 'localhost' && !/^[0-9]+$/.test(name);
@@ -47,6 +51,7 @@ function DeviceNameSection({ token }) {
     try {
       const identity = await api.setHostname(normalized, updateApSsid);
       setCurrent(identity.hostname);
+      setDeviceName(identity.hostname);
       setName(identity.hostname);
       setSaved({ updateApSsid });
     } catch (err) {
@@ -76,9 +81,13 @@ function DeviceNameSection({ token }) {
             Save
           </Button>
         </div>
-        <Form.Text className="text-muted">
-          System hostname; also the mDNS address{current && <> <b>{current}.local</b></>}
-        </Form.Text>
+        {name !== '' && !valid ? (
+          <Form.Text className="text-danger">{DEVICE_NAME_RULES}</Form.Text>
+        ) : (
+          <Form.Text className="text-muted">
+            System hostname; also the mDNS address{current && <> <b>{current}.local</b></>}
+          </Form.Text>
+        )}
       </Form.Group>
       {saved && (
         <Alert variant="success" className="mt-2">

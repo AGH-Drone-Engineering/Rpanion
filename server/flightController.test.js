@@ -8,6 +8,7 @@ const { act } = require('react')
 const logpaths = require('./paths.js')
 const os = require('os')
 const path = require('path')
+const { EventEmitter } = require('events')
 
 describe('Flight Controller Functions', function () {
   it('#fcinit()', function () {
@@ -16,6 +17,10 @@ describe('Flight Controller Functions', function () {
 
     // check initial status
     assert.equal(FC.getSystemStatus().conStatus, 'Not connected')
+    assert.equal(FC.getSystemStatus().telemetryActive, false)
+    FC.active = true
+    assert.equal(FC.getSystemStatus().telemetryActive, true)
+    FC.active = false
     assert.equal(FC.previousConnection, false)
   })
 
@@ -146,22 +151,112 @@ describe('Flight Controller Functions', function () {
       sinon.restore()
     })
 
-    it('keeps the reference to a new logger when the previous one exits after restart', function (done) {
+    function newFC (tlog, bin) {
       sinon.stub(logpaths, 'getPythonPath').returns(fakePython)
       settings.clear()
       const FC = new FCManagerClass(settings)
+      FC.logTlog = tlog
+      FC.logBin = bin
+      return FC
+    }
+
+    it('starts a new logger only after the previous one exits and keeps its reference', function (done) {
+      const FC = newFC(true, true)
 
       FC.startDFLogger()
       const first = FC.dflogger
       FC.stopDFLogger()
       FC.startDFLogger()
-      const second = FC.dflogger
+      assert.strictEqual(FC.dflogger, null)
 
       first.on('close', () => {
         setImmediate(() => {
-          assert.strictEqual(FC.dflogger, second)
+          const second = FC.dflogger
+          assert.ok(second)
+          assert.notStrictEqual(second, first)
           second.on('close', () => done())
           FC.stopDFLogger()
+        })
+      })
+    })
+
+    it('passes only the tlog directory when bin logging is disabled', function (done) {
+      const FC = newFC(true, false)
+      FC.startDFLogger()
+      const args = FC.dflogger.spawnargs
+      assert.strictEqual(args[args.indexOf('--tlogdir') + 1], logpaths.tlogDir)
+      assert.ok(!args.includes('--bindir'))
+      FC.dflogger.on('close', () => done())
+      FC.stopDFLogger()
+    })
+
+    it('passes only the bin directory when tlog logging is disabled', function (done) {
+      const FC = newFC(false, true)
+      FC.startDFLogger()
+      const args = FC.dflogger.spawnargs
+      assert.strictEqual(args[args.indexOf('--bindir') + 1], logpaths.binDir)
+      assert.ok(!args.includes('--tlogdir'))
+      FC.dflogger.on('close', () => done())
+      FC.stopDFLogger()
+    })
+
+    it('does not start a logger with both log types disabled', function () {
+      const FC = newFC(false, false)
+      FC.startDFLogger()
+      assert.strictEqual(FC.dflogger, null)
+    })
+
+    it('restarts the logger with the new log types after the old one exits', function (done) {
+      const FC = newFC(true, true)
+      FC.active = true
+      FC.startDFLogger()
+      const first = FC.dflogger
+      FC.setLogging({ bin: false })
+      assert.strictEqual(FC.dflogger, null)
+      assert.strictEqual(FC.dfloggerExiting, first)
+      // Toggling again while the old process exits does not start a second one
+      FC.setLogging({ bin: true })
+      FC.setLogging({ bin: false })
+      assert.strictEqual(FC.dflogger, null)
+
+      first.on('close', () => {
+        setImmediate(() => {
+          assert.ok(first.signalCode !== null || first.exitCode !== null)
+          const second = FC.dflogger
+          assert.ok(second)
+          assert.notStrictEqual(second, first)
+          assert.ok(second.spawnargs.includes('--tlogdir'))
+          assert.ok(!second.spawnargs.includes('--bindir'))
+          assert.strictEqual(FC.dfloggerExiting, null)
+          second.on('close', () => done())
+          FC.stopDFLogger()
+        })
+      })
+    })
+
+    it('does not restart when the log types are unchanged', function (done) {
+      const FC = newFC(true, false)
+      FC.active = true
+      FC.startDFLogger()
+      const first = FC.dflogger
+      FC.setLogging({ tlog: true })
+      assert.strictEqual(FC.dflogger, first)
+      assert.ok(first.killed === false)
+      first.on('close', () => done())
+      FC.stopDFLogger()
+    })
+
+    it('does not start a deferred logger when logging is disabled before the old one exits', function (done) {
+      const FC = newFC(true, true)
+      FC.active = true
+      FC.startDFLogger()
+      const first = FC.dflogger
+      FC.setLogging({ tlog: false })
+      FC.setLogging({ bin: false })
+      first.on('close', () => {
+        setImmediate(() => {
+          assert.strictEqual(FC.dflogger, null)
+          done()
         })
       })
     })
@@ -178,6 +273,7 @@ describe('Flight Controller Functions', function () {
       sinon.stub(logpaths, 'getPythonPath').returns(script)
       settings.clear()
       const FC = new FCManagerClass(settings)
+      FC.logTlog = FC.logBin = true
       FC.startDFLogger()
       const proc = FC.dflogger
       setTimeout(() => {
@@ -205,6 +301,7 @@ describe('Flight Controller Functions', function () {
       const FC = new FCManagerClass(settings)
       const types = []
       FC.eventEmitter.on('logschanged', (type) => types.push(type))
+      FC.logTlog = FC.logBin = true
       FC.startDFLogger()
       FC.dflogger.on('close', () => {
         setImmediate(() => {
@@ -227,7 +324,9 @@ describe('Flight Controller Functions', function () {
     })
 
     function fakeLogger () {
-      return { kill: sinon.spy() }
+      const logger = new EventEmitter()
+      logger.kill = sinon.spy()
+      return logger
     }
 
     it('keeps the logger running when the link is closed for a reconnect', function (done) {
@@ -250,10 +349,12 @@ describe('Flight Controller Functions', function () {
       const stop = sinon.stub(FC, 'stopDFLogger')
       FC.setLogging(true)
       assert.ok(start.calledOnce)
-      assert.strictEqual(settings.value('flightcontroller.doLogging'), true)
+      assert.strictEqual(settings.value('flightcontroller.logTlog'), true)
+      assert.strictEqual(settings.value('flightcontroller.logBin'), true)
       FC.setLogging(false)
       assert.ok(stop.calledOnce)
-      assert.strictEqual(settings.value('flightcontroller.doLogging'), false)
+      assert.strictEqual(settings.value('flightcontroller.logTlog'), false)
+      assert.strictEqual(settings.value('flightcontroller.logBin'), false)
     })
 
     it('only saves the logging setting when telemetry is stopped', function () {
@@ -262,7 +363,53 @@ describe('Flight Controller Functions', function () {
       const start = sinon.stub(FC, 'startDFLogger')
       FC.setLogging(true)
       assert.ok(start.notCalled)
-      assert.deepStrictEqual(FC.getLoggingStatus(), { doLogging: true, recording: false })
+      assert.deepStrictEqual(FC.getLoggingStatus(), {
+        tlog: { enabled: true, recording: false },
+        bin: { enabled: true, recording: false },
+        doLogging: true,
+        recording: false
+      })
+    })
+
+    it('sets each log type separately and reports its status', function () {
+      settings.clear()
+      const FC = new FCManagerClass(settings)
+      FC.setLogging({ tlog: true })
+      assert.strictEqual(FC.logTlog, true)
+      assert.strictEqual(FC.logBin, false)
+      FC.activeLogs = { tlog: '/x/a.tlog', bin: null }
+      assert.deepStrictEqual(FC.getLoggingStatus(), {
+        tlog: { enabled: true, recording: true },
+        bin: { enabled: false, recording: false },
+        doLogging: true,
+        recording: true
+      })
+      FC.setLogging({ bin: true, tlog: false })
+      assert.strictEqual(settings.value('flightcontroller.logTlog'), false)
+      assert.strictEqual(settings.value('flightcontroller.logBin'), true)
+    })
+
+    it('migrates the former single logging setting to both log types', function () {
+      settings.clear()
+      settings.setValue('flightcontroller.doLogging', true)
+      const FC = new FCManagerClass(settings)
+      assert.strictEqual(FC.logTlog, true)
+      assert.strictEqual(FC.logBin, true)
+      FC.setLogging({ bin: false })
+      assert.strictEqual(settings.value('flightcontroller.doLogging'), undefined)
+      const FC2 = new FCManagerClass(settings)
+      assert.strictEqual(FC2.logTlog, true)
+      assert.strictEqual(FC2.logBin, false)
+    })
+
+    it('prefers saved per-type settings over the former setting', function () {
+      settings.clear()
+      settings.setValue('flightcontroller.logTlog', false)
+      settings.setValue('flightcontroller.logBin', true)
+      settings.setValue('flightcontroller.doLogging', false)
+      const FC = new FCManagerClass(settings)
+      assert.strictEqual(FC.logBin, true)
+      assert.strictEqual(FC.logTlog, false)
     })
 
     it('stops the logger when telemetry is stopped', function (done) {

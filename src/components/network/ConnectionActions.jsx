@@ -2,18 +2,21 @@ import React from 'react';
 import PropTypes from 'prop-types';
 import Button from 'react-bootstrap/Button';
 import { isFallbackProfile, isSystemProfile } from './networkModel.js';
+import LockedHint from '../ui/LockedHint.jsx';
 
-// Activate/Deactivate, Delete and Refresh for one profile; children are placed after Activate/Deactivate
-function ConnectionActions({ connection, disabled, onActivate, onDeactivate, onDelete, onRefresh, children }) {
+// Activate/Deactivate, Delete and Refresh for one profile; children are placed after Activate/Deactivate.
+// lockedText: tooltip on Activate/Deactivate while `disabled`
+function ConnectionActions({ connection, disabled, lockedText, onActivate, onDeactivate, onDelete, onRefresh, children }) {
   const isConnected = Boolean(connection && connection.state !== '');
   const isFallback = isFallbackProfile(connection);
   const isSystem = isSystemProfile(connection);
   const isTun = Boolean(connection && connection.type === 'tun');
 
   return (
-    <div className="form-group row" style={{ marginBottom: '15px' }}>
+    <div className="form-group row mb-3">
       <label className="col-sm-4 col-form-label">Actions</label>
       <div className="col-sm-8 d-flex flex-wrap gap-2">
+        <LockedHint locked={Boolean(disabled && lockedText)} text={lockedText || ''} as="span">
         {isConnected ? (
           <Button
             size="sm"
@@ -36,6 +39,7 @@ function ConnectionActions({ connection, disabled, onActivate, onDeactivate, onD
             Activate
           </Button>
         )}
+        </LockedHint>
         {children}
         <Button
           size="sm"
@@ -58,6 +62,7 @@ function ConnectionActions({ connection, disabled, onActivate, onDeactivate, onD
 ConnectionActions.propTypes = {
   connection: PropTypes.object,
   disabled: PropTypes.bool,
+  lockedText: PropTypes.string,
   onActivate: PropTypes.func.isRequired,
   onDeactivate: PropTypes.func.isRequired,
   onDelete: PropTypes.func.isRequired,

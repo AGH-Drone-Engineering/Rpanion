@@ -1,12 +1,10 @@
 import { Component} from 'react';
 import io from 'socket.io-client';
-import SocketIOFooter from './footerSocketIO';
 import Modal from 'react-bootstrap/Modal';
 import Button from 'react-bootstrap/Button';
 import Spinner from 'react-bootstrap/Spinner';
 import React from 'react'
-import Login from './login.jsx'
-import PropTypes from 'prop-types';
+import { PageTitle } from './components/DeviceName.jsx'
 
 class basePage extends Component {
   constructor(props, useSocketIO = false) {
@@ -93,81 +91,64 @@ class basePage extends Component {
     this.setState({ infoMessage: null });
   }
 
+  pageClassName() {
+    return 'page';
+  }
+
   render() {
-    if(this.props.showLogin) {
-      return (
-        <div>
-          <title>{this.renderTitle()}</title>
-          <h1>{this.renderTitle()}</h1>
-          <div className='pagedetails' style={{ display: (this.state.loading) ? "none" : "block" }}>
-            <Login />
-          </div>
-        </div>
-      )
-    } else {
-      return (
-        <div>
-          <title>{this.renderTitle()}</title>
-          <h1>{this.renderTitle()}</h1>
-          <div style={{ display: (this.state.loading) ? "block" : "none" }}>
-            <Spinner animation="border" role="status" >
+    return (
+      <div className={this.pageClassName()}>
+        <PageTitle title={this.renderTitle()} />
+        <h1 className="page-title">{this.renderTitle()}</h1>
+        {this.state.loading && (
+          <div className="page-loading">
+            <Spinner animation="border" role="status">
+              <span className="visually-hidden">Loading...</span>
             </Spinner>
-            <p><span className="sr-only" size={35}>Loading...</span></p>
           </div>
+        )}
 
-          <div className='sweet-waiting' style={{ display: (this.state.waiting) ? "block" : "none", "textAlign": "center", "position": "fixed", "width": "100%", "height": "100%", "top": "0", "left": "0", "right": "0", "bottom": "0", "zIndex": "9", "backgroundColor": "rgba(65,117,5,0.5)" }}>
-            <Spinner style={{ "position": "absolute", "top": "45%", "left": "50%" }} animation="border" role="status">
-            </Spinner>
-            <h2 style={{ "position": "absolute", "top": "65%", "left": "40%", "msTransform": "translateY(-50%)", "transform": "translateY(-50%)" }}>Submitting Changes</h2>
+        {this.state.waiting && (
+          <div className="waiting-overlay">
+            <Spinner animation="border" role="status" />
+            <div className="waiting-text">Submitting Changes</div>
           </div>
+        )}
 
-          <div className='pagedetails' style={{ display: (this.state.loading) ? "none" : "block" }}>
-            {this.renderContent()}
-          </div>
-          <Modal show={this.state.error !== null} onHide={this.handleCloseError}>
-            <Modal.Header closeButton>
-              <Modal.Title>Error</Modal.Title>
-            </Modal.Header>
-
-            <Modal.Body>
-              <p>{typeof this.state.error === 'string' ? this.state.error : (this.state.error ? (this.state.error.message || JSON.stringify(this.state.error)) : '')}</p>
-            </Modal.Body>
-
-            <Modal.Footer>
-              <Button variant="primary" onClick={this.handleCloseError}>OK</Button>
-            </Modal.Footer>
-          </Modal>
-
-          <Modal show={this.state.infoMessage !== null} onHide={this.handleCloseInformation}>
-            <Modal.Header closeButton>
-              <Modal.Title>Information</Modal.Title>
-            </Modal.Header>
-
-            <Modal.Body>
-              <p>{this.state.infoMessage}</p>
-            </Modal.Body>
-
-            <Modal.Footer>
-              <Button variant="primary" onClick={this.handleCloseInformation}>OK</Button>
-            </Modal.Footer>
-          </Modal>
-          <div>
-            {this.state.usedSocketIO ? (
-              <SocketIOFooter socketioStatus={this.state.socketioStatus} />
-            ) : (<p></p>
-            )}
-          </div>
+        <div className='pagedetails' style={{ display: (this.state.loading) ? "none" : "block" }}>
+          {this.renderContent()}
         </div>
-      );
-    }
+        <Modal show={this.state.error !== null} onHide={this.handleCloseError}>
+          <Modal.Header closeButton>
+            <Modal.Title>Error</Modal.Title>
+          </Modal.Header>
+
+          <Modal.Body>
+            <p>{typeof this.state.error === 'string' ? this.state.error : (this.state.error ? (this.state.error.message || JSON.stringify(this.state.error)) : '')}</p>
+          </Modal.Body>
+
+          <Modal.Footer>
+            <Button variant="primary" onClick={this.handleCloseError}>OK</Button>
+          </Modal.Footer>
+        </Modal>
+
+        <Modal show={this.state.infoMessage !== null} onHide={this.handleCloseInformation}>
+          <Modal.Header closeButton>
+            <Modal.Title>Information</Modal.Title>
+          </Modal.Header>
+
+          <Modal.Body>
+            <p>{this.state.infoMessage}</p>
+          </Modal.Body>
+
+          <Modal.Footer>
+            <Button variant="primary" onClick={this.handleCloseInformation}>OK</Button>
+          </Modal.Footer>
+        </Modal>
+      </div>
+    );
   }
 
 }
 
-// PropTypes validation
-basePage.propTypes = {
-  showLogin: PropTypes.bool,
-}
-
 export default basePage;
-

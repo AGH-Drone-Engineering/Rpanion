@@ -134,16 +134,18 @@ export const isIpCap = (cap) => !!cap && cap.width <= 1 && cap.height <= 1
 // Camera modes that already carry encoded video are streamed as they are
 export const isEncodedCap = (cap) => !!cap && (cap.format === 'video/x-h264' || cap.format === 'video/x-h265')
 
+// Option label without the encoder kind that older servers append
+export const compressionLabel = (option) => option.disabled ? option.label : option.label.replace(/ \((software|hardware)\)$/, '')
+
 // Compression choices for a device's encoders ({H264, H265}: 'hardware' | 'software' | null),
 // as server/videostream.js compressionOptions() labels them
 export function compressionOptions(encoders) {
   const h264 = encoders ? encoders.H264 : undefined
   const h265 = encoders ? encoders.H265 : undefined
-  const suffix = (kind) => kind ? ` (${kind})` : ''
   return [
     { value: 'H264', label: 'H.264', encoder: h264 ?? null, disabled: false },
     h265 === null
       ? { value: 'H265', label: 'H.265 (not available)', encoder: null, disabled: true }
-      : { value: 'H265', label: 'H.265' + suffix(h265), encoder: h265 ?? null, disabled: false }
+      : { value: 'H265', label: 'H.265', encoder: h265 ?? null, disabled: false }
   ]
 }

@@ -24,16 +24,20 @@ function EthernetConfigSection({
   onAddAlias,
   onPromptDeleteAlias
 }) {
+  if (currentEthConn !== 'server' && currentEthConn !== 'static') return null;
+
   return (
     <Accordion className="mt-4 eth-accordion" defaultActiveKey="0">
       <Accordion.Item eventKey="0">
         <Accordion.Header>
-          Edit Connection:{' '}
-          <strong className="ms-1">
-            {currentEthConn === 'server' && 'DHCP Server'}
-            {currentEthConn === 'client' && 'DHCP Client'}
-            {currentEthConn === 'static' && 'Static IP'}
-          </strong>
+          <span className="me-2">
+            Edit Connection:{' '}
+            <strong className="ms-1">
+              {currentEthConn === 'server' && 'DHCP Server'}
+              {currentEthConn === 'client' && 'DHCP Client'}
+              {currentEthConn === 'static' && 'Static IP'}
+            </strong>
+          </span>
           <OverlayTrigger
             placement="top"
             overlay={
@@ -82,14 +86,6 @@ function EthernetConfigSection({
                   {ethServerSaving ? 'Saving...' : 'Save Changes'}
                 </Button>
               </FormRow>
-            </div>
-          )}
-
-          {currentEthConn === 'client' && (
-            <div>
-              <p className="text-muted mb-0">
-                Automatically obtains an IP address via DHCP when connected to an external router or network. No additional configuration is required.
-              </p>
             </div>
           )}
 

@@ -2,14 +2,17 @@
 import { useState } from 'react'
 import Modal from 'react-bootstrap/Modal';
 import Button from 'react-bootstrap/Button';
+import Card from 'react-bootstrap/Card';
+import Form from 'react-bootstrap/Form';
 import React from 'react'
+import { PageTitle, useDeviceName } from './components/DeviceName.jsx'
 
-import './css/styles.css';
 
 export default function loginPage() {
   const [username, setUserName] = useState()
   const [password, setPassword] = useState()
   const [errorMessage, setErrorMessage] = useState('');
+  const deviceName = useDeviceName()
 
   const handleCloseError = () => {
     // user has closed the error window
@@ -50,21 +53,22 @@ export default function loginPage() {
   }
 
   return(
-    <div className="login-wrapper">
-      <h1>Please Log In</h1>
-      <form onSubmit={handleSubmit}>
-        <label>
-          <p>Username</p>
-          <input type="text" name="username" onChange={e => setUserName(e.target.value)}/>
-        </label>
-        <label>
-          <p>Password</p>
-          <input type="password" name="password" onChange={e => setPassword(e.target.value)}/>
-        </label>
-        <div>
-          <Button type="submit">Submit</Button>
-        </div>
-      </form>
+    <Card className="login-card">
+      <Card.Body>
+        <PageTitle title="Log in" />
+        <h1 className="page-title">{deviceName}</h1>
+        <Form onSubmit={handleSubmit}>
+          <Form.Group className="mb-3" controlId="loginUsername">
+            <Form.Label>Username</Form.Label>
+            <Form.Control type="text" name="username" autoComplete="username" autoFocus onChange={e => setUserName(e.target.value)}/>
+          </Form.Group>
+          <Form.Group className="mb-3" controlId="loginPassword">
+            <Form.Label>Password</Form.Label>
+            <Form.Control type="password" name="password" autoComplete="current-password" onChange={e => setPassword(e.target.value)}/>
+          </Form.Group>
+          <Button type="submit" className="w-100">Log in</Button>
+        </Form>
+      </Card.Body>
       <Modal show={errorMessage !== ''} onHide={handleCloseError}>
           <Modal.Header closeButton>
             <Modal.Title>Error</Modal.Title>
@@ -78,6 +82,6 @@ export default function loginPage() {
             <Button variant="primary" onClick={handleCloseError}>OK</Button>
           </Modal.Footer>
         </Modal>
-    </div>
+    </Card>
   )
 }

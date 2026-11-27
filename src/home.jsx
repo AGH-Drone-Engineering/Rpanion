@@ -1,10 +1,20 @@
 import React from 'react'
+import Row from 'react-bootstrap/Row'
+import Col from 'react-bootstrap/Col'
+import Button from 'react-bootstrap/Button'
+
 import basePage from './basePage.jsx'
-import { Card, Row, Col, Badge } from 'react-bootstrap'
+import Section from './components/ui/Section.jsx'
+import StatusDot from './components/ui/StatusDot.jsx'
+import SystemMonitor from './components/SystemMonitor.jsx'
+import NetworkStatus from './components/NetworkStatus.jsx'
+import { cameraState, cloudState, fcState, ntripState, ntripText, pppState } from './components/ui/status.js'
+import { formatByteRate } from './components/ui/format.js'
+import { canStartTelemetry, telemetryRequest } from './components/overviewControls.js'
 
 class Home extends basePage {
   constructor (props) {
-    super(props, true) // Enable Socket.IO
+    super(props, true)
     this.state = {
       ...this.state,
       FCStatus: {
@@ -15,176 +25,161 @@ class Home extends basePage {
         FW: '',
         fcVersion: ''
       },
-      NTRIPStatus: 'Not connected',
-      PPPStatus: 'Not connected',
-      LogConversionStatus: 'N/A',
-      VideoStreamStatus: 'Not streaming'
+      NTRIPStatus: '',
+      PPPStatus: '',
+      CloudUploadStatus: '',
+      VideoStreamStatus: '',
+      fcDetails: null,
+      telemetryActive: false,
+      // state requested by a button until the status stream confirms it
+      fcPending: null,
+      cameraPending: null,
+      fcBusy: false,
+      cameraBusy: false
     }
 
-    // Socket.io listeners for status updates
-    this.socket.on('FCStatus', (msg) => {
-      this.setState({ FCStatus: msg })
-    })
-
-    this.socket.on('NTRIPStatus', (msg) => {
-      this.setState({ NTRIPStatus: msg })
-    })
-
-    this.socket.on('PPPStatus', (msg) => {
-      this.setState({ PPPStatus: msg })
-    })
-
-    this.socket.on('LogConversionStatus', (msg) => {
-      this.setState({ LogConversionStatus: msg })
-    })
-
-    this.socket.on('VideoStreamStatus', (msg) => {
-      this.setState({ VideoStreamStatus: msg })
-    })
-
-    this.socket.on('reconnect', () => {
-      // refresh state on reconnection
-      this.componentDidMount()
-    })
+    for (const event of ['NTRIPStatus', 'PPPStatus', 'CloudUploadStatus']) {
+      this.socket.on(event, (msg) => this.setState({ [event]: msg }))
+    }
+    this.socket.on('FCStatus', (msg) => this.setState(state => {
+      const known = typeof msg?.telemetryActive === 'boolean'
+      return {
+        FCStatus: msg,
+        ...(known && { telemetryActive: msg.telemetryActive }),
+        ...(known && msg.telemetryActive === state.fcPending && { fcPending: null })
+      }
+    }))
+    this.socket.on('VideoStreamStatus', (msg) => this.setState(state => ({
+      VideoStreamStatus: msg,
+      ...(this.cameraActive(msg) === state.cameraPending && { cameraPending: null })
+    })))
   }
 
   componentDidMount () {
+    this.loadFCDetails().catch(() => {})
     this.loadDone()
   }
 
-  // Helper method to determine status variant (color)
-  getStatusVariant (status) {
-    if (typeof status === 'string') {
-      if (status.toLowerCase().includes('active') || status.toLowerCase().includes('connected')) {
-        return 'success'
-      } else if (status.toLowerCase().includes('error') || status.toLowerCase().includes('failed')) {
-        return 'danger'
-      } else if (status.toLowerCase().includes('not') || status.toLowerCase().includes('no')) {
-        return 'secondary'
-      }
+  authHeaders () {
+    return { Authorization: `Bearer ${this.state.token}`, Accept: 'application/json', 'Content-Type': 'application/json' }
+  }
+
+  async loadFCDetails () {
+    const details = await fetch('/api/FCDetails', { headers: this.authHeaders() }).then(r => r.json())
+    if (details.error) throw new Error(details.error)
+    this.setState(state => ({ fcDetails: details, ...(state.fcPending === null && { telemetryActive: !!details.telemetryStatus }) }))
+    return details
+  }
+
+  async post (url, body) {
+    const response = await fetch(url, { method: 'POST', headers: this.authHeaders(), body: JSON.stringify(body || {}) })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || data.error) throw new Error(data.error || `Request failed (${response.status})`)
+    return data
+  }
+
+  cameraActive (status) {
+    return cameraState((status || '').toString()) !== 'off'
+  }
+
+  isTelemetryActive () {
+    return this.state.fcPending ?? this.state.telemetryActive
+  }
+
+  isCameraOn () {
+    return this.state.cameraPending ?? this.cameraActive(this.state.VideoStreamStatus)
+  }
+
+  // same request as Start/Stop Telemetry on the Flight Controller page, with its saved settings
+  handleToggleTelemetry = async () => {
+    this.setState({ fcBusy: true })
+    try {
+      const details = await this.loadFCDetails()
+      const data = await this.post('/api/FCModify', telemetryRequest(details))
+      this.setState({ telemetryActive: !!data.telemetryStatus, fcPending: !!data.telemetryStatus })
+    } catch (err) {
+      this.setState({ error: err.message })
+    } finally {
+      this.setState({ fcBusy: false })
     }
-    return 'warning'
+  }
+
+  handleToggleCamera = async () => {
+    const on = !this.isCameraOn()
+    this.setState({ cameraBusy: true })
+    try {
+      await this.post(on ? '/api/camera/startsaved' : '/api/camera/stop')
+      this.setState({ cameraPending: on })
+    } catch (err) {
+      this.setState({ error: err.message })
+    } finally {
+      this.setState({ cameraBusy: false })
+    }
+  }
+
+  renderToggle (on, busy, disabled, onClick, startLabel, stopLabel) {
+    return (
+      <Button size="sm" variant={on ? 'outline-secondary' : 'primary'} disabled={busy || disabled} onClick={onClick}>
+        {busy ? 'Processing...' : (on ? stopLabel : startLabel)}
+      </Button>
+    )
   }
 
   renderTitle () {
-    return 'System Status Overview'
+    return 'Overview'
+  }
+
+  // cards only for services that are not idle
+  renderService (title, status, toState, text = status) {
+    if (typeof status !== 'string' || toState(status) === 'off') return null
+    return (
+      <Col md={6} lg={4}>
+        <Section title={title}>
+          <StatusDot state={toState(status)}>{text}</StatusDot>
+        </Section>
+      </Col>
+    )
   }
 
   renderContent () {
-    
-    // Get the exact state of the camrea
-    const videoStatus = (this.state.VideoStreamStatus || '').toString();
-    let cameraBadgeLabel = 'Inactive';
-    if (videoStatus.toLowerCase().includes('inactive') || videoStatus.toLowerCase().includes('not')) {
-      cameraBadgeLabel = 'Inactive';
-    } else if (videoStatus.toLowerCase().includes('streaming')) {
-      cameraBadgeLabel = 'Active (Streaming)';
-    } else if (videoStatus.toLowerCase().includes('photo')) {
-      cameraBadgeLabel = 'Active (Photo)';
-    } else if (videoStatus.toLowerCase().includes('recording')) {
-      cameraBadgeLabel = 'Recording';
-    } else if (videoStatus.toLowerCase().includes('video')) {
-      cameraBadgeLabel = 'Active (Video)';
-    }
-    const cameraBadgeVariant = this.getStatusVariant(videoStatus);
+    const fc = this.state.FCStatus || {}
+    const conStatus = fc.conStatus || 'Not connected'
+    const video = (this.state.VideoStreamStatus || '').toString()
+    const telemetryOn = this.isTelemetryActive()
+    const fcToggle = this.renderToggle(telemetryOn, this.state.fcBusy, !telemetryOn && !canStartTelemetry(this.state.fcDetails),
+      this.handleToggleTelemetry, 'Start Telemetry', 'Stop Telemetry')
+    const cameraToggle = this.renderToggle(this.isCameraOn(), this.state.cameraBusy, false,
+      this.handleToggleCamera, 'Start Camera', 'Stop Camera')
 
     return (
-      <div style={{ width: 650 }}>
-        <div className="mb-4">
-          <h5>Quick Links</h5>
-          <p>Use the navigation menu to configure system components:</p>
-          <ul>
-            <li><a href='https://github.com/stephendade/Rpanion-server'>Rpanion-server website</a></li>
-            <li><a href='https://www.docs.rpanion.com/software/rpanion-server'>Rpanion-server documentation</a></li>
-          </ul>
-        </div>
-
-        <p>Welcome to the Rpanion-server home page. Real-time system status is updated every second.</p>
-        
-        <Row className="mb-4">
-          <Col md={6} className="mb-3">
-            <Card>
-              <Card.Header>
-                <h5 className="mb-0">
-                  MAVLink Connection 
-                  <Badge bg={this.getStatusVariant(this.state.FCStatus.conStatus)} className="ms-2">
-                    {this.state.FCStatus.conStatus}
-                  </Badge>
-                </h5>
-              </Card.Header>
-              <Card.Body>
-                <p><strong>Packets:</strong> {this.state.FCStatus.numpackets}</p>
-                <p><strong>Data Rate:</strong> {this.state.FCStatus.byteRate} bytes/sec</p>
-                <p><strong>Vehicle:</strong> {this.state.FCStatus.vehType}</p>
-                <p><strong>Firmware:</strong> {this.state.FCStatus.FW} {this.state.FCStatus.fcVersion}</p>
-              </Card.Body>
-            </Card>
+      <div>
+        <Row className="card-row">
+          <Col md={6}>
+            <Section title="Flight Controller" actions={fcToggle}>
+              <p><StatusDot state={fcState(conStatus)}>{conStatus}</StatusDot></p>
+              <dl className="kv mb-0">
+                <dt>Vehicle</dt><dd>{fc.vehType || '-'}</dd>
+                <dt>Firmware</dt><dd>{[fc.FW, fc.fcVersion].filter(Boolean).join(' ') || '-'}</dd>
+                <dt>Packets</dt><dd>{fc.numpackets ?? 0}</dd>
+                <dt>Data rate</dt><dd>{formatByteRate(fc.byteRate ?? 0)}</dd>
+              </dl>
+            </Section>
           </Col>
-
-          <Col md={6} className="mb-3">
-            <Card>
-              <Card.Header>
-                <h5 className="mb-0">
-                  NTRIP Connection
-                  <Badge bg={this.getStatusVariant(this.state.NTRIPStatus)} className="ms-2">
-                    {this.state.NTRIPStatus.includes('Active') ? 'Active' : 'Inactive'}
-                  </Badge>
-                </h5>
-              </Card.Header>
-              <Card.Body>
-                <p>{this.state.NTRIPStatus}</p>
-              </Card.Body>
-            </Card>
-          </Col>
-
-          <Col md={6} className="mb-3">
-            <Card>
-              <Card.Header>
-                <h5 className="mb-0">
-                  PPP Connection
-                  <Badge bg={this.getStatusVariant(this.state.PPPStatus)} className="ms-2">
-                    {this.state.PPPStatus.includes('Active') ? 'Active' : 'Inactive'}
-                  </Badge>
-                </h5>
-              </Card.Header>
-              <Card.Body>
-                <p>{this.state.PPPStatus}</p>
-              </Card.Body>
-            </Card>
-          </Col>
-
-          <Col md={6} className="mb-3">
-            <Card>
-              <Card.Header>
-                <h5 className="mb-0">
-                  Camera
-                  <Badge bg={cameraBadgeVariant} className="ms-2">
-                    {cameraBadgeLabel}
-                  </Badge>
-                </h5>
-              </Card.Header>
-              <Card.Body>
-                <p>{videoStatus}</p>
-              </Card.Body>
-            </Card>
-          </Col>
-
-          <Col md={6} className="mb-3">
-            <Card>
-              <Card.Header>
-                <h5 className="mb-0">
-                  Log Conversion
-                  <Badge bg={this.getStatusVariant(this.state.LogConversionStatus)} className="ms-2">
-                    {this.state.LogConversionStatus === 'N/A' ? 'N/A' : (this.state.LogConversionStatus.includes('Active') ? 'Active' : 'Inactive')}
-                  </Badge>
-                </h5>
-              </Card.Header>
-              <Card.Body>
-                <p>{this.state.LogConversionStatus}</p>
-              </Card.Body>
-            </Card>
+          <Col md={6}>
+            <Section title="Camera" actions={cameraToggle}>
+              <StatusDot state={cameraState(video)}>{video || 'No status'}</StatusDot>
+            </Section>
+            <Section title="Network">
+              <NetworkStatus />
+            </Section>
           </Col>
         </Row>
+        <Row className="card-row">
+          {this.renderService('NTRIP', this.state.NTRIPStatus, ntripState, ntripText(this.state.NTRIPStatus))}
+          {this.renderService('PPP', this.state.PPPStatus, pppState)}
+          {this.renderService('Cloud Upload', this.state.CloudUploadStatus, cloudState)}
+        </Row>
+        <SystemMonitor socket={this.socket} token={this.state.token} />
       </div>
     )
   }

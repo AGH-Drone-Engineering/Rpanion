@@ -36,7 +36,7 @@ const MEDIA_ROOT = logpaths.mediaDir; // absolute path to the media folder
 // A lost client is detected after pingInterval + pingTimeout (default 25 s + 20 s); the terminal
 // then detaches its tmux client
 const io = require('socket.io')(http, { cookie: false, pingInterval: 5000, pingTimeout: 5000 })
-const { check, validationResult } = require('express-validator')
+const { body, check, validationResult } = require('express-validator')
 const crypto = require('crypto');
 
 // set up rate limiter: 120 requests per minute with JSON response
@@ -946,13 +946,30 @@ app.get('/api/fclogging', authenticateToken, (req, res) => {
   res.json(fcManager.getLoggingStatus())
 })
 
-app.post('/api/fclogging', authenticateToken, [check('doLogging').isBoolean()], (req, res) => {
+// Body: { tlog?, bin? } or the former { doLogging } for both log types
+app.post('/api/fclogging', authenticateToken, [
+  check('tlog').optional().isBoolean(),
+  check('bin').optional().isBoolean(),
+  check('doLogging').optional().isBoolean(),
+  body().custom((value) => ['tlog', 'bin', 'doLogging'].some((k) => value && value[k] !== undefined)).withMessage('tlog, bin or doLogging is required')
+], (req, res) => {
   const errors = validationResult(req)
   if (!errors.isEmpty()) {
     console.log('Bad POST vars in /api/fclogging', { message: JSON.stringify(errors.array()) })
     return res.status(422).json({ error: JSON.stringify(errors.array()) })
   }
-  fcManager.setLogging(req.body.doLogging)
+  const toBool = (v) => v === true || v === 'true' || v === 1 || v === '1'
+  const request = {}
+  if (req.body.doLogging !== undefined) {
+    request.tlog = request.bin = toBool(req.body.doLogging)
+  }
+  if (req.body.tlog !== undefined) {
+    request.tlog = toBool(req.body.tlog)
+  }
+  if (req.body.bin !== undefined) {
+    request.bin = toBool(req.body.bin)
+  }
+  fcManager.setLogging(request)
   res.json(fcManager.getLoggingStatus())
 })
 
@@ -1373,6 +1390,17 @@ app.post('/api/camera/start', authenticateToken, [
       return res.status(500).json({ error: err.message || err });
     }
     res.send(JSON.stringify({ ...result, error: null }));
+  });
+});
+
+// Start with the saved settings (Overview page)
+app.post('/api/camera/startsaved', authenticateToken, (req, res) => {
+  vManager.startWithSavedSettings((err, result) => {
+    if (err) {
+      console.error('Error starting camera:', err);
+      return res.status(500).json({ error: err.message || err });
+    }
+    res.json({ ...result, error: null });
   });
 });
 

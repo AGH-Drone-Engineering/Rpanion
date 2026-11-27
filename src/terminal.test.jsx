@@ -187,7 +187,7 @@ describe('TerminalSession', () => {
   test('shows memory use against total RAM and OOM kills', async () => {
     const div = await render()
     await act(async () => {})
-    expect(div.textContent).toContain('Memory: 512 MB of 4096 MB')
+    expect(div.textContent).toContain('Memory: 512 / 4096 MB')
     expect(div.textContent).toContain('Killed when out of memory: 1')
     expect(div.querySelectorAll('.progress-bar')).toHaveLength(2)
   })
