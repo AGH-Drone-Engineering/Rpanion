@@ -6,6 +6,7 @@ import basePage from './basePage.jsx'
 import Section from './components/ui/Section.jsx'
 import StatusDot from './components/ui/StatusDot.jsx'
 import SystemMonitor from './components/SystemMonitor.jsx'
+import IpAddresses from './components/IpAddresses.jsx'
 import { cameraState, cloudState, fcState, ntripState, ntripText, pppState } from './components/ui/status.js'
 import { formatByteRate } from './components/ui/format.js'
 
@@ -75,6 +76,9 @@ class Home extends basePage {
           <Col md={6}>
             <Section title="Camera">
               <StatusDot state={cameraState(video)}>{video || 'No status'}</StatusDot>
+            </Section>
+            <Section title="IP addresses">
+              <IpAddresses />
             </Section>
           </Col>
         </Row>

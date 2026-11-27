@@ -6,6 +6,7 @@
 const { execFile } = require('child_process')
 const util = require('util')
 const fs = require('fs')
+const os = require('os')
 const settings = require('settings-store')
 const nmcli = require('./nmcli')
 const ipCommand = require('./ipCommand')
@@ -92,6 +93,19 @@ async function getAdapters () {
     })
   }
   return adapters
+}
+
+// IPv4 addresses of all non-loopback interfaces
+function getIPv4Addresses (ifaces = os.networkInterfaces()) {
+  const addresses = []
+  for (const [iface, entries] of Object.entries(ifaces)) {
+    for (const entry of entries || []) {
+      if ((entry.family === 'IPv4' || entry.family === 4) && !entry.internal) {
+        addresses.push({ iface, address: entry.address })
+      }
+    }
+  }
+  return addresses
 }
 
 async function getWirelessStatus () {
@@ -530,6 +544,7 @@ module.exports = {
   getStaticIPv4Subnets,
   migrateLegacyAliasSettings,
   getAdapters,
+  getIPv4Addresses,
   getConnections,
   getConnectionDetails,
   getPrimaryEthernetDevice,

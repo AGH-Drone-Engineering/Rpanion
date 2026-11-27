@@ -45,6 +45,9 @@ function createNetworkRouter ({ networkManager, authenticateToken }) {
   route('get', '/api/networkadapters', [],
     async () => ({ netDevice: await networkManager.getAdapters() }), { netDevice: [] })
 
+  route('get', '/api/ipaddresses', [],
+    async () => ({ addresses: networkManager.getIPv4Addresses() }), { addresses: [] })
+
   route('get', '/api/wifiscan', [],
     async () => ({ detWifi: await networkManager.getWifiScan() }), { detWifi: [] })
 

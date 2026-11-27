@@ -109,6 +109,21 @@ body {
   padding: 0 1rem 0.5rem;
 }
 
+.ip-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 1rem 0.5rem;
+}
+
+.ip-list .ip-iface {
+  color: var(--app-muted);
+  font-size: 0.85em;
+}
+
+.ip-addr {
+  font-variant-numeric: tabular-nums;
+}
+
 .app-main {
   margin-left: var(--app-sidebar-width);
   padding: 1.25rem 1.5rem 2rem;

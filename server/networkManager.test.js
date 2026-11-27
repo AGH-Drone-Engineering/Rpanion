@@ -20,6 +20,25 @@ describe('Network Functions', function () {
     assert.ok(Array.isArray(adapters))
   })
 
+  it('#getIPv4Addresses() skips loopback and IPv6', function () {
+    const addresses = networkManager.getIPv4Addresses({
+      lo: [{ family: 'IPv4', address: '127.0.0.1', internal: true }],
+      wlan0: [
+        { family: 'IPv4', address: '192.168.1.76', internal: false },
+        { family: 'IPv6', address: 'fe80::1', internal: false }
+      ],
+      eth0: [
+        { family: 'IPv4', address: '10.0.0.1', internal: false },
+        { family: 4, address: '192.168.144.10', internal: false }
+      ]
+    })
+    assert.deepStrictEqual(addresses, [
+      { iface: 'wlan0', address: '192.168.1.76' },
+      { iface: 'eth0', address: '10.0.0.1' },
+      { iface: 'eth0', address: '192.168.144.10' }
+    ])
+  })
+
   it('#networkmanagergetConnections()', async function () {
     const connections = await networkManager.getConnections()
     assert.ok(Array.isArray(connections))

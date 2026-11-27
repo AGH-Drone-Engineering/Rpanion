@@ -47,6 +47,12 @@ describe('network router', function () {
     assert.deepStrictEqual(res, { status: 200, body: { netDevice: [{ value: 'eth0' }] } })
   })
 
+  it('returns IPv4 addresses', async function () {
+    server = await startApp({ getIPv4Addresses: () => [{ iface: 'wlan0', address: '192.168.1.76' }] })
+    const res = await request(server, 'GET', '/api/ipaddresses')
+    assert.deepStrictEqual(res, { status: 200, body: { addresses: [{ iface: 'wlan0', address: '192.168.1.76' }] } })
+  })
+
   it('reports failures with status 500, message and empty payload', async function () {
     server = await startApp({ getAdapters: async () => { throw new Error('nmcli not running') } })
     const res = await request(server, 'GET', '/api/networkadapters')
