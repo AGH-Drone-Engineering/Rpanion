@@ -12,15 +12,21 @@ import {
 import basePage from './basePage.jsx';
 import Section from './components/ui/Section.jsx';
 import StatusDot from './components/ui/StatusDot.jsx';
+import LockedHint from './components/ui/LockedHint.jsx';
 
 
 const DEFAULT_COMPRESSION_OPTIONS = [{ value: 'H264', label: 'H.264' }, { value: 'H265', label: 'H.265' }];
 
-function Row({ label, children, labelCols = 4 }) {
+const LOCKED_TEXT = 'Stop the camera first to change this';
+
+// locked: tooltip over the control while the camera runs; inline: hint only over a checkbox
+function Row({ label, children, labelCols = 4, locked = false, inline = false }) {
   return (
     <div className="form-group row mb-2">
       <label className={`col-sm-${labelCols} col-form-label`}>{label}</label>
-      <div className={`col-sm-${12 - labelCols}`}>{children}</div>
+      <div className={`col-sm-${12 - labelCols}`}>
+        <LockedHint locked={locked} text={LOCKED_TEXT} className={inline ? 'locked-hint-inline' : undefined}>{children}</LockedHint>
+      </div>
     </div>
   );
 }
@@ -661,28 +667,28 @@ componentWillUnmount() {
     const { active, videoCaps, vidCapSelected, videoDevices } = this.state;
     return (
       <Section title="Camera">
-          <Row label="Video Device">
+          <Row label="Video Device" locked={active}>
             <Form.Select disabled={active} onChange={this.handleVideoDeviceChange} value={this.state.vidDeviceSelected}>
               {videoDevices.map((d, idx) => <option key={idx} value={d.value}>{d.label}</option>)}
             </Form.Select>
           </Row>
           {model.isIP ? (
-            <Row label="RTSP Source URL">
+            <Row label="RTSP Source URL" locked={active}>
               <Form.Control type="text" disabled={active} value={this.state.customRTSPSource} onChange={(e) => this.setState({ customRTSPSource: e.target.value })} />
             </Row>
           ) : (
             <>
-              <Row label="Camera Mode">
+              <Row label="Camera Mode" locked={active}>
                 <Form.Select disabled={active} onChange={this.handleVideoResChange} value={model.cap ? model.cap.value : vidCapSelected}>
                   {videoCaps.map((c, idx) => <option key={idx} value={c.value}>{capLabel(c)}</option>)}
                 </Form.Select>
               </Row>
-              <Row label="Framerate">
+              <Row label="Framerate" locked={active}>
                 <Form.Select disabled={active} value={model.camFps} onChange={(e) => this.setState({ fpsSelected: Number(e.target.value) })}>
                   {model.camRates.map((r) => <option key={r} value={r}>{r} fps</option>)}
                 </Form.Select>
               </Row>
-              <Row label="Rotation">
+              <Row label="Rotation" locked={active}>
                 <Form.Select disabled={active || model.encoded} onChange={this.handleRotChange} value={this.state.rotSelected}>
                   {this.state.rotations.map((r, i) => <option key={i} value={r.value}>{r.label}</option>)}
                 </Form.Select>
@@ -727,11 +733,11 @@ componentWillUnmount() {
     const codec = this.state.vidDeviceSelected === 'rtspsourceh265' ? 'H.265' : 'H.264';
     return (
       <Section title="Stream, Recording and Photos">
-          <Row label="Stream">
+          <Row label="Stream" locked={active} inline>
             <Form.Check type="checkbox" disabled={active} checked={transportSelected !== 'off'} onChange={this.handleStreamEnabledChange} />
           </Row>
           {transportSelected !== 'off' && (
-            <Row label="Stream Protocol">
+            <Row label="Stream Protocol" locked={active}>
               <Form.Select disabled={active} value={transportSelected} onChange={(e) => this.setState({ transportSelected: e.target.value })}>
                 {this.state.transportOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
               </Form.Select>
@@ -743,50 +749,50 @@ componentWillUnmount() {
             </Row>
           ) : (
             <>
-              <Row label="Resolution">
+              <Row label="Resolution" locked={active}>
                 <Form.Select disabled={active} value={model.streamSizeValue} onChange={(e) => this.setState({ streamSize: e.target.value })}>
                   <option value="camera">Same as camera ({model.cameraSize ? sizeKey(model.cameraSize) : ''})</option>
                   {model.streamOptions.slice(1).map((s) => <option key={sizeKey(s)} value={sizeKey(s)}>{sizeKey(s)}</option>)}
                 </Form.Select>
               </Row>
-              <Row label="Framerate">
+              <Row label="Framerate" locked={active}>
                 <Form.Select disabled={active} value={model.streamRate} onChange={(e) => this.setState({ streamFps: Number(e.target.value) })}>
                   {model.rateOptions.map((r) => <option key={r} value={r}>{r} fps</option>)}
                 </Form.Select>
               </Row>
-              <Row label="Compression">
+              <Row label="Compression" locked={active}>
                 <Form.Select disabled={active} value={this.state.compression} onChange={(e) => this.setState({ compression: e.target.value, compressionReplaced: false })}>
                   {this.state.compressionOptions.map((o) => <option key={o.value} value={o.value} disabled={!!o.disabled}>{compressionLabel(o)}</option>)}
                 </Form.Select>
               </Row>
-              <Row label="Max Bitrate">
+              <Row label="Max Bitrate" locked={active}>
                 <InputGroup className="input-narrow">
                   <Form.Control disabled={active} type="number" min="50" max="50000" step="100" onChange={this.handleBitrateChange} value={this.state.bitrate} />
                   <InputGroup.Text>kbps</InputGroup.Text>
                 </InputGroup>
               </Row>
-              <Row label="Timestamp">
+              <Row label="Timestamp" locked={active} inline>
                 <Form.Check type="checkbox" disabled={active} onChange={this.handleTimestampChange} checked={this.state.timestamp} />
               </Row>
             </>
           )}
           {transportSelected === 'RTP' && (
             <>
-              <Row label="Destination IP">
+              <Row label="Destination IP" locked={active}>
                 <IPAddressInput name="ipaddress" value={this.state.useUDPIP} onChange={this.handleUDPIPChange} disabled={active} />
               </Row>
-              <Row label="Destination Port">
+              <Row label="Destination Port" locked={active}>
                 <Form.Control type="number" disabled={active} value={this.state.useUDPPort} onChange={this.handleUDPPortChange} />
               </Row>
             </>
           )}
-          <Row label="Media Destination">
+          <Row label="Media Destination" locked={active}>
             <InputGroup>
               <InputGroup.Text>{this.state.mediaRoot}/</InputGroup.Text>
               <Form.Control disabled={active} type="text" value={this.state.mediaDestination} placeholder="e.g., flight_01" onChange={this.handleMediaDestinationChange} />
             </InputGroup>
           </Row>
-          <Row label="Record on Start">
+          <Row label="Record on Start" locked={active} inline>
             <Form.Check type="checkbox" disabled={active} onChange={this.handleRecordLocallyChange} checked={this.state.recordLocally} />
           </Row>
           {this.renderConnectionStrings()}
@@ -800,22 +806,22 @@ componentWillUnmount() {
     const running = active && !!status.active;
     return (
       <Section title="Onboard Vision Output">
-          <Row label="Enabled">
+          <Row label="Enabled" locked={active} inline>
             <Form.Check type="checkbox" disabled={active} checked={visEnabled} onChange={(e) => this.setState({ visEnabled: e.target.checked })} />
           </Row>
           {visEnabled && (
             <>
-              <Row label="Resolution">
+              <Row label="Resolution" locked={active}>
                 <Form.Select disabled={active} value={model.visSizeValue} onChange={(e) => this.setState({ visSize: e.target.value })}>
                   {model.visOptions.map((s) => <option key={sizeKey(s)} value={sizeKey(s)}>{sizeKey(s)}</option>)}
                 </Form.Select>
               </Row>
-              <Row label="Framerate">
+              <Row label="Framerate" locked={active}>
                 <Form.Select disabled={active} value={model.visRate} onChange={(e) => this.setState({ visFps: Number(e.target.value) })}>
                   {model.rateOptions.map((r) => <option key={r} value={r}>{r} fps</option>)}
                 </Form.Select>
               </Row>
-              <Row label="Pixel Format">
+              <Row label="Pixel Format" locked={active}>
                 <Form.Select disabled={active} value={this.state.visFormat} onChange={(e) => this.setState({ visFormat: e.target.value })}>
                   <option value="NV12">NV12</option>
                   <option value="GRAY8">GRAY8</option>
@@ -841,12 +847,12 @@ componentWillUnmount() {
     const { active } = this.state;
     return (
       <Section title="MAVLink Video Streaming Service">
-          <Row label="Enable camera heartbeats" labelCols={5}>
+          <Row label="Enable camera heartbeats" labelCols={5} locked={active} inline>
             <Form.Check type="checkbox" disabled={active} checked={this.state.enableCameraHeartbeat} onChange={this.handleUseCameraHeartbeatChange} />
           </Row>
           {/* Show Source IP only if Heartbeat Enabled AND RTSP (Server) mode */}
           {(this.state.enableCameraHeartbeat && this.state.transportSelected === 'RTSP') && (
-            <Row label="Video source IP Address" labelCols={5}>
+            <Row label="Video source IP Address" labelCols={5} locked={active}>
               <Form.Select disabled={active} onChange={this.handleMavStreamChange} value={this.state.mavStreamSelected}>
                 {this.state.ifaces.map((ip, i) => <option key={i} value={ip}>{ip}</option>)}
               </Form.Select>

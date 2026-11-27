@@ -585,6 +585,10 @@ span.locked-hint {
   display: inline;
 }
 
+.locked-hint-inline {
+  display: inline-block;
+}
+
 .locked-hint :disabled {
   pointer-events: none;
 }

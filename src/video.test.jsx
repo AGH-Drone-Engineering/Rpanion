@@ -317,6 +317,19 @@ describe('video page, photos and recording', () => {
     expect(options(labelled(div, 'Video Device'))).toEqual(['USB cam', 'RTSP Source (H.264)'])
   })
 
+  test('a running camera puts every disabled setting under the stop-first hint', async () => {
+    stubFetch(videoData())
+    const { div } = await renderPage()
+    expect(div.querySelectorAll('.locked-hint')).toHaveLength(0)
+
+    await act(async () => { button(div, 'Start Camera').click() })
+    const disabled = [...div.querySelectorAll('.section select:disabled, .section input:disabled')]
+      .filter(el => !el.closest('.section').querySelector('.section-title').textContent.startsWith('Status'))
+    expect(disabled.length).toBeGreaterThan(10)
+    expect(disabled.filter(el => !el.closest('.locked-hint'))).toEqual([])
+    expect(streamField(div, 'Stream').closest('.locked-hint').classList.contains('locked-hint-inline')).toBe(true)
+  })
+
   test('shows Take Photo and Start Recording only while the camera is active', async () => {
     stubFetch(videoData())
     const { div } = await renderPage()
