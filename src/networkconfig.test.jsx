@@ -31,11 +31,11 @@ const responses = {
   '/api/auth': {}
 }
 
-function stubFetch() {
+function stubFetch(overrides = {}) {
   const fn = vi.fn((url) => Promise.resolve({
     ok: true,
     status: 200,
-    json: () => Promise.resolve(responses[url])
+    json: () => Promise.resolve(url in overrides ? overrides[url] : responses[url])
   }))
   vi.stubGlobal('fetch', fn)
   return fn
@@ -63,6 +63,38 @@ describe('NetworkConfig', () => {
     // WiFiAP is a system profile: delete stays disabled
     expect(div.querySelector('.deleteConnection').disabled).toBe(true)
     expect(div.querySelector('.deactivateConnection').disabled).toBe(true)
+    act(() => root.unmount())
+    div.remove()
+  })
+
+  test('with Wi-Fi off, Activate and Add Connection are disabled with a hint', async () => {
+    stubFetch({
+      '/api/wirelessstatus': { wirelessEnabled: false },
+      '/api/networkconnections': { netConnection: [
+        { value: 'home', labelPre: 'HomeNetwork', type: '802-11-wireless', state: '', attachedIface: 'wlan0', role: null }
+      ] }
+    })
+    const { div, root } = await renderPage()
+    const activate = div.querySelector('.activateConnection')
+    expect(activate.disabled).toBe(true)
+    expect(activate.closest('.locked-hint')).not.toBeNull()
+    const add = div.querySelector('.addConnection')
+    expect(add.disabled).toBe(true)
+    expect(add.closest('.locked-hint')).not.toBeNull()
+    act(() => root.unmount())
+    div.remove()
+  })
+
+  test('with Wi-Fi on, Activate has no hint', async () => {
+    stubFetch({
+      '/api/networkconnections': { netConnection: [
+        { value: 'home', labelPre: 'HomeNetwork', type: '802-11-wireless', state: '', attachedIface: 'wlan0', role: null }
+      ] }
+    })
+    const { div, root } = await renderPage()
+    const activate = div.querySelector('.activateConnection')
+    expect(activate.disabled).toBe(false)
+    expect(activate.closest('.locked-hint')).toBeNull()
     act(() => root.unmount())
     div.remove()
   })

@@ -18,10 +18,12 @@ import {
 } from './components/network/networkModel.js';
 import Section from './components/ui/Section.jsx';
 import { AdapterAddresses } from './components/IpAddresses.jsx';
+import LockedHint from './components/ui/LockedHint.jsx';
 import basePage from './basePage.jsx';
 
 // NetworkManager needs a moment after deleting a profile before it is gone from `connection show`
 const DELETE_RELOAD_DELAY_MS = 500;
+const WIFI_OFF_TEXT = 'Enable the Wi-Fi interface first';
 
 class NetworkConfig extends basePage {
   constructor(props) {
@@ -400,20 +402,23 @@ class NetworkConfig extends basePage {
           <ConnectionActions
             connection={selectedConnection}
             disabled={wifiDisabled}
+            lockedText={wifiDisabled ? WIFI_OFF_TEXT : undefined}
             onActivate={this.activateConnection}
             onDeactivate={this.promptDeactivate}
             onDelete={this.promptDelete}
             onRefresh={this.refresh}
           >
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={this.openAddModal}
-              disabled={Boolean(selectedConnection && selectedConnection.type === 'tun') || wifiDisabled}
-              className="addConnection"
-            >
-              + Add Connection
-            </Button>
+            <LockedHint locked={wifiDisabled} text={WIFI_OFF_TEXT} as="span">
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={this.openAddModal}
+                disabled={Boolean(selectedConnection && selectedConnection.type === 'tun') || wifiDisabled}
+                className="addConnection"
+              >
+                + Add Connection
+              </Button>
+            </LockedHint>
           </ConnectionActions>
 
           {selectedConnection && (
