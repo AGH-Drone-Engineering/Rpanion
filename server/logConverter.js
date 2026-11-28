@@ -23,34 +23,63 @@ class logConverter {
     this.settings = settings
     this.options.doLogConversion = this.settings.value('logConverter.doLogConversion', false)
 
+    this.lastRun = null
+
     // interval for conversion checks
     this.intervalObj = setInterval(() => {
-      if (this.options.doLogConversion) {
-        if (this.converterPid && this.converterPid.exitCode === null && this.converterPid.signalCode === null) {
-          return
-        }
-        try {
-          console.log('Doing log conversion...')
-          const before = this.kmzSnapshot()
-          const pythonPath = logpaths.getPythonPath()
-          this.converterPid = spawn(pythonPath, [this.pythonScript, logpaths.tlogDir, logpaths.kmzDir])
-          this.converterPid.stdout.on('data', (data) => {
-            console.log(`stdout from log converter: ${data}`)
-          })
-          this.converterPid.stderr.on('data', (data) => {
-            console.log(`stderr from log converter: ${data}`)
-          })
-          this.converterPid.on('close', (code) => {
-            console.log(`Log converter exited with code ${code}`)
-            if (this.kmzSnapshot() !== before) {
-              this.eventEmitter.emit('logschanged', 'kmz')
-            }
-          })
-        } catch (error) {
-          console.log(error)
-        }
+      if (this.options.doLogConversion && !this.isRunning()) {
+        this.runConverter()
       }
     }, this.options.interval * 1000)
+  }
+
+  isRunning () {
+    return this.lastRun !== null && this.lastRun.state === 'running'
+  }
+
+  runConverter () {
+    console.log('Doing log conversion...')
+    const before = this.kmzSnapshot()
+    const run = { state: 'running', time: null, error: '' }
+    this.lastRun = run
+    let stderr = ''
+    const finish = (state, error) => {
+      if (run.state !== 'running') return
+      run.state = state
+      run.time = new Date()
+      run.error = error
+    }
+    try {
+      this.converterPid = spawn(logpaths.getPythonPath(), [this.pythonScript, logpaths.tlogDir, logpaths.kmzDir])
+    } catch (error) {
+      console.log(error)
+      finish('error', error.code || error.message)
+      return
+    }
+    this.converterPid.stdout.on('data', (data) => {
+      console.log(`stdout from log converter: ${data}`)
+    })
+    this.converterPid.stderr.on('data', (data) => {
+      console.log(`stderr from log converter: ${data}`)
+      stderr = (stderr + data).slice(-4096)
+    })
+    this.converterPid.on('error', (error) => {
+      console.log(`Log converter error: ${error.message}`)
+      finish('error', error.code || error.message)
+    })
+    this.converterPid.on('close', (code, signal) => {
+      console.log(`Log converter exited with code ${code}`)
+      if (code === 0) {
+        finish('success', '')
+      } else {
+        const lastLine = stderr.trim().split('\n').pop().trim().slice(0, 120)
+        const reason = signal ? `signal ${signal}` : `exit code ${code}`
+        finish('error', lastLine ? `${reason}, ${lastLine}` : reason)
+      }
+      if (this.kmzSnapshot() !== before) {
+        this.eventEmitter.emit('logschanged', 'kmz')
+      }
+    })
   }
 
   kmzSnapshot () {
@@ -85,24 +114,20 @@ class logConverter {
     }
   }
 
-  // Get the rsync status for binlog
   conStatusLogStr () {
     if (!this.options.doLogConversion) {
       return 'Disabled'
     }
-    if (this.converterPid) {
-      if (this.converterPid.connected) {
-        if (this.converterPid.exitCode === null) {
-          return 'Running'
-        } else if (this.converterPid.exitCode === 0) {
-          return 'Success'
-        } else {
-          return 'Error running kml converter'
-        }
-      }
+    if (this.lastRun === null) {
+      return 'Waiting for run'
     }
-
-    return 'Waiting for run'
+    if (this.lastRun.state === 'running') {
+      return 'Running'
+    }
+    if (this.lastRun.state === 'success') {
+      return 'Success, last run ' + this.lastRun.time.toTimeString().slice(0, 8)
+    }
+    return 'Error: ' + this.lastRun.error
   }
 }
 
