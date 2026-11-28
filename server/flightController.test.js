@@ -9,6 +9,7 @@ const logpaths = require('./paths.js')
 const os = require('os')
 const path = require('path')
 const { EventEmitter } = require('events')
+const serialDetection = require('./serialDetection.js')
 
 describe('Flight Controller Functions', function () {
   it('#fcinit()', function () {
@@ -653,6 +654,202 @@ describe('Flight Controller Functions', function () {
       assert.strictEqual(fs.readFileSync(confPath, 'utf8'), '[General]\nTcpServerPort = 0\n')
       assert.strictEqual(fs.statSync(confPath).mode & 0o777, 0o600)
       assert.strictEqual(fs.statSync(path.dirname(confPath)).mode & 0o777, 0o700)
+    })
+  })
+
+  describe('settings retention', function () {
+    const BYID = 'usb-ArduPilot_TestFC_0001-if00'
+    const BYID_PATH = '/dev/serial/by-id/' + BYID
+    const SAVED = { serial: BYID, baud: 115200, inputType: 'UART', mavversion: 1, udpInputPort: 9000 }
+    let realExists
+    let present
+    let clock
+
+    function fakeSettings (initial = {}) {
+      const store = new Map(Object.entries(initial))
+      return {
+        store,
+        value: (key, fallback) => (store.has(key) ? store.get(key) : fallback),
+        setValue: (key, value) => { store.set(key, value) },
+        delete: (key) => { store.delete(key) }
+      }
+    }
+
+    function fakeMav () {
+      return {
+        status: 1,
+        eventEmitter: new EventEmitter(),
+        conStatusInt () { return this.status },
+        close () {},
+        restart () {}
+      }
+    }
+
+    // mavlink-router replaced by /bin/true, MAVLink manager by fakeMav(); counts startLink calls
+    function stubLink (FC) {
+      FC.validMavlinkRouter = () => { FC.mavlinkRouterPath = '/bin/true'; return true }
+      const startLink = FC.startLink.bind(FC)
+      FC.starts = 0
+      FC.startLink = (cb) => {
+        FC.starts++
+        if (FC.m === null) FC.m = fakeMav()
+        return startLink(cb)
+      }
+    }
+
+    function routerConf () {
+      return fs.readFileSync(path.join(os.tmpdir(), 'rpanion-router-' + process.getuid(), 'mavlink-router.conf'), 'utf8')
+    }
+
+    const flush = () => new Promise((resolve) => setImmediate(resolve))
+
+    function getSettings (FC) {
+      return new Promise((resolve) => {
+        FC.getDeviceSettings((err, devices, bauds, seldevice, selbaud, mavers, selmav, active) => {
+          resolve({ err, devices, seldevice, selbaud, selmav, active })
+        })
+      })
+    }
+
+    function start (FC, device) {
+      return new Promise((resolve) => {
+        FC.startStopTelemetry(device, 115200, 1, false, false, true, 14550, false, false, 'UART', 9000,
+          (err, ok) => resolve({ err, ok }))
+      })
+    }
+
+    beforeEach(function () {
+      present = false
+      realExists = fs.existsSync
+      sinon.stub(fs, 'existsSync').callsFake((p) => {
+        if (p === BYID_PATH) return present
+        if (p === '/dev/serial/by-id') return true
+        return realExists(p)
+      })
+      sinon.stub(serialDetection, 'detectSerialDevices').callsFake(async () => (
+        present ? [{ value: BYID, label: 'TestFC (/dev/ttyACM1)', path: '/dev/ttyACM1' }] : []))
+      clock = sinon.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    })
+
+    afterEach(function () {
+      clock.restore()
+      sinon.restore()
+    })
+
+    it('keeps the device, baud and MAVLink version after Stop Telemetry', async function () {
+      present = true
+      const fake = fakeSettings()
+      const FC = new FCManagerClass(fake)
+      stubLink(FC)
+      FC.serialDevices = [{ value: BYID, label: 'TestFC (/dev/ttyACM1)', path: '/dev/ttyACM1' }]
+
+      assert.strictEqual((await start(FC, BYID)).ok, true)
+      const stopped = await start(FC, BYID)
+      assert.strictEqual(stopped.err, null)
+      assert.strictEqual(stopped.ok, false)
+
+      assert.deepStrictEqual(fake.store.get('flightcontroller.activeDevice'), SAVED)
+      assert.strictEqual(fake.store.get('flightcontroller.active'), false)
+      const shown = await getSettings(FC)
+      assert.strictEqual(shown.active, false)
+      assert.strictEqual(shown.seldevice, BYID)
+      assert.strictEqual(shown.selbaud, 115200)
+      assert.strictEqual(shown.selmav, 1)
+    })
+
+    it('shows the saved device when it is not connected', async function () {
+      const FC = new FCManagerClass(fakeSettings({ 'flightcontroller.activeDevice': SAVED }))
+      const shown = await getSettings(FC)
+      assert.strictEqual(shown.seldevice, BYID)
+      assert.strictEqual(shown.selbaud, 115200)
+      assert.strictEqual(shown.selmav, 1)
+      const entry = shown.devices.find((d) => d.value === BYID)
+      assert.ok(entry)
+      assert.match(entry.label, /not connected/)
+      assert.strictEqual(FC.serialDevices.length, 0)
+    })
+
+    it('keeps the saved device when Start Telemetry fails', async function () {
+      const fake = fakeSettings({ 'flightcontroller.activeDevice': SAVED })
+      const FC = new FCManagerClass(fake)
+      stubLink(FC)
+      const result = await start(FC, BYID)
+      assert.ok(result.err instanceof Error)
+      assert.match(result.err.message, /not connected/)
+      assert.strictEqual(result.ok, false)
+      assert.deepStrictEqual(FC.activeDevice, SAVED)
+      assert.deepStrictEqual(fake.store.get('flightcontroller.activeDevice'), SAVED)
+      assert.strictEqual((await getSettings(FC)).seldevice, BYID)
+    })
+
+    it('starts with a by-id device that appeared after the last port scan', async function () {
+      const FC = new FCManagerClass(fakeSettings({ 'flightcontroller.activeDevice': SAVED }))
+      stubLink(FC)
+      present = true
+      const result = await start(FC, BYID)
+      assert.strictEqual(result.err, null)
+      assert.strictEqual(result.ok, true)
+      assert.ok(routerConf().includes('Device = ' + BYID_PATH + '\n'))
+      await start(FC, BYID)
+    })
+
+    it('waits for a saved device missing at server start and connects when it appears', async function () {
+      const fake = fakeSettings({ 'flightcontroller.active': true, 'flightcontroller.activeDevice': SAVED })
+      const FC = new FCManagerClass(fake)
+      stubLink(FC)
+      await flush()
+
+      assert.deepStrictEqual(FC.activeDevice, SAVED)
+      assert.strictEqual(FC.getSystemStatus().telemetryActive, true)
+      assert.strictEqual((await getSettings(FC)).seldevice, BYID)
+      clock.tick(3000)
+      assert.strictEqual(FC.starts, 0)
+
+      present = true
+      clock.tick(1000)
+      assert.strictEqual(FC.starts, 1)
+      assert.ok(routerConf().includes('Device = ' + BYID_PATH + '\n'))
+      assert.strictEqual(fake.store.get('flightcontroller.active'), true)
+      await start(FC, BYID)
+    })
+
+    it('keeps the saved device when the link cannot be opened at server start', async function () {
+      present = true
+      const fake = fakeSettings({ 'flightcontroller.active': true, 'flightcontroller.activeDevice': SAVED })
+      const FC = new FCManagerClass(fake)
+      FC.validMavlinkRouter = () => false
+      await flush()
+      assert.strictEqual(FC.active, false)
+      assert.deepStrictEqual(FC.activeDevice, SAVED)
+      assert.deepStrictEqual(fake.store.get('flightcontroller.activeDevice'), SAVED)
+      assert.strictEqual((await getSettings(FC)).seldevice, BYID)
+    })
+
+    it('reconnects through the by-id link after the FC comes back on another ttyACM', async function () {
+      present = true
+      const FC = new FCManagerClass(fakeSettings())
+      stubLink(FC)
+      // scan made while the FC was ttyACM0
+      FC.serialDevices = [{ value: BYID, label: 'TestFC (/dev/ttyACM0)', path: '/dev/ttyACM0' }]
+      assert.strictEqual((await start(FC, BYID)).ok, true)
+      const armedListeners = FC.m.eventEmitter.listenerCount('armed')
+
+      // unplugged: no packets, no by-id link
+      present = false
+      FC.m.status = -1
+      clock.tick(3000)
+      assert.strictEqual(FC.starts, 1)
+
+      // back as ttyACM1
+      present = true
+      clock.tick(1000)
+      assert.strictEqual(FC.starts, 2)
+      const conf = routerConf()
+      assert.ok(conf.includes('Device = ' + BYID_PATH + '\n'))
+      assert.ok(!conf.includes('/dev/ttyACM0'))
+      clock.tick(2000)
+      assert.strictEqual(FC.m.eventEmitter.listenerCount('armed'), armedListeners)
+      await start(FC, BYID)
     })
   })
 })
