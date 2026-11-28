@@ -136,13 +136,13 @@ class CtlServer:
     def notify(self, payload: bytes = NOTIFY_MSG):
         """Wake all readers after a frame write. Never blocks: a reader whose
         socket queue is full misses this notification."""
+        # Same lock as close in _drop (fd reuse)
         with self._lock:
-            socks = list(self._listeners.values())
-        for s in socks:
-            try:
-                s.send(payload, socket.MSG_DONTWAIT)
-            except OSError:
-                pass
+            for s in self._listeners.values():
+                try:
+                    s.send(payload, socket.MSG_DONTWAIT)
+                except OSError:
+                    pass
 
     def _call(self, fn, *args):
         try:
@@ -263,11 +263,11 @@ class CtlServer:
         with self._lock:
             was_listener = self._listeners.pop(fd, None) is not None
             n = len(self._listeners)
+            try:
+                conn.close()
+            except OSError:
+                pass
         pending.pop(fd, None)
-        try:
-            conn.close()
-        except OSError:
-            pass
         if was_listener and self._on_count:
             self._call(self._on_count, n)
 
