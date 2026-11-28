@@ -1,0 +1,76 @@
+# Installing
+
+Three ways to install Rpanion-server. The disk image is the complete system for a Raspberry Pi 5 / CM5;
+the `.deb` adds Rpanion-server to an existing system.
+
+| Method | For | Contents |
+| --- | --- | --- |
+| Disk image (recommended) | Raspberry Pi 5, CM5 | Raspberry Pi OS + Rpanion-server, access point, Ethernet profiles, default users |
+| `.deb` package | existing Raspberry Pi OS, Debian or Ubuntu (arm64, amd64) | Rpanion-server and its package dependencies only |
+| `deploy/` scripts | development, other boards | see [development.md](development.md) |
+
+## Disk image
+
+Flash with Raspberry Pi Imager ("Use custom"). Root grows to the card size on first boot.
+Defaults and first login: [system.md](system.md#image-defaults). How images are made: [releasing.md](releasing.md).
+
+## .deb package
+
+Dependencies listed in the package are installed by apt. Before that, add Node.js 24 (NodeSource):
+
+```
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo bash -
+```
+
+Raspberry Pi OS: camera support (not a package dependency):
+
+```
+sudo apt install -y gstreamer1.0-libcamera python3-picamera2 python3-libcamera python3-kms++
+```
+
+NVIDIA Jetson Orin: hardware GStreamer elements:
+
+```
+sudo apt install -y nvidia-l4t-gstreamer
+```
+
+Optional VPNs ([vpn.md](vpn.md)):
+
+```
+curl -s https://install.zerotier.com | sudo bash
+sudo apt install -y wireguard wireguard-tools
+```
+
+Install the package (`apt`, not `dpkg -i`, so dependencies are pulled in):
+
+```
+sudo apt install ./rpanion-server_<version>_<arch>.deb
+```
+
+The web UI is then at `http://<device IP>:3001`. The package does not create the access point, Ethernet
+profiles, memory limits or the terminal service; the `deploy/` scripts for the board do (`deploy/RasPi3-4-5-deploy.sh` etc.).
+
+## Supported boards
+
+The disk image is built and tested on Raspberry Pi 5 / CM5 only. Upstream Rpanion-server lists:
+
+| Board | OS |
+| --- | --- |
+| Raspberry Pi 3B or later | Raspberry Pi OS, Ubuntu 22.04 LTS |
+| NVIDIA Jetson Orin | Ubuntu 22.04 LTS |
+| Orange Pi Zero 3 | Ubuntu 24.04 LTS |
+| Libre Computer Le Potato | Raspberry Pi OS ([Libre Computer flavour](https://distro.libre.computer/ci/raspbian/)) |
+
+### Raspberry Pi notes
+
+- Pi Zero W (1) and Pi 2 are not supported since 0.10.0.
+- CSI cameras do not work on Ubuntu 22.04 / 24.04. GPIO UARTs do not work on Ubuntu 24.04.
+- Pi 3B+ UART issues: https://github.com/stephendade/Rpanion-server/issues/215#issuecomment-2049058406
+- CM4: poor access point range with the internal antenna (use an external one); CSI cameras are not autodetected
+  ([forum](https://forums.raspberrypi.com/viewtopic.php?t=352540)).
+- Raspberry Pi OS Buster or older: the `gst-rpicamsrc` element must be installed (https://github.com/thaytan/gst-rpicamsrc).
+
+### Le Potato notes
+
+A USB-serial adapter may need permissions: `sudo chmod 666 /dev/ttyACM0` (temporary), or a udev rule
+(https://www.xmodulo.com/change-usb-device-permission-linux.html).
