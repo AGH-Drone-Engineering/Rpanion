@@ -8,13 +8,12 @@ import time
 import uuid
 
 PYTHON_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO = os.path.dirname(PYTHON_DIR)
 VIDEO_SERVER = os.path.join(PYTHON_DIR, "video-server.py")
-VISION_SRC = os.path.join(REPO, "packages", "rpanion-vision", "src")
+LIB_DIR = os.path.join(PYTHON_DIR, "lib")
 
 if PYTHON_DIR not in sys.path:
     sys.path.insert(0, PYTHON_DIR)
-sys.path.insert(0, VISION_SRC)
+sys.path.insert(0, LIB_DIR)
 
 try:
     import gi

@@ -1,7 +1,7 @@
 # Development
 
 Rpanion-server is a Node.js server in `server/` on port 3001, with a React frontend built with Vite in `src/`
-and a Python video pipeline in `python/` and `packages/`.
+and a Python video pipeline and script libraries in `python/`.
 
 ## Setup
 
@@ -24,7 +24,7 @@ in this mode.
 ```
 npm run testback     # server (mocha, coverage)
 npm run testfront    # frontend (vitest)
-npm run testpython   # python/ and packages/ (unittest)
+npm run testpython   # python/tests (unittest)
 npm run lint
 for t in deploy/tests/*.sh; do bash "$t"; done
 ```

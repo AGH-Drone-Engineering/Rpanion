@@ -50,7 +50,7 @@
     "start": "vite",
     "build": "vite build",
     "testfront": "NODE_ENV=development vitest --run ./src",
-    "testpython": "PY=${RPANION_PYTHON:-$([ -x python/.venv/bin/python3 ] && echo python/.venv/bin/python3 || echo python3)}; rc=0; for d in python/tests packages/rpanion-vision/tests packages/rpanion-drone/tests; do PYTHONPATH=\"$PWD/packages/rpanion-vision/src:$PWD/packages/rpanion-drone/src\" \"$PY\" -m unittest discover -s $d -t ${d%/tests} || rc=1; done; exit $rc",
+    "testpython": "PY=${RPANION_PYTHON:-$([ -x python/.venv/bin/python3 ] && echo python/.venv/bin/python3 || echo python3)}; PYTHONPATH=\"$PWD/python/lib\" \"$PY\" -m unittest discover -s python/tests -t python",
     "testback": "NODE_ENV=development mocha --exit ./server/*.test.js ./server/routes/*.test.js",
     "mocha": "NODE_ENV=development _mocha --exit ./server/*.test.js ./server/routes/*.test.js",
     "test-cov": "nyc npm run mocha && nyc report --reporter=text-lcov",
@@ -59,7 +59,7 @@
     "serviceDev": "npm run build && NODE_ENV=development node ./server/index.js",
     "dev": "NODE_ENV=development run-p server start",
     "preview": "vite preview",
-    "package": "rm -rf ./python/.venv && find packages \\( -name __pycache__ -o -name '*.egg-info' \\) -prune -exec rm -rf {} + && mkdir -p ./additional/etc/rpanion-server/config && cp ./config/user.json ./additional/etc/rpanion-server/config && mkdir -p ./additional/usr/share/rpanion-server/app/server && mkdir -p ./additional/usr/lib/python3/dist-packages && cp ./debian/rpanion.pth ./additional/usr/lib/python3/dist-packages/ && rm -rf node_modules/node-pty/prebuilds/darwin-* node_modules/node-pty/prebuilds/win32-* && find python -name __pycache__ -prune -exec rm -rf {} + && node-deb --verbose --extra-files additional -- server build python packages/rpanion-vision/src packages/rpanion-drone/src && rm -r ./additional"
+    "package": "rm -rf ./python/.venv && mkdir -p ./additional/etc/rpanion-server/config && cp ./config/user.json ./additional/etc/rpanion-server/config && mkdir -p ./additional/usr/share/rpanion-server/app/server && mkdir -p ./additional/usr/lib/python3/dist-packages && cp ./debian/rpanion.pth ./additional/usr/lib/python3/dist-packages/ && rm -rf node_modules/node-pty/prebuilds/darwin-* node_modules/node-pty/prebuilds/win32-* && find python \\( -name __pycache__ -o -name '*.egg-info' \\) -prune -exec rm -rf {} + && node-deb --verbose --extra-files additional -- server build python && rm -r ./additional"
   },
   "node_deb": {
     "entrypoints": {

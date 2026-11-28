@@ -13,7 +13,7 @@ from rpanion_drone.fc import FlightController
 
 from .fake_autopilot import DROP, FOREIGN, OTHER_COMMAND, FakeAutopilot, FcCase, in_progress
 
-SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src"))
+LIB = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 ARM = mavlink.MAV_CMD_COMPONENT_ARM_DISARM
 
 
@@ -191,7 +191,7 @@ class LockTest(FcCase):
         return d.fc
 
     def test_second_process_gets_the_holder_pid(self):
-        child = subprocess.Popen([sys.executable, "-c", LOCK_HOLDER, SRC, self.lock_path],
+        child = subprocess.Popen([sys.executable, "-c", LOCK_HOLDER, LIB, self.lock_path],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(child.wait)
         self.addCleanup(child.stdout.close)
@@ -262,7 +262,7 @@ class LazyImportTest(FcCase):
     def test_pymavlink_is_imported_on_the_first_use_of_d_fc(self):
         ap = FakeAutopilot()
         self.addCleanup(ap.close)
-        env = dict(os.environ, PYTHONPATH=SRC)
+        env = dict(os.environ, PYTHONPATH=LIB)
         r = subprocess.run([sys.executable, "-c", LAZY, ap.url, self.lock_path], env=env,
                            capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)

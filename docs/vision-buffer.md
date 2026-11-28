@@ -1,10 +1,10 @@
-# rpanion-vision
+# rpanion_vision
 
 Shared-memory frame protocol between Rpanion-server's camera producer
 `python/video-server.py`, run by the system Python, and reader processes such
 as user scripts. Depends only on numpy; OpenCV is imported
 on first use by `Frame.bgr()` for NV12 and `Frame.gray()` for BGR.
-Requires Python >= 3.11. Rpanion puts `packages/rpanion-vision/src` of the checkout
+Requires Python >= 3.11. Rpanion puts `python/lib` of the checkout
 on `sys.path`; the package is not installed into the venv.
 The pipeline, the Camera page and the Node contract are described in
 [docs/video.md](video.md).
@@ -185,12 +185,12 @@ change because nothing used the operation.
 ## Tests
 
 ```
-npm run testpython        # from the repository root, also runs python/tests
+npm run testpython        # from the repository root, all Python tests
 ```
 
 One package only:
 
 ```
-PYTHONPATH=packages/rpanion-vision/src python3 -m unittest discover \
-    -s packages/rpanion-vision/tests -t packages/rpanion-vision
+PYTHONPATH=python/lib python3 -m unittest discover \
+    -s python/tests/vision -t python
 ```

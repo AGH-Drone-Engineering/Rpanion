@@ -121,7 +121,7 @@ Sends one `LANDING_TARGET` per call, in any mode; ArduPilot steers to it while l
 | `info` → `CameraInfo \| None` | source, capture and buffer modes, stream, rotation, calibration; `None` before the first `read()` |
 | `start_recording()`, `stop_recording()` → `dict` | recording by the camera producer; `CameraError` when unreachable or refused |
 
-`Frame`: numpy `image`; `format` `NV12`, `GRAY8` or `BGR`; `width`, `height`, `seq`; `stamp` as `Stamp`; `gray()` and `bgr()`, which need OpenCV. Buffer layout: [rpanion-vision](vision-buffer.md).
+`Frame`: numpy `image`; `format` `NV12`, `GRAY8` or `BGR`; `width`, `height`, `seq`; `stamp` as `Stamp`; `gray()` and `bgr()`, which need OpenCV. Buffer layout: [rpanion_vision](vision-buffer.md).
 
 ## Types
 
@@ -142,5 +142,5 @@ Sends one `LANDING_TARGET` per call, in any mode; ArduPilot steers to it while l
 - Autopilot: heartbeat from component 1 with `autopilot != INVALID`; multicopters only.
 - `pose_at`: linear interpolation of position, spherical of attitude; autopilot time converted to the Pi clock, history cleared on autopilot restart.
 - Dependencies: `python3-numpy`, `python3-yaml` for calibration, `python3-opencv` for `gray()`, `bgr()` and `landing_target_pixel` only, pymavlink from the `.deb`.
-- From a repository checkout: `export PYTHONPATH=packages/rpanion-drone/src:packages/rpanion-vision/src`.
+- From a repository checkout: `export PYTHONPATH=python/lib`.
 - Tests: `npm run testpython`, with a fake autopilot over UDP.

@@ -65,7 +65,7 @@ deploy/check_system.sh
 ```
 
 Run as `pi`. It checks services, the web UI, mavlink-routerd and the flight controller heartbeat,
-GStreamer elements, camera, Python and Node modules, log conversion, network profiles, VPN tools, terminal
+GStreamer elements, camera, Python and Node modules, the `python/lib` import path, log conversion, network profiles, VPN tools, terminal
 and sudoers, and runs the Python tests of the checkout, which take several minutes. Each check prints `PASS`, `FAIL`
 or `SKIP`; the exit code is 1 on any `FAIL`. `SKIP` is used when a feature is not configured, for example
 no flight controller set up or its serial device not connected, video streaming off, or no source checkout.
