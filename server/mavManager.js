@@ -35,7 +35,9 @@ class mavManager {
     this.statusText = ''
     this.statusArmed = 0
     this.seq = 0
-    
+    this.rtcmDropped = 0
+    this.rtcmDropWarnTime = 0
+
     // Track when this manager started for uptime calculation
     this.startTime = Date.now()
 
@@ -390,8 +392,14 @@ class mavManager {
     flags |= (seq & 0x1F) << 3
 
     if (gpmessage.length > 4 * 180) {
-      // can't send this with GPS_RTCM_DATA
-      return
+      // GPS_RTCM_DATA limit: 4 fragments of 180 bytes
+      this.rtcmDropped++
+      const now = Date.now()
+      if (this.rtcmDropWarnTime === 0 || now - this.rtcmDropWarnTime >= 10000) {
+        console.log('[NTRIP] RTCM block of ' + gpmessage.length + ' bytes dropped, over 720 bytes (' + this.rtcmDropped + ' dropped in total)')
+        this.rtcmDropWarnTime = now
+      }
+      return false
     }
     // send data in 180 byte parts
     let buf = Buffer.from(gpmessage)
@@ -418,6 +426,7 @@ class mavManager {
       msg.data = msgset[i]
       this.sendData(msg)
     }
+    return true
   }
 
   autopilotFromID () {
