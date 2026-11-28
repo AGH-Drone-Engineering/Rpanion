@@ -21,7 +21,7 @@ make_tree() {
     mkdir -p "$R"/etc/{skel,ssh,NetworkManager/system-connections,default,systemd/system/ssh.service.d,wireguard} \
         "$R"/etc/rpanion-server/config/ssh "$R"/etc/rpanion-server/logs/{telemetry,bin,kmz,terminal,media/sub} \
         "$R"/home/pi/{.claude,.vscode-server/bin,.ssh,Rpanion-server} "$R"/root/{.cache,.ssh,.local/share/nano} \
-        "$R"/var/lib/{zerotier-one/networks.d,cloud/instances/old,dbus,systemd,NetworkManager,apt/lists/partial} \
+        "$R"/var/lib/{zerotier-one/networks.d,zerotier-one/peers.d,cloud/instances/old,dbus,systemd,NetworkManager,apt/lists/partial} \
         "$R"/var/log/{journal/0123abcd,apt} "$R"/var/cache/apt/archives/partial "$R"/var/tmp/stale \
         "$R"/usr/lib/rpi-swap/bin "$R"/usr/share/rpanion-server/app/config "$B"
 
@@ -77,6 +77,9 @@ make_tree() {
     echo stock > "$R/root/.bashrc"
 
     for f in identity.public identity.secret authtoken.secret metricstoken.secret planet; do echo "$f" > "$R/var/lib/zerotier-one/$f"; done
+    echo network > "$R/var/lib/zerotier-one/networks.d/0123456789abcdef.conf"
+    echo local > "$R/var/lib/zerotier-one/networks.d/0123456789abcdef.local.conf"
+    echo peer > "$R/var/lib/zerotier-one/peers.d/0123456789.peer"
     echo inst > "$R/var/lib/cloud/instances/old/x"
     echo log > "$R/var/log/cloud-init.log"
     echo log > "$R/var/log/cloud-init-output.log"
@@ -150,6 +153,9 @@ gone "zerotier identity.public removed" "$R/var/lib/zerotier-one/identity.public
 gone "zerotier authtoken removed" "$R/var/lib/zerotier-one/authtoken.secret"
 gone "zerotier metricstoken removed" "$R/var/lib/zerotier-one/metricstoken.secret"
 kept "zerotier planet kept" "$R/var/lib/zerotier-one/planet"
+check "zerotier networks.d emptied" "$(find "$R/var/lib/zerotier-one/networks.d" -mindepth 1 | wc -l)" 0
+check "zerotier peers.d emptied" "$(find "$R/var/lib/zerotier-one/peers.d" -mindepth 1 | wc -l)" 0
+kept "zerotier networks.d kept" "$R/var/lib/zerotier-one/networks.d"
 
 C="$R/etc/rpanion-server/config"
 check "user.json factory" "$(grep -o '"username": "[a-z]*"\|"passwordhash": "[^"]*"' "$C/user.json" | tr '\n' ' ')" \

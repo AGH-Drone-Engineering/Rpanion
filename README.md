@@ -83,8 +83,8 @@ is the easiest way to get started. The packages are available from the "Releases
 
 ### Disk Images
 
-There are full disk images with a pre-configured Wifi hotspot for the Raspberry Pi. These
-are on the "releases" page
+Disk images for the Raspberry Pi 5 and CM5, with the Wi-Fi access point and default users set up, are on the
+"Releases" page. This is the recommended install for these boards. How the images are made: [docs/releasing.md](docs/releasing.md).
 
 ### Installation from deb package
 
@@ -93,11 +93,11 @@ This method installs rpanion-server (and pre-requisities) on an existing system.
 First install the required packages:
 
 ```
-sudo apt install -y gstreamer1.0-plugins-good libgstrtspserver-1.0-0 gir1.2-gst-rtsp-server-1.0 
-sudo apt install -y gstreamer1.0-plugins-base-apps gstreamer1.0-plugins-ugly gstreamer1.0-plugins-bad
-sudo apt install -y network-manager python3 python3-gst-1.0 python3-pip dnsmasq git jq iw avahi-daemon
-sudo apt install -y python3-lxml python3-numpy gpsbabel zip python3-dev gstreamer1.0-x ppp python3-venv
-sudo apt install -y python3-opencv v4l-utils python3-setuptools tmux
+sudo apt install -y gstreamer1.0-plugins-good libgstrtspserver-1.0-0 gir1.2-gst-rtsp-server-1.0
+sudo apt install -y gstreamer1.0-plugins-base-apps gstreamer1.0-plugins-ugly gstreamer1.0-plugins-bad gstreamer1.0-libav
+sudo apt install -y network-manager python3 python3-gst-1.0 python3-pip dnsmasq iw avahi-daemon
+sudo apt install -y python3-lxml python3-numpy gpsbabel zip gstreamer1.0-x ppp python3-venv
+sudo apt install -y python3-opencv python3-yaml v4l-utils python3-setuptools python3-wheel tmux
 ```
 
 If running on RasPiOS, install the libcamera drivers:
@@ -194,7 +194,7 @@ Linux and is compiled by ``npm install``, which needs ``g++``, ``make`` and ``py
 
 ## Packaging
 
-To produce a deb package, run ``npm run build && npm run package``.
+Build the deb package with ``deploy/build_deb.sh``, see [docs/releasing.md](docs/releasing.md#building-the-deb).
 
 ## Default username and password
 
@@ -239,7 +239,7 @@ by mDNS to ``rpanion.local`` and ``rpanion-2.local`` in start-up order. Configur
 
 The settings are applied by ``/usr/local/sbin/rpanion-system``, installed by the .deb package and by
 ``deploy/configure_system.sh``. ``deploy/configure_system.sh`` also installs an ``ssh.service`` drop-in that
-generates missing SSH host keys; ``deploy/clean_image.sh`` (run by ``deploy/create_image.sh``) removes the
+generates missing SSH host keys; ``deploy/clean_image.sh`` (run by the image scripts, see [docs/releasing.md](docs/releasing.md)) removes the
 host keys from the image only when the drop-in is present. If the Web GUI is not reachable, the name and password can be changed
 on the SD card before the first boot by editing ``user-data`` on the boot partition (``hostname:`` and ``user:``).
 
@@ -355,8 +355,5 @@ Then update the changelog.md and amend this to the commit.
 
 Then "git push --tags" to create the release PR.
 
-To produce a disk image from a SD card, insert the card and run ``./deploy/create_image.sh``.
-It copies the card and runs ``deploy/clean_image.sh`` on the copy: personal data, Wi-Fi client profiles,
-logs and per-device keys are removed and the defaults listed in "Device name and SSH password" are set.
-The card itself is not changed.
+Building the deb, updating the master device and making disk images: [docs/releasing.md](docs/releasing.md).
 
