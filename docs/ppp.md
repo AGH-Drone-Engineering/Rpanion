@@ -8,7 +8,7 @@ Not tested in this fork.
 
 | Control | Default | Notes |
 | --- | --- | --- |
-| **UART Port** | first detected serial device | list of detected serial devices |
+| **UART Port** | first detected serial device | list of detected serial devices; a saved port that is not connected is listed as `<port> (not connected)` |
 | **Baudrate** | 921600 | 115200, 230400, 460800, 921600, 1.5 MBaud, 2 MBaud, 12.5 MBaud |
 | **Local IP Address** | `192.168.144.14` | address of this device on `ppp0` |
 | **Remote IP Address** | `192.168.144.15` | address of the flight controller |
@@ -28,6 +28,7 @@ Settings are stored in `/etc/rpanion-server/config/settings.json` as `ppp.uart`,
 | --- | --- |
 | **Enable** | port and address checks, then `pppd` starts; PPP is saved as enabled |
 | Server start / boot with PPP enabled | starts after serial device detection |
+| Saved port missing at server start | PPP stays enabled; the ports are scanned again every 5 s and PPP starts when the port appears |
 | `pppd` exits unexpectedly | restart after 5 s |
 | Conflict check cannot run | retry after 5 s |
 | Port or address conflict at boot | PPP is switched off and saved as disabled |
@@ -64,7 +65,7 @@ Shown on the PPP page and on the Overview page, updated through the web socket.
 
 | Symptom | Check |
 | --- | --- |
-| `Invalid device selected` | port disappeared; reload the page and select a listed port |
+| `Invalid device selected` | port not connected; connect it and reload the page, or select a listed port |
 | Port conflict message | stop telemetry on that port on the Flight Controller page, or use another port |
 | Connected, no data transfer | flight controller PPP setup, baud rate, RTS/CTS wiring, swapped addresses |
 | PPP off after reboot | a conflict at boot disabled it; see the log below |

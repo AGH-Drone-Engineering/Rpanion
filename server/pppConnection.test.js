@@ -382,4 +382,55 @@ describe('PPPConnection', function() {
       assert.deepStrictEqual(pppConnection.getActiveEndpoints(), { localIP: '192.168.144.14', remoteIP: '192.168.144.15' });
     });
   });
+
+  describe('saved settings retention', function() {
+    function withDevices(ppp, list) {
+      ppp.getDevices = (cb) => { ppp.serialDevices = list.slice(); cb(null, ppp.serialDevices); };
+    }
+
+    it('shows the saved device when it is not connected and keeps it saved', function(done) {
+      withDevices(pppConnection, [{ value: 'usb-Other-if00', path: '/dev/ttyACM0', label: 'Other (/dev/ttyACM0)' }]);
+      pppConnection.getPPPSettings((err, state) => {
+        assert.strictEqual(err, null);
+        assert.strictEqual(state.selDevice, '/dev/ttyUSB0');
+        const entry = state.serialDevices.find((d) => d.value === '/dev/ttyUSB0');
+        assert.ok(entry);
+        assert.match(entry.label, /not connected/);
+        assert.strictEqual(pppConnection.device, '/dev/ttyUSB0');
+        pppConnection.setSettings();
+        assert.ok(mockSettings.setValue.calledWith('ppp.uart', '/dev/ttyUSB0'));
+        assert.ok(!mockSettings.setValue.calledWith('ppp.uart', 'usb-Other-if00'));
+        done();
+      });
+    });
+
+    it('returns the saved settings when no serial device is detected', function(done) {
+      withDevices(pppConnection, []);
+      pppConnection.getPPPSettings((err, state) => {
+        assert.strictEqual(err, null);
+        assert.strictEqual(state.selDevice, '/dev/ttyUSB0');
+        assert.strictEqual(state.serialDevices.length, 1);
+        done();
+      });
+    });
+
+    it('autostart keeps PPP enabled while the saved device is missing and starts when it appears', function() {
+      const clock = sinon.useFakeTimers();
+      const ppp = new PPPConnection(mockSettings);
+      ppp.device = 'usb-FC-if00';
+      ppp.wantEnabled = true;
+      withDevices(ppp, []);
+      const launch = sinon.stub(ppp, 'launchPPP').callsFake((dev, path, baud, l, r, cb) => cb(null, {}));
+      ppp.attemptAutoStart();
+      assert.strictEqual(ppp.wantEnabled, true);
+      assert.ok(!mockSettings.setValue.calledWith('ppp.enabled', false));
+      clock.tick(5000);
+      assert.ok(launch.notCalled);
+      withDevices(ppp, [{ value: 'usb-FC-if00', path: '/dev/ttyACM1', label: 'FC (/dev/ttyACM1)' }]);
+      clock.tick(5000);
+      assert.ok(launch.calledOnce);
+      assert.strictEqual(launch.firstCall.args[1], '/dev/ttyACM1');
+      clock.restore();
+    });
+  });
 });

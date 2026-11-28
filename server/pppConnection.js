@@ -71,6 +71,9 @@ class PPPConnection {
             } else if (err.retryable) {
                 console.error('PPP start check failed, retrying in 5 seconds: ' + err.message);
                 this.scheduleAutoStart(5000);
+            } else if (err.deviceMissing) {
+                console.log('PPP device ' + this.device + ' not found, retrying in 5 seconds');
+                this.scheduleAutoStart(5000, true);
             } else {
                 console.error('Error starting PPP connection: ' + err.message);
                 this.isConnected = false;
@@ -80,9 +83,15 @@ class PPPConnection {
         });
     }
 
-    scheduleAutoStart(delayMs) {
+    scheduleAutoStart(delayMs, rescan = false) {
         clearTimeout(this.retryTimer);
-        this.retryTimer = setTimeout(() => this.attemptAutoStart(), delayMs);
+        this.retryTimer = setTimeout(() => {
+            if (rescan) {
+                this.getDevices(() => this.attemptAutoStart());
+            } else {
+                this.attemptAutoStart();
+            }
+        }, delayMs);
     }
 
     currentState() {
@@ -171,7 +180,9 @@ class PPPConnection {
         //ensure device string is valid in the serialdevices list
         const devicePath = getSerialPathFromValue(device, this.serialDevices);
         if (!devicePath) {
-            return callback(new Error('Invalid device selected'), this.currentState());
+            const err = new Error('Invalid device selected');
+            err.deviceMissing = true;
+            return callback(err, this.currentState());
         }
 
         if (!this.startGuard) {
@@ -345,13 +356,12 @@ class PPPConnection {
             if (!this.device && this.serialDevices.length > 0) {
                 this.device = this.serialDevices[0].value;
             }
-            
-            // if this.device is not in the list, set it to first available device
-            if (this.device && !this.serialDevices.some(d => d.value === this.device)) {
-                this.device = this.serialDevices[0].value;
+
+            const serialDevices = this.serialDevices.slice();
+            if (this.device && !serialDevices.some(d => d.value === this.device)) {
+                serialDevices.push({ value: this.device, label: this.device + ' (not connected)', path: null });
             }
-            
-            // Always return callback
+
             return callback(null, {
                 selDevice: this.device,
                 selBaudRate: this.baudRate,
@@ -359,7 +369,7 @@ class PPPConnection {
                 remoteIP: this.remoteIP,
                 enabled: this.wantEnabled,
                 baudRates: this.baudRates,
-                serialDevices: this.serialDevices,
+                serialDevices,
             });
         });
     }
