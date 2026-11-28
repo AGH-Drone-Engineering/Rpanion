@@ -20,7 +20,7 @@ export function cameraState (status) {
 export function logConversionState (status) {
   const s = status || ''
   if (s === '' || s === 'Disabled') return 'off'
-  if (s === 'Running' || s === 'Success') return 'ok'
+  if (s === 'Running' || s.startsWith('Success')) return 'ok'
   if (s.startsWith('Error')) return 'error'
   return 'warn'
 }

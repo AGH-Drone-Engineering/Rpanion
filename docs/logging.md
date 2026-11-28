@@ -45,8 +45,9 @@ The device records flight controller telemetry as `.tlog`, DataFlash logs as `.b
 
 ## KMZ converter
 
-- Every 20 s while enabled: each `.tlog` directly in `telemetry/` without a KMZ is converted with the pymavlink `mavtogpx.py`, `gpsbabel` and `zip`. The intermediate `.gpx` and `.kml` are deleted.
+- Every 20 s while enabled: each `.tlog` directly in `telemetry/` without a KMZ is converted with the pymavlink `mavtogpx.py` and `gpsbabel`, then zipped. The KMZ holds `<tlog name>.tlog.kml`. The intermediate `.gpx` and `.kml` are deleted. A new run does not start while one is running.
 - The newest `.tlog` is skipped as in use, so the KMZ of the last flight appears after the next `.tlog` starts.
+- Status next to the toggle: `Disabled`, `Waiting for run`, `Running`, `Success, last run <HH:MM:SS>` in device time, `Error: <reason>`. A `.tlog` that fails to convert is retried on every run and keeps the status at `Error`.
 
 ## Cloud upload
 

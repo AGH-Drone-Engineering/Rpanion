@@ -306,3 +306,21 @@ describe('LoggerPage view switcher', () => {
     expect(div.querySelector('#serverlog')).not.toBeNull()
   })
 })
+
+describe('LoggerPage KMZ converter status', () => {
+  test('shows each converter state with its status colour', async () => {
+    const div = await renderPage('kmz')
+    const cases = [
+      ['Waiting for run', 'status-warn'],
+      ['Running', 'status-ok'],
+      ['Success, last run 12:34:56', 'status-ok'],
+      ['Error: exit code 1, gpsbabel failed', 'status-error']
+    ]
+    for (const [text, cls] of cases) {
+      act(() => fakes.sockets[0].fire('LogConversionStatus', text))
+      const el = div.querySelector('.status')
+      expect(el.textContent).toBe(text)
+      expect(el.classList.contains(cls)).toBe(true)
+    }
+  })
+})

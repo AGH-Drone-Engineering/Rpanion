@@ -7,7 +7,7 @@ const settings = require('settings-store')
 const logpaths = require('./paths.js')
 const LogConverter = require('./logConverter')
 
-describe('Log converter events', function () {
+describe('Log converter', function () {
   let tmp, savedKmzDir, clock, converter
 
   beforeEach(function () {
@@ -16,6 +16,8 @@ describe('Log converter events', function () {
     logpaths.kmzDir = path.join(tmp, 'kmz')
     fs.mkdirSync(logpaths.kmzDir)
     clock = sinon.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    settings.clear()
+    converter = new LogConverter(settings)
   })
 
   afterEach(function () {
@@ -26,19 +28,26 @@ describe('Log converter events', function () {
     fs.rmSync(tmp, { recursive: true, force: true })
   })
 
-  function run (scriptBody) {
-    const script = path.join(tmp, 'python')
-    fs.writeFileSync(script, scriptBody, { mode: 0o755 })
-    sinon.stub(logpaths, 'getPythonPath').returns(script)
-    settings.clear()
-    converter = new LogConverter(settings)
+  function startInterpreter (interpreter) {
+    sinon.stub(logpaths, 'getPythonPath').returns(interpreter)
     converter.options.doLogConversion = true
-    const types = []
-    converter.eventEmitter.on('logschanged', (t) => types.push(t))
     clock.tick(20000)
     return new Promise((resolve) => {
-      converter.converterPid.on('close', () => setImmediate(() => resolve(types)))
+      converter.converterPid.on('close', () => setImmediate(resolve))
     })
+  }
+
+  function start (scriptBody) {
+    const script = path.join(tmp, 'python')
+    fs.writeFileSync(script, scriptBody, { mode: 0o755 })
+    return startInterpreter(script)
+  }
+
+  async function run (scriptBody) {
+    const types = []
+    converter.eventEmitter.on('logschanged', (t) => types.push(t))
+    await start(scriptBody)
+    return types
   }
 
   it('emits kmz when a run produced files', async function () {
@@ -49,5 +58,39 @@ describe('Log converter events', function () {
   it('stays silent when a run produced nothing', async function () {
     const types = await run('#!/bin/sh\nexit 0\n')
     assert.deepEqual(types, [])
+  })
+
+  it('status is Disabled when conversion is off', function () {
+    assert.equal(converter.conStatusLogStr(), 'Disabled')
+  })
+
+  it('status is Waiting for run before the first run', function () {
+    converter.options.doLogConversion = true
+    assert.equal(converter.conStatusLogStr(), 'Waiting for run')
+  })
+
+  it('status is Running while the converter runs, then Success with the run time', async function () {
+    const done = start('#!/bin/sh\nsleep 0.3\n')
+    assert.equal(converter.conStatusLogStr(), 'Running')
+    await done
+    assert.match(converter.conStatusLogStr(), /^Success, last run \d\d:\d\d:\d\d$/)
+  })
+
+  it('status is Error after a non-zero exit', async function () {
+    await start('#!/bin/sh\necho "conversion failed" >&2\nexit 3\n')
+    assert.equal(converter.conStatusLogStr(), 'Error: exit code 3, conversion failed')
+  })
+
+  it('status is Error when the converter cannot be started', async function () {
+    await startInterpreter(path.join(tmp, 'missing'))
+    assert.equal(converter.conStatusLogStr(), 'Error: ENOENT')
+  })
+
+  it('does not start a new run while one is running', async function () {
+    const done = start('#!/bin/sh\nsleep 0.3\n')
+    const first = converter.converterPid
+    clock.tick(20000)
+    assert.strictEqual(converter.converterPid, first)
+    await done
   })
 })

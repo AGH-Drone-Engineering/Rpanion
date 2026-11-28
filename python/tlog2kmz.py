@@ -12,27 +12,15 @@ import shutil
 import subprocess
 import sys
 import timeit
+import zipfile
 from datetime import datetime
 import argparse
 
-def cmd_as_shell(cmd):
-    return (" ".join(['"%s"' % x for x in cmd]))
 
-
-def run_cmd(cmd, directory=".", show=True, output=False, checkfail=True):
-    """Run a shell command."""
-    shell = False
-    if not isinstance(cmd, list):
-        cmd = [cmd]
-        shell = True
-    if show:
-        print("Running: (%s) in (%s)" % (cmd_as_shell(cmd), directory,))
-    if output:
-        return subprocess.Popen(cmd, shell=shell, stdout=subprocess.PIPE, cwd=directory).communicate()[0]
-    elif checkfail:
-        return subprocess.check_call(cmd, shell=shell, cwd=directory)
-    else:
-        return subprocess.call(cmd, shell=shell, cwd=directory)
+def run_cmd(cmd):
+    """Run a command given as an argument list."""
+    print("Running: %s" % " ".join('"%s"' % x for x in cmd))
+    subprocess.check_call(cmd)
 
 
 def mavtogpx_filepath():
@@ -48,8 +36,42 @@ def mavtogpx_filepath():
     raise FileNotFoundError("mavtogpx.py not found. Install pymavlink: pip install pymavlink")
 
 
+def remove(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def convert_tlog(m, kmzdir):
+    """Convert one tlog to <kmzdir>/<tlog name>.kmz. Returns an error string or None."""
+    name = os.path.basename(m)
+    gpx = m + '.gpx'
+    kml = m + '.kml'
+    kmz = os.path.join(kmzdir, name + '.kmz')
+    part = kmz + '.part'
+    step = 'mavtogpx'
+    try:
+        run_cmd([sys.executable, mavtogpx_filepath(), m])
+        step = 'gpsbabel'
+        run_cmd(['gpsbabel', '-i', 'gpx', '-f', gpx,
+                 '-o', 'kml,units=m,floating=1,extrude=1', '-F', kml])
+        step = 'zip'
+        with zipfile.ZipFile(part, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.write(kml, arcname=name + '.kml')
+        os.replace(part, kmz)
+        return None
+    except subprocess.CalledProcessError as e:
+        return "{}: {} exit code {}".format(name, step, e.returncode)
+    except OSError as e:
+        return "{}: {} {}".format(name, step, e.strerror or e)
+    finally:
+        for path in (gpx, kml, part):
+            remove(path)
+
+
 def convert_tlog_files(folder, kmzdir):
-    """Convert any tlog files to GPX,  KML, KMZ and PNG."""
+    """Convert any finished tlog files to KMZ."""
     mavlog = glob.glob(os.path.join(folder, "*.tlog"))
     if not mavlog:
         return True
@@ -66,39 +88,20 @@ def convert_tlog_files(folder, kmzdir):
 
         # Do not reprocess a TLOG
         if os.path.basename(m) + '.kmz' in kmz_names:
-            # print("[tlog2kmz.py] KMZ file for {file} already exists, ignoring".format(file=m))
             continue
 
-        try:
-            run_cmd([sys.executable, mavtogpx_filepath(), m], show=True)
-            gpx = m + '.gpx'
-            kml = m + '.kml'    
-            run_cmd('gpsbabel -i gpx -f %s '
-                        '-o kml,units=m,floating=1,extrude=1 -F %s' %
-                        (gpx, kml))
-        except subprocess.CalledProcessError:
-            passed = False
-
-        try:
-            run_cmd('zip %s.kmz %s.kml' % (m, m))
-            run_cmd('mv {0}.kmz '.format(m) + kmzdir)
-        except subprocess.CalledProcessError:
+        error = convert_tlog(m, kmzdir)
+        if error:
+            print("[tlog2kmz.py] " + error, file=sys.stderr)
             passed = False
 
         # TO DO: enable PNG files from missions:
         # this command runs quite well but needs MAVProxy as a module. May some conversation necessary.
         # run_cmd("../MAVProxy/MAVProxy/tools/mavflightview.py --imagefile=%s.png %s" % (m, m))
-
-        # clean up
-        try:
-            run_cmd('rm %s.kml' % (m))
-            run_cmd('rm %s.gpx' % (m))
-        except subprocess.CalledProcessError:
-            pass
     return passed
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description='Convert tlog files to KMZ format')
     parser.add_argument('folder', help='folder containing tlog files')
     parser.add_argument('kmzdir', help='folder for the converted kmz files')
@@ -110,3 +113,8 @@ if __name__ == "__main__":
     run_result = convert_tlog_files(args.folder, args.kmzdir)
 
     print("[tlog2kmz.py] Passed = {passed} | Time = {time} seconds | now = {now}".format(passed=run_result, time=(timeit.default_timer() - starttime), now=(datetime.now())))
+    sys.exit(0 if run_result else 1)
+
+
+if __name__ == "__main__":
+    main()
