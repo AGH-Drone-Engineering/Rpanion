@@ -104,7 +104,7 @@ else
     warn "Run deploy/configure_system.sh on the source card to fix."
 fi
 rm_f "$ROOT/var/lib/zerotier-one/identity.public" "$ROOT/var/lib/zerotier-one/identity.secret" \
-    "$ROOT/var/lib/zerotier-one/authtoken.secret"
+    "$ROOT/var/lib/zerotier-one/authtoken.secret" "$ROOT/var/lib/zerotier-one/metricstoken.secret"
 
 ## Hostname
 put "$ROOT/etc/hostname" "$HOSTNAME_DEFAULT"$'\n'
@@ -122,6 +122,11 @@ writable "$SHADOW"
 grep -q '^pi:' "$SHADOW" || die "no pi entry in etc/shadow"
 awk -F: -v OFS=: -v h="$PI_HASH" '$1=="pi" {$2=h} {print}' "$SHADOW" > "$WORK/shadow"
 cat "$WORK/shadow" > "$SHADOW"
+## Backup copy written by shadow tools
+if [ -f "$ROOT/etc/shadow-" ]; then
+    writable "$ROOT/etc/shadow-"
+    cat "$WORK/shadow" > "$ROOT/etc/shadow-"
+fi
 
 ## Home of pi: skel only
 PI_IDS=$(ids_of pi)

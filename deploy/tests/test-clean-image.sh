@@ -27,6 +27,7 @@ make_tree() {
 
     printf 'root:x:0:0:root:/root:/bin/bash\npi:x:1000:1000:,,,:/home/pi:/bin/bash\nrpanion:x:999:988::/nonexistent:/usr/sbin/nologin\n' > "$R/etc/passwd"
     printf 'root:*:20000:0:99999:7:::\npi:%s:20100:0:99999:7:::\nrpanion:!:20000::::::\n' "$OLD_HASH" > "$R/etc/shadow"
+    cp "$R/etc/shadow" "$R/etc/shadow-"
     echo master > "$R/etc/hostname"
     printf '127.0.0.1\tlocalhost\n127.0.1.1 master master\n' > "$R/etc/hosts"
     echo 0123abcd > "$R/etc/machine-id"
@@ -75,7 +76,7 @@ make_tree() {
     : > "$R/root/.ssh/authorized_keys"
     echo stock > "$R/root/.bashrc"
 
-    for f in identity.public identity.secret authtoken.secret planet; do echo "$f" > "$R/var/lib/zerotier-one/$f"; done
+    for f in identity.public identity.secret authtoken.secret metricstoken.secret planet; do echo "$f" > "$R/var/lib/zerotier-one/$f"; done
     echo inst > "$R/var/lib/cloud/instances/old/x"
     echo log > "$R/var/log/cloud-init.log"
     echo log > "$R/var/log/cloud-init-output.log"
@@ -128,6 +129,7 @@ PI_HASH=$(echo "$PI_LINE" | cut -d: -f2)
 SALT=$(echo "$PI_HASH" | cut -d'$' -f3)
 check "shadow pi hash verifies 'raspberry'" "$(openssl passwd -6 -salt "$SALT" raspberry)" "$PI_HASH"
 check "shadow pi other fields kept" "$(echo "$PI_LINE" | cut -d: -f3-)" "20100:0:99999:7:::"
+check "shadow- matches shadow" "$(cat "$R/etc/shadow-")" "$(cat "$R/etc/shadow")"
 check "shadow root line kept" "$(grep '^root:' "$R/etc/shadow")" "root:*:20000:0:99999:7:::"
 
 check "home reset to skel" "$(cd "$R/home/pi" && find . -mindepth 1 | sort | tr '\n' ' ')" "./.bashrc ./.profile "
@@ -146,6 +148,7 @@ gone "ssh host keys removed" "$R/etc/ssh/ssh_host_ed25519_key"
 gone "zerotier identity.secret removed" "$R/var/lib/zerotier-one/identity.secret"
 gone "zerotier identity.public removed" "$R/var/lib/zerotier-one/identity.public"
 gone "zerotier authtoken removed" "$R/var/lib/zerotier-one/authtoken.secret"
+gone "zerotier metricstoken removed" "$R/var/lib/zerotier-one/metricstoken.secret"
 kept "zerotier planet kept" "$R/var/lib/zerotier-one/planet"
 
 C="$R/etc/rpanion-server/config"
