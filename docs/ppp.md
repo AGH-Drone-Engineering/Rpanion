@@ -2,6 +2,8 @@
 
 The **PPP** page in the More menu runs `pppd` on a serial port to create an ArduPilot PPP IP link to the flight controller. The link appears as interface `ppp0` with a fixed local and remote address.
 
+Not tested in this fork.
+
 ## Settings
 
 | Control | Default | Notes |

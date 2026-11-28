@@ -28,6 +28,7 @@ Fork of [stephendade/Rpanion-server](https://github.com/stephendade/Rpanion-serv
 - Access point fallback: no client network for 20 s → access point on; a known network back in range → client again.
 - Ethernet: DHCP client to a router; without an answer within 5 s, DHCP server at 10.0.3.1 for a direct laptop cable.
 - Static IP aliases on Ethernet for payloads; list of access point clients.
+- Ad-hoc Wi-Fi page: not tested in this fork, Enable currently fails.
 
 **[Camera and video](docs/video.md)**
 - One CSI, USB or RTSP camera, one pipeline split into outputs:
@@ -73,7 +74,7 @@ with Drone() as d:
 
 **[NTRIP](docs/ntrip.md)**: RTK corrections from an NTRIP caster sent to the FC.
 
-**[PPP](docs/ppp.md)**: IP link to the FC over a UART (ArduPilot PPP).
+**[PPP](docs/ppp.md)**: IP link to the FC over a UART for ArduPilot PPP. Not tested in this fork.
 
 ## Install, build, release
 

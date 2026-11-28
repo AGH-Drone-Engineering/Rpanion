@@ -105,6 +105,8 @@ Extra IPv4 addresses on the Ethernet port, for example for a camera or payload w
 
 ## Ad-hoc Wi-Fi
 
+Not tested in this fork.
+
 Page **Adhoc Wi-Fi** in the More menu. Fields: Adapter; SSID, letters and digits only; Band, 2.4 GHz only; Channel; Security, None or WEP; Password; IP Address, default `192.168.1.1`, applied as /16; optional Gateway IP Address; **Enable** / **Disable**. While active, the adapter is taken out of NetworkManager, so the AP fallback and client networks are unavailable on it. The setting is re-applied at server start.
 
 Known issue: in this version the server rejects **Enable** with a validation error, so ad-hoc mode cannot be started from the page.
