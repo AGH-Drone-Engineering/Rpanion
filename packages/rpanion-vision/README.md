@@ -6,7 +6,7 @@ Shared-memory frame protocol between Rpanion-server's camera producer
 on first use by `Frame.bgr()` for NV12 and `Frame.gray()` for BGR.
 Requires Python >= 3.11. Rpanion uses the package from the checkout
 (`packages/rpanion-vision/src` on `sys.path`); it is not installed into the venv.
-The pipeline, the Video page and the Node contract are described in
+The pipeline, the Camera page and the Node contract are described in
 [docs/video.md](../../docs/video.md).
 
 ## Reader

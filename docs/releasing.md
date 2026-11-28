@@ -22,7 +22,7 @@ Users install Rpanion-server in one of three ways:
 | --- | --- | --- |
 | Disk image (recommended) | Raspberry Pi 5, CM5 | Complete system: Raspberry Pi OS, Rpanion-server, access point, Ethernet profiles, default users |
 | `.deb` package | An existing Raspberry Pi OS, Debian or Ubuntu system (any arm64 or amd64 board) | Rpanion-server and its package dependencies; system configuration from the `deploy/` scripts is not included |
-| `deploy/` scripts from source | Development, other boards (Jetson, x86, Ubuntu) | Development setup of the repository, see README "Building and Running in development mode" |
+| `deploy/` scripts from source | Development, other boards (Jetson, x86, Ubuntu) | Development setup of the repository, see [development.md](development.md) |
 
 ## Building the .deb
 
@@ -204,4 +204,4 @@ Restore:
 
 - The images are for Raspberry Pi 5 and CM5 only: the master device has only the Pi 5 kernel
   (`kernel_2712.img`); the v8 kernel for Pi 3 and Pi 4 (`kernel8.img`) is removed.
-- Release steps for the repository (version, changelog, tag): README "Releasing".
+- Release steps for the repository (version, changelog, tag): [development.md](development.md#releasing).

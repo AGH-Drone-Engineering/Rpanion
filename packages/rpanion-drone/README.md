@@ -97,7 +97,7 @@ Sends one `LANDING_TARGET` per call, in any mode; ArduPilot steers to it while l
 | `"altitude"` | otherwise | from altitude above home and attitude; `FcError` if either is older than 1 s or the target is not below the drone |
 
 - `"altitude"` assumes the target at home elevation; on a roof or slope pass `distance`.
-- The top of the buffer image must point to the nose (rotation on the Video page).
+- The top of the buffer image must point to the nose (rotation on the Camera page).
 - `PLND_YAW_ALIGN`, `PLND_CAM_POS_*` and `PLND_LAG` are applied by ArduPilot; do not correct for them in the script.
 
 ## Missions
@@ -137,7 +137,7 @@ Sends one `LANDING_TARGET` per call, in any mode; ArduPilot steers to it while l
 
 ## Internals
 
-- `d.fc` connects to the router output `facade` (`udpout:127.0.0.1:14542`, reserved) as 1/192 with a 1 Hz heartbeat; the Flight Controller page shows "Drone facade: Connected (1/192)".
+- `d.fc` connects to the router output `facade` (`udpout:127.0.0.1:14542`, reserved) as 1/192 with a 1 Hz heartbeat; the Flight Controller page shows "Drone-facade: Connected (1/192)".
 - Lock: `flock` on `/run/lock/rpanion-drone-fc.lock`.
 - Autopilot: heartbeat from component 1 with `autopilot != INVALID`; multicopters only.
 - `pose_at`: linear interpolation of position, spherical of attitude; autopilot time converted to the Pi clock, history cleared on autopilot restart.
