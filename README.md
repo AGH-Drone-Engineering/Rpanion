@@ -1,44 +1,42 @@
 # Rpanion-server
 
-Companion-computer software for MAVLink drones (ArduPilot; PX4 for telemetry routing). It runs on the
-drone's onboard computer (Raspberry Pi 5 / CM5) and is configured from a web UI: flight controller telemetry,
-networking, camera streaming and recording, logs, a web terminal and Python scripting of the drone.
+Companion-computer software for MAVLink drones. It runs on the drone's onboard computer and is configured
+from a web UI: flight controller telemetry, networking, camera streaming and recording, logs, a web terminal
+and Python scripting of the drone.
 
 Fork of [stephendade/Rpanion-server](https://github.com/stephendade/Rpanion-server).
 
 ## Quick start
 
-1. Flash the disk image ([installing.md](docs/installing.md)) and boot.
+1. Flash the [disk image](docs/installing.md) and boot.
 2. Connect a laptop:
    - Wi-Fi access point `rpanion`, password `rpanion123` → `http://10.0.2.100:3001`
    - or an Ethernet cable straight to the laptop: with no router on the cable the device becomes a DHCP server
      → `http://10.0.3.1:3001`
    - or both on the same network → `http://rpanion.local:3001`
-3. Log in `admin` / `admin`. SSH: `pi` / `raspberry`. Change both on the **System** page.
-4. **Flight Controller** page: select the serial port, Start Telemetry. A ground station connects to UDP 14550.
+3. Log in `admin` / `admin`. SSH: `pi` / `raspberry`. You can change both on the **System** page.
 
 ## Modules
 
 **[Flight controller](docs/flight-controller.md)**
-- FC over serial (USB or UART) or UDP; MAVLink routing with mavlink-router.
+- FC over USB, UART or UDP; MAVLink routing with mavlink-router.
 - Ground station outputs: UDP server 14550, extra UDP destinations, optional TCP 5760.
 - Optional heartbeat, time sync to the FC, onboard computer status.
 
 **[Network](docs/network.md)**
 - Wi-Fi client networks with priorities.
 - Access point fallback: no client network for 20 s → access point on; a known network back in range → client again.
-- Ethernet: DHCP client to a router, or (no answer in 5 s) DHCP server at 10.0.3.1 for a direct laptop cable.
+- Ethernet: DHCP client to a router; without an answer within 5 s, DHCP server at 10.0.3.1 for a direct laptop cable.
 - Static IP aliases on Ethernet for payloads; list of access point clients.
 
 **[Camera and video](docs/video.md)**
-- One camera (CSI, USB or RTSP source), one pipeline split into four outputs:
-  1. stream to the ground station: RTSP (port 8554) or RTP/UDP, H.264 / H.265;
+- One CSI, USB or RTSP camera, one pipeline split into outputs:
+  1. stream to the ground station: RTSP on port 8554 or RTP/UDP, H.264 / H.265;
   2. MP4 recording;
-  3. shared frame buffer for onboard Python scripts;
-  4. geotagged photos.
+  3. shared frame buffer for onboard Python scripts.
 - Camera page settings: camera mode, frame rate, rotation, stream size, rate, bitrate, codec, timestamp overlay,
   buffer size and pixel format, recording on start.
-- Photos and recording from the UI or the MAVLink camera protocol (ground station buttons).
+- Photos and recording from the UI or the MAVLink camera protocol.
 
 **[Logs and media](docs/logging.md)**
 - Telemetry `.tlog`, DataFlash `.bin` from the FC, KMZ tracks, photos, videos, terminal session logs,
@@ -46,10 +44,10 @@ Fork of [stephendade/Rpanion-server](https://github.com/stephendade/Rpanion-serv
 - **Logs & Media** page: browse, download, delete, logging on/off per type.
 - Cloud upload to a server with rsync over SSH, optionally only while disarmed.
 
-**[Drone scripting (Python)](packages/rpanion-drone/README.md)**
-- `rpanion_drone`: `d.fc` (modes, arm, takeoff, moves, missions, landing target) and `d.camera` (frames, recording)
-  for scripts on the drone. Works with `python3 script.py`, nothing to install.
-- Frame buffer protocol for other readers: [packages/rpanion-vision/README.md](packages/rpanion-vision/README.md).
+**[Drone scripting (Python)](docs/drone-scripting.md)**
+- `rpanion_drone` for scripts on the drone: `d.fc` for modes, arm, takeoff, moves, missions and landing target;
+  `d.camera` for frames and recording.
+- Frame buffer protocol for other readers: [docs/vision-buffer.md](docs/vision-buffer.md).
 
 ```python
 from rpanion_drone import Drone, FlightMode
@@ -64,11 +62,11 @@ with Drone() as d:
 ```
 
 **[Terminal](docs/terminal.md)**
-- Shell as `pi` in the browser, in tabs; programs keep running when the browser is closed.
+- Shell as `pi` in the browser, in tabs; programs keep running when the browser is closed or the session is broken (tmux).
 - Session logs. Memory limits: a program that uses too much memory is stopped before the flight services.
 
 **[System](docs/system.md)**
-- Device name (hostname, `<name>.local`, optionally the access point name), SSH password, web users.
+- Device name for hostname, `<name>.local` and optionally the access point; SSH password; web users.
 - Overview page: FC and camera status, CPU, temperature, memory and disk charts. Reboot, shutdown.
 
 **[VPN](docs/vpn.md)**: ZeroTier networks and WireGuard tunnels.
@@ -79,7 +77,7 @@ with Drone() as d:
 
 ## Install, build, release
 
-- Installing: [docs/installing.md](docs/installing.md) (disk image, `.deb`, supported boards).
+- Installing, supported boards: [docs/installing.md](docs/installing.md).
 - Development, tests: [docs/development.md](docs/development.md).
 - Package, master device, disk images: [docs/releasing.md](docs/releasing.md).
 - Changes: [CHANGELOG.md](CHANGELOG.md).
