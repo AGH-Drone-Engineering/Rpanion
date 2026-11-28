@@ -105,6 +105,9 @@ else
 fi
 rm_f "$ROOT/var/lib/zerotier-one/identity.public" "$ROOT/var/lib/zerotier-one/identity.secret" \
     "$ROOT/var/lib/zerotier-one/authtoken.secret" "$ROOT/var/lib/zerotier-one/metricstoken.secret"
+# Joined ZeroTier networks and cached peers
+empty_dir "$ROOT/var/lib/zerotier-one/networks.d"
+empty_dir "$ROOT/var/lib/zerotier-one/peers.d"
 
 ## Hostname
 put "$ROOT/etc/hostname" "$HOSTNAME_DEFAULT"$'\n'
