@@ -803,6 +803,48 @@ describe('Video Functions', function () {
       })
     })
 
+    it('lists a saved camera that the scan did not find, with its saved mode', function (done) {
+      settings.clear()
+      const vManager = new VideoStream(settings)
+      vManager.videoSettings = VideoStream.normalizeVideoSettings({ device: '/dev/video9', width: 1920, height: 1080, format: 'image/jpeg', fps: 25, bitrate: 3000, rotation: 180 })
+      vManager.execCommand = fakeExec(null, GSTCAPS_JSON, '')
+      vManager.getVideoDevices((err, data) => {
+        assert.equal(err, null)
+        const entry = data.devices.find((d) => d.value === '/dev/video9')
+        assert.ok(entry)
+        assert.match(entry.label, /not connected/)
+        const sel = data.streamingSelection
+        assert.equal(sel.selectedDevice.value, '/dev/video9')
+        assert.equal(sel.selectedCap.value, '1920x1080xjpeg')
+        assert.equal(sel.selectedCap.format, 'image/jpeg')
+        assert.ok(sel.selectedCap.fps.some((f) => f.value === 25))
+        assert.equal(sel.selectedFps, 25)
+        assert.equal(sel.selectedBitrate, 3000)
+        assert.equal(sel.selectedRotation.value, 180)
+        assert.ok(!vManager.devices.some((d) => d.value === '/dev/video9'))
+        done()
+      })
+    })
+
+    it('shows the saved settings after Stop Camera', function (done) {
+      settings.clear()
+      const vManager = new VideoStream(settings)
+      vManager.videoSettings = VideoStream.normalizeVideoSettings({ device: '/base/axi/imx708', width: 1280, height: 720, format: 'video/x-raw', fps: 30, bitrate: 2500, rotation: 90 })
+      vManager.stopCamera(true, () => {
+        assert.equal(settings.value('camera.videoSettings').bitrate, 2500)
+        vManager.execCommand = fakeExec(null, GSTCAPS_JSON, '')
+        vManager.getVideoDevices((err, data) => {
+          assert.equal(err, null)
+          assert.equal(data.active, false)
+          assert.equal(data.streamingSelection.selectedDevice.value, '/base/axi/imx708')
+          assert.equal(data.streamingSelection.selectedCap.value, '1280x720xx-raw')
+          assert.equal(data.streamingSelection.selectedBitrate, 2500)
+          assert.equal(data.streamingSelection.selectedRotation.value, 90)
+          done()
+        })
+      })
+    })
+
     it('returns an error when gstcaps.py exits non-zero', function (done) {
       settings.clear()
       const vManager = new VideoStream(settings)
