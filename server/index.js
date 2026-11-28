@@ -202,8 +202,8 @@ process.once('SIGUSR2', () => {
 ntripClient.eventEmitter.on('rtcmpacket', (msg, seq) => {
   // logManager.writetlog(msg.buf);
   try {
-    if (fcManager.m) {
-      fcManager.m.sendRTCMMessage(msg, seq)
+    if (fcManager.m && fcManager.m.sendRTCMMessage(msg, seq) === false) {
+      ntripClient.rtcmBlockDropped()
     }
   } catch (err) {
     console.log(err)
@@ -822,13 +822,28 @@ app.post('/api/adhocadaptermodify', authenticateToken, [check('settings.isActive
 })
 
 // change ntrip settings
-app.post('/api/ntripmodify', authenticateToken, [check('active').isBoolean(),
-  check('host').isLength({ min: 5 }),
-  check('port').isPort(),
-  check('mountpoint').isLength({ min: 1 }),
-  check('username').isLength({ min: 5 }),
-  check('password').isLength({ min: 5 }),
-  check('useTLS').isBoolean()], function (req, res) {
+// string fields are JSON-encoded by src/ntripcontroller.jsx
+const ntripString = (field, max) => check(field)
+  .customSanitizer((value) => {
+    try {
+      return JSON.parse(value)
+    } catch {
+      return undefined
+    }
+  })
+  .isString().bail()
+  .isLength({ max })
+const ntripEnabling = () => body('active').equals('true')
+// host and mountpoint go into the HTTP request line: printable ASCII, no spaces
+const ntripRequestLine = /^[\x21-\x7e]*$/
+
+app.post('/api/ntripmodify', authenticateToken, [check('active').isBoolean().toBoolean(true),
+  ntripString('host', 253).matches(ntripRequestLine).if(ntripEnabling()).notEmpty(),
+  check('port').if(ntripEnabling()).isInt({ min: 1, max: 65535 }),
+  ntripString('mountpoint', 100).matches(ntripRequestLine).if(ntripEnabling()).notEmpty(),
+  ntripString('username', 256),
+  ntripString('password', 256),
+  check('useTLS').isBoolean().toBoolean(true)], function (req, res) {
   // User wants to start/stop NTRIP
   const errors = validationResult(req)
   if (!errors.isEmpty()) {
@@ -836,8 +851,11 @@ app.post('/api/ntripmodify', authenticateToken, [check('active').isBoolean(),
     return res.status(422).json({ error: JSON.stringify(errors.array()) })
   }
 
-  ntripClient.setSettings(JSON.parse(req.body.host), req.body.port, JSON.parse(req.body.mountpoint), JSON.parse(req.body.username),
-                          JSON.parse(req.body.password), req.body.active, req.body.useTLS)
+  // disabling keeps the stored port if the submitted one is invalid
+  const port = Number(req.body.port)
+  const validPort = Number.isInteger(port) && port >= 0 && port <= 65535
+  ntripClient.setSettings(req.body.host, validPort ? port : ntripClient.options.port, req.body.mountpoint,
+    req.body.username, req.body.password, req.body.active, req.body.useTLS)
   ntripClient.getSettings((host, port, mountpoint, username, password, active, useTLS) => {
     res.setHeader('Content-Type', 'application/json')
     // console.log(JSON.stringify({host: host,  port: port, mountpoint: mountpoint, username: username, password: password}))

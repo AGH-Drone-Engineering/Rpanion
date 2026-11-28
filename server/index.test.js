@@ -313,6 +313,74 @@ describe('Express server', function () {
     });
   });
 
+  // Ntrip.prototype.startStopNTRIP is replaced so no caster connection starts
+  describe('POST /api/ntripmodify', function () {
+    const Ntrip = require('./ntrip');
+    const original = Ntrip.prototype.startStopNTRIP;
+    let saved;
+
+    // string fields are JSON-encoded by src/ntripcontroller.jsx
+    const body = (fields) => {
+      const b = { host: 'caster.example.com', port: 2101, mountpoint: 'MNT', username: '', password: '', useTLS: false, active: true, ...fields };
+      for (const key of ['host', 'mountpoint', 'username', 'password']) {
+        b[key] = JSON.stringify(b[key]);
+      }
+      b.port = JSON.stringify(Number(b.port));
+      return b;
+    };
+
+    before(async function () {
+      saved = (await request('GET', '/api/ntripconfig')).json;
+      Ntrip.prototype.startStopNTRIP = function () {};
+    });
+    after(async function () {
+      await request('POST', '/api/ntripmodify', body({ ...saved, active: false }));
+      Ntrip.prototype.startStopNTRIP = original;
+    });
+
+    it('enables with empty username and password', async function () {
+      const response = await request('POST', '/api/ntripmodify', body({}));
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.json.active, true);
+      assert.equal(response.json.host, 'caster.example.com');
+      assert.equal(response.json.port, 2101);
+      assert.equal(response.json.username, '');
+      assert.equal(response.json.password, '');
+    });
+
+    it('enables with short credentials', async function () {
+      const response = await request('POST', '/api/ntripmodify', body({ host: '1.2.3.4', username: 'a', password: 'b' }));
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.json.username, 'a');
+    });
+
+    it('disables with empty fields', async function () {
+      const response = await request('POST', '/api/ntripmodify', body({ host: '', port: 0, mountpoint: '', active: false }));
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.json.active, false);
+    });
+
+    for (const [name, fields] of [
+      ['empty host', { host: '' }],
+      ['empty mountpoint', { mountpoint: '' }],
+      ['invalid port', { port: 70000 }],
+      ['port 0', { port: 0 }],
+      ['host over 253 characters', { host: 'a'.repeat(254) }],
+      ['host with CRLF', { host: 'caster.example.com\r\nX-Evil: 1' }],
+      ['username over 256 characters', { username: 'u'.repeat(257) }]
+    ]) {
+      it(`rejects enable with ${name}`, async function () {
+        const response = await request('POST', '/api/ntripmodify', body(fields));
+        assert.equal(response.statusCode, 422);
+      });
+    }
+
+    it('rejects a non-JSON string field', async function () {
+      const response = await request('POST', '/api/ntripmodify', { ...body({}), host: 'caster.example.com' });
+      assert.equal(response.statusCode, 422);
+    });
+  });
+
   // Test that login works
   describe('POST /login', function () {
     it('should return a 200 status code', async function () {

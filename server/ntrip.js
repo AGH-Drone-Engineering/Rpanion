@@ -38,6 +38,9 @@ class ntrip {
     // message sequence number
     this.seq = 0
 
+    // RTCM blocks too large for GPS_RTCM_DATA
+    this.rtcmDropped = 0
+
     // load settings
     this.settings = settings
     this.options.host = this.settings.value('ntrip.host', '')
@@ -72,6 +75,7 @@ class ntrip {
       this.client.headers['Ntrip-Version'] = 'Ntrip/2.0'
       this.client.userAgent = 'NTRIP Rpanion-server'
       this.seq = 0
+      this.rtcmDropped = 0
 
       this.client.on('data', (data) => {
         this.errorDescription = "Online"
@@ -169,28 +173,27 @@ class ntrip {
     if (err && typeof err.message === 'string') {
       return `[Error] ${err.message}`;
     }
-    let errString = String(err)
+    const errString = String(err)
 
-    // if we receive an unexpected HTTP header, we can try to parse it to give some hints
+    // caster response text is not passed to the UI
     if (errString.startsWith(UNKOWN_HEADER_ERROR)) {
-        const rest = errString.slice(UNKOWN_HEADER_ERROR.length).trim(); // Remove prefix
-        const m = rest.match(/^HTTP\/\d+\.\d+\s+(\d{3})/); // Match HTTP status line
-        if (m) {
-            const code = Number(m[1]);
-            switch (code) {
-              case 401:
-                console.log("[NTRIP] Identified header as HTTP 401: " + errString);
-                errString = "Unauthorized (401). Incorrect credentials?";
-              case 404:
-                console.log("[NTRIP] Identified header as HTTP 404: " + errString);
-                errString = "Mountpoint not found (404)";
-              default:
-                console.log("[NTRIP] HTTP header indicates failure: " + errString);
-                errString = "Connection failed"  // err comes from a 3rd party server, we should not print it to UI directly, to avoid XSS
-            }
-        }
+      console.log('[NTRIP] Unexpected caster response: ' + JSON.stringify(errString))
+      const rest = errString.slice(UNKOWN_HEADER_ERROR.length).trim()
+      const m = rest.match(/^HTTP\/\d+\.\d+\s+(\d{3})/)
+      switch (m ? Number(m[1]) : 0) {
+        case 401:
+          return 'Unauthorized (401). Incorrect credentials?'
+        case 404:
+          return 'Mountpoint not found (404)'
+        default:
+          return 'Connection failed'
+      }
     }
-    return errString;
+    return errString
+  }
+
+  rtcmBlockDropped () {
+    this.rtcmDropped++
   }
 
   conStatusStr () {
@@ -213,7 +216,11 @@ class ntrip {
       msg = 'Error - unable to connect to NTRIP server'
       // NOTE: this status is not permanent. this.client may retry and eventually emit 'data' Events, or onMavPacket may trigger.
     }
-    return msg + ' | ' + this.errorDescription
+    let detail = this.errorDescription
+    if (this.rtcmDropped > 0) {
+      detail += ', ' + this.rtcmDropped + ' RTCM blocks over 720 bytes dropped'
+    }
+    return msg + ' | ' + detail
   }
 }
 

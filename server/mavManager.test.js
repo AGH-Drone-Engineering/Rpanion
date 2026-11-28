@@ -170,6 +170,35 @@ describe('MAVLink Functions', function () {
     }
   })
 
+  it('#sendRTCMMessage() fragments up to 720 bytes and drops larger blocks', function () {
+    const clock = sinon.useFakeTimers({ now: 100000, toFake: ['Date'] })
+    const log = sinon.stub(console, 'log')
+    const m = new mavManager(2, '127.0.0.1', 15500)
+    try {
+      const sent = []
+      m.sendData = (msg) => sent.push(msg)
+
+      assert.equal(m.sendRTCMMessage(Buffer.alloc(720), 1), true)
+      assert.deepEqual(sent.map((msg) => msg.len), [180, 180, 180, 180])
+      assert.deepEqual(sent.map((msg) => msg.flags), [9, 11, 13, 15])
+
+      sent.length = 0
+      assert.equal(m.sendRTCMMessage(Buffer.alloc(721), 2), false)
+      assert.equal(m.sendRTCMMessage(Buffer.alloc(1000), 3), false)
+      assert.equal(sent.length, 0)
+      const warnings = () => log.args.filter((a) => String(a[0]).includes('RTCM')).length
+      assert.equal(warnings(), 1)
+
+      clock.tick(10000)
+      m.sendRTCMMessage(Buffer.alloc(800), 4)
+      assert.equal(warnings(), 2)
+    } finally {
+      log.restore()
+      clock.restore()
+      m.close()
+    }
+  })
+
   it('#statusTextSend()', function (done) {
     const m = new mavManager(2, '127.0.0.1', 15300)
     const udpStream = udp.createSocket('udp4')
