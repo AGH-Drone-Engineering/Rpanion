@@ -10,6 +10,7 @@ Device-level settings and status: login, the **Overview** dashboard, and the **S
 | SSH | user `pi`, password `raspberry` | System → SSH |
 | Web UI | user `admin`, password `admin` | System → Web UI users |
 | Wi-Fi access point | SSID `rpanion`, password `rpanion123`, device address `10.0.2.100` | [Network page](network.md); SSID also from System → Device |
+| Wi-Fi country | `PL` | `cfg80211.ieee80211_regdom=` in `/boot/firmware/cmdline.txt` |
 | Time zone | `Europe/Warsaw`, used in file names and logs | `sudo timedatectl set-timezone <zone>` |
 
 Change the passwords on first use. If the Web UI is not reachable, the name and the `pi` password can be changed on the SD card before the first boot: edit `hostname:` and `user:` in `user-data` on the boot partition.
@@ -19,6 +20,7 @@ Change the passwords on first use. If the Web UI is not reachable, the name and 
 - The login page shows the device name. A login is valid for 1 h; after that the next page change shows the login page again.
 - Restarting Rpanion-server ends all logins unless `RPANION_SECRET_KEY` is set.
 - Log out: sidebar, or **More** on a phone. Logging out also closes the terminal connections opened with that login.
+- Log and media downloads need the same login: the browser sends the `rpanion_token` cookie set at login, see [logging.md](logging.md#logs--media-page).
 - Access control covers the Web UI and its API only, not the MAVLink or video streams.
 - `DISABLE_AUTH=1` in the environment of the node process, for example in `rpanion-server.service`, turns off the login. The Terminal page then does not work.
 - All requests: at most 120 per minute per client; above that the answer is "Too many requests, please try again later."

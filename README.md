@@ -40,12 +40,12 @@ Fork of [stephendade/Rpanion-server](https://github.com/stephendade/Rpanion-serv
 - Photos and recording from the UI or the MAVLink camera protocol.
 
 **[Logs and media](docs/logging.md)**
-- Telemetry `.tlog`, DataFlash `.bin` from the FC, KMZ tracks, photos, videos, terminal session logs,
-  server log download; all under `/etc/rpanion-server/logs/`.
-- **Logs & Media** page: browse, download, delete, logging on/off per type.
-- Cloud upload to a server with rsync over SSH, optionally only while disarmed.
+- Telemetry `.tlog`, DataFlash `.bin` from the FC, KMZ tracks, photos, videos and terminal session logs
+  under `/etc/rpanion-server/logs/`; server log download.
+- **Logs & Media** page: browse, download, delete, logging on/off per type. Downloads need login.
+- **Cloud Upload** page: rsync over SSH to a server, optionally only while disarmed.
 
-**[Drone scripting (Python)](docs/drone-scripting.md)**
+**[Drone scripting](docs/drone-scripting.md)**
 - `rpanion_drone` for scripts on the drone: `d.fc` for modes, arm, takeoff, moves, missions and landing target;
   `d.camera` for frames and recording.
 - Frame buffer protocol for other readers: [docs/vision-buffer.md](docs/vision-buffer.md).

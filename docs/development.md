@@ -1,7 +1,7 @@
 # Development
 
 Rpanion-server is a Node.js server in `server/` on port 3001, with a React frontend built with Vite in `src/`
-and a Python video pipeline and script libraries in `python/`.
+and Python code in `python/`: the video pipeline `video-server.py` with `pipeline/`, and the libraries `python/lib/rpanion_drone` and `python/lib/rpanion_vision`. Python tests are in `python/tests`, with `drone/` and `vision/` subfolders.
 
 ## Setup
 

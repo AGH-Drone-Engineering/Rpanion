@@ -41,13 +41,13 @@ curl -s https://install.zerotier.com | sudo bash
 sudo apt install -y wireguard wireguard-tools
 ```
 
-Install the package with `apt`; `dpkg -i` does not install the dependencies:
+Install the package with `apt`, which also installs the dependencies:
 
 ```
 sudo apt install ./rpanion-server_<version>_<arch>.deb
 ```
 
-The web UI is then at `http://<device IP>:3001`. The package does not create the access point, Ethernet
+The web UI is then at `http://<device IP>:3001`; login `admin` / `admin`. The package does not create the access point, Ethernet
 profiles, memory limits or the terminal service; the board's `deploy/` script, for example `deploy/RasPi3-4-5-deploy.sh`, does.
 
 ## Supported boards
@@ -68,7 +68,6 @@ The disk image is built and tested on Raspberry Pi 5 / CM5 only. Upstream Rpanio
 - Pi 3B+ UART issues: https://github.com/stephendade/Rpanion-server/issues/215#issuecomment-2049058406
 - CM4: poor access point range with the internal antenna, use an external one; CSI cameras are not autodetected,
   see the [forum thread](https://forums.raspberrypi.com/viewtopic.php?t=352540).
-- Raspberry Pi OS Buster or older: the [`gst-rpicamsrc`](https://github.com/thaytan/gst-rpicamsrc) element must be installed.
 
 ### Le Potato notes
 

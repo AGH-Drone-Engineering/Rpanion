@@ -49,7 +49,7 @@ The system profiles `WiFiAP`, `Ethernet-Client` and `Ethernet-Server` cannot be 
 - **Deactivate** also turns autoconnect off for that profile; the AP fallback follows after 20 s.
 - Edit form: IP Address Type with DHCP Client, Static IP or DHCP Server; SSID Name; Security; Password; Priority.
 
-## Access point fallback (watchdog)
+## Access point fallback
 
 `rpanion-wifi-watchdog.service` runs `/usr/local/bin/rpanion-wifi-watchdog.sh`, which checks `wlan0` every 10 s.
 

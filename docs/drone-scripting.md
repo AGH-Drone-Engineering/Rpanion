@@ -41,7 +41,7 @@ with Drone(calibration="cam.yaml") as d:
 
 | Member | Description |
 |---|---|
-| `Drone(calibration=None, *, fc_url, fc_lock_path, vision_path, vision_ctl_path)` | `calibration`: OpenCV or ROS `camera_info` YAML camera calibration file. Other arguments are for tests. Context manager. |
+| `Drone(calibration=None, *, fc_url, fc_lock_path, vision_path, vision_ctl_path)` | `calibration`: camera calibration file, OpenCV FileStorage or `camera_info` YAML. Other arguments are for tests. Context manager. |
 | `d.fc` → `FlightController` | opened on first access, takes the lock |
 | `d.camera` → `Camera` | opened on first access |
 | `d.landing_target_pixel(u, v, distance=None)` → `str` | see [Precision landing](#precision-landing) |
@@ -142,5 +142,5 @@ Sends one `LANDING_TARGET` per call, in any mode; ArduPilot steers to it while l
 - Autopilot: heartbeat from component 1 with `autopilot != INVALID`; multicopters only.
 - `pose_at`: linear interpolation of position, spherical of attitude; autopilot time converted to the Pi clock, history cleared on autopilot restart.
 - Dependencies: `python3-numpy`, `python3-yaml` for calibration, `python3-opencv` for `gray()`, `bgr()` and `landing_target_pixel` only, pymavlink from the `.deb`.
-- From a repository checkout: `export PYTHONPATH=python/lib`.
+- Import path: the .deb installs `/usr/lib/python3/dist-packages/rpanion.pth`, which adds `/usr/share/rpanion-server/app/python/lib` to the system `python3`. From a repository checkout: `export PYTHONPATH=python/lib`.
 - Tests: `npm run testpython`, with a fake autopilot over UDP.

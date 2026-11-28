@@ -263,16 +263,6 @@ Backend and page use the same rules:
 
 A frame ring in `/dev/shm/rpanion-vision` plus a control socket `/dev/shm/rpanion-vision.ctl`, both in group `video` with modes `0640` and `0660`. `python/lib/rpanion_vision` implements both sides; [vision-buffer.md](vision-buffer.md) holds the byte layout and the Python API.
 
-Why shared memory: measured on a CM5 with a synthetic 30 fps source, one repetition of 20 s each.
-
-| Variant | Size | Receivers | CPU total [ms/frame] | Latency p50 | Loss |
-|---|---|---|---|---|---|
-| shared-memory ring | 640x360 | 1 / 3 | 20.5 / 21.1 | 15 ms | 0 % |
-| local RTSP receive | 640x360 | 1 | 68.7 | 107 ms | 0.2 % |
-| shared-memory ring | 1080p | 3 | 30.2 | 17 ms | 0 % |
-
-With no reader the producer used 11 % CPU instead of 49–64 %.
-
 Behaviour:
 
 - 3 slots, one writer; each slot has its own seqlock version counter and a torn read is retried;
@@ -409,7 +399,7 @@ One process serves the stream, the recording and the buffer, so each failure has
 |---|---|
 | Slow or full SD card while recording | the record queue is `leaky` with 5 s capacity; the disk space check and branch detaching stop the recording and keep the stream |
 | Damaged data from an IP camera | decoders run with `max-errors=-1`; a frame flagged corrupted is dropped together with all frames up to the next keyframe; the ring gets a gap, not garbage |
-| Fatal error | Node restarts the process after 1, 2, 4 s up to 30 s; the delay resets after 60 s of stable running; the status shows "restart (n)" and the last error. An exit during the first start returns an error to the page, so a wrong configuration does not loop. `ENCODER_FAILED` restarts with the software encoder. The producer also exits for a restart when no source buffer arrives for 5 s while PLAYING |
+| Fatal error | Node restarts the process after 1, 2, 4 s up to 30 s; the delay resets after 60 s of stable running; the page shows "Pipeline restarting (attempt n)" and the last error. An exit during the first start returns an error to the page, so a wrong configuration does not loop. `ENCODER_FAILED` restarts with the software encoder. The producer also exits for a restart when no source buffer arrives for 5 s while PLAYING |
 | SIGTERM with photos or a recording pending | pending and in-branch photos get `Photo failed: shutting down`; photos in the writer thread are saved and answered within 2 s; the loop exit counts from the time `record stop` has left: its 3 s plus 0.3 s for NULL; the whole shutdown fits in 4 s |
 | New process starts before the old one releases the camera | `stopCamera()` waits for the exit, with SIGKILL after 5 s; the PID file covers a process left from an earlier run |
 
@@ -420,41 +410,6 @@ Related limits:
 - a stalled branch is contained by its leaky `queue`; a full queue without `leaky` would block the `tee` and with it the stream;
 - recording has the stream's parameters, so a stream limited by the radio link records at the same quality;
 - the seqlock is written in Python without memory barriers. On ARM64 stores could in theory be reordered. The cross-core test did not show it and with three slots the risk is small; a consumer that needs integrity must check content. A fix needs a small native function with `__atomic_thread_fence`.
-
-### Decisions
-
-#### Camera mode of USB cameras
-
-1080p MJPEG gives about 8 fps with 116 ms delivery latency on a CM5. When nothing is saved, the page and the MAVLink start select MJPEG 1280x720 at its highest rate if the camera offers it, otherwise the first mode. Photos follow the camera mode.
-
-Measured on a CM5 with a USB camera that delivered about 8.6 fps in low light in every 30 fps mode, so the differences are CPU cost, not bandwidth. Producer CPU in % of one core for vision reader only / RTSP only / both, and p50 latency:
-
-| Mode | CPU | Latency |
-|---|---|---|
-| MJPEG 1280x720 | 11.5 / 19.4 / 28.3 | 130 ms |
-| MJPEG 640x480 | 2.1 / 6.3 / 8.3 | 119 ms |
-| MJPEG 640x360 | 1.8 / 5.1 / 6.4 | 118 ms |
-| YUYV 1280x720, max 10 fps | 7.6 / 29.5 / 35.1 | 108 ms |
-
-#### Software encoder cost
-
-CPU per frame on a CM5 with `superfast`, `zerolatency`, 30 fps: 640x360 x264 3.6 ms, x265 19.1 ms; 1280x720 x264 15.1 ms, x265 69 ms.
-
-#### Ring of three slots
-
-A reader that copies a frame in less than two frame periods never meets the writer in the same slot. A reader preempted longer is overtaken by the writer and reads the frame again; that retry is a normal path and the tests cover it.
-
-#### IP camera decoder
-
-For H.265, `avdec_h265` comes before `v4l2slh265dec`. Measured on a Pi 5 with H.265 at 30 fps, 1280x720: `avdec_h265` 7.5 ms CPU per frame and no damaged frame in the corrupted-data test; `v4l2slh265dec` 13.2 ms per frame and one damaged frame; `libde265dec` 13.5 ms per frame with gaps in the picture. The Pi 5 hardware decoder does not save CPU, because the CPU still reads the decoded frame from decoder memory. The Jetson `nvv4l2decoder` and the VA-API `vah265dec` stay before `avdec_h265`. H.264 on a Pi 5 is decoded in software only. The cost occurs only while a reader or a photo needs the decoder.
-
-#### Other decisions
-
-- Photos always go through `jpegenc`, MJPEG cameras included: one path for every source; 10–20 ms per photo.
-- NV12 is the default buffer format, half the size of BGR; GRAY8, the first plane of NV12, needs no conversion for ArUco-like use, and YOLO-like code uses `Frame.bgr()`.
-- The stream resolution and rate are separate from the camera mode; the buffer may need a higher camera mode than the stream.
-- Access goes through group `video`, which `rpanion` and `pi` belong to, so the systemd unit is unchanged.
-- `video-server.py` changes stay small; the pipeline code is in `python/pipeline/`.
 
 ### Development
 

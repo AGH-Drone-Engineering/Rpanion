@@ -7,10 +7,18 @@
  - Drone facade: Python package `rpanion_drone` (`d.fc` over MAVLink, `d.camera`), landing target from pixel coordinates
  - Web terminal with tabs (tmux), session logs, memory limits that protect the flight services
  - System page: device name, SSH password, reboot/shutdown; CPU, temperature, RAM and disk charts
- - Logs & Media page: per-type log folders, live lists, logging on/off, photo viewer, newest first
+ - Logs & Media page: per-type log folders, live lists, logging on/off, photo viewer, newest first; log and media downloads
+   require login (`rpanion_token` cookie); KMZ converter status Running / Success / Error
+ - NTRIP: HTTP 401 / 404 messages, optional user name and password, host and mountpoint required only on Enable,
+   count of dropped RTCM blocks over 720 bytes
+ - VPN: WireGuard `.conf` and `.config` uploads up to 64 KiB, `/etc/wireguard` created by the package, ZeroTier errors shown
  - Serial port and PPP subnet conflict checks; dflogger orphan fix; resources closed on shutdown
+ - Python packages `rpanion_drone` and `rpanion_vision` in `python/lib`, tests in `python/tests`
+ - Ad-hoc Wi-Fi and PPP are not tested in this fork
  - UI redesign
- - Release tooling: `deploy/build_deb.sh`, on-device disk images with cleanup and credential audit, `deploy/check_system.sh`
+ - Release tooling: `deploy/build_deb.sh`, disk images with `deploy/create_image_ondevice.sh` or `deploy/create_image.sh`,
+   `deploy/clean_image.sh`, `deploy/audit_image.sh`, `deploy/check_system.sh`
+ - Image defaults: Raspberry Pi 5 and CM5 only, Wi-Fi country PL, time zone Europe/Warsaw
  - Documentation in `docs/`
 
 #### [v1.0.0](https://github.com/stephendade/Rpanion-server/compare/v0.12.0...v1.0.0)
