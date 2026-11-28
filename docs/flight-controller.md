@@ -15,7 +15,8 @@ Section "Input", then "Start Telemetry". All fields are locked while telemetry r
 | MAVLink Version | 1.0 / 2.0 | 2.0 |
 
 - Serial devices: USB devices are listed as `<name> (<path>)`, for example `Pixhawk1-1M (/dev/ttyACM0)`. The selection is stored as the `/dev/serial/by-id` name, so a different `/dev/ttyACMx` after a reboot does not matter. Also listed when present: `/dev/serial0`; on Raspberry Pi `/dev/ttyAMA0`-`4`, where the Pi 5 GPIO UART is `/dev/ttyAMA0`; `/dev/ttyS0` on a Pi with Ubuntu; `/dev/ttyTHS1`-`3` on Jetson; `/dev/ttyS5` and `/dev/ttyAS5` on Orange Pi.
-- The port list is read when the page loads. Reload the page after plugging in a USB FC.
+- The port list is read when the page loads. A saved device that is not connected is listed as `<name> (not connected)`; "Start Telemetry" with it fails until it is plugged in.
+- Device, baud rate, MAVLink version and the options stay saved after "Stop Telemetry" and after a failed start; the page and the Overview "Start Telemetry" use the saved values.
 - UDP input: the router listens on `0.0.0.0:<port>`; set the ArduPilot `NET_Pn_*` network port on the FC to send to the device IP and this port.
 - MAVLink Version applies to messages Rpanion-server itself sends; messages with ID > 255 always use 2.0.
 - Settings are saved in `/etc/rpanion-server/config/settings.json` under `flightcontroller.*`.
@@ -74,10 +75,11 @@ Updated every second.
 
 ## Start-up and reconnect
 
-- Telemetry that was running when the service stopped is started again at service start. For UART only if the saved device is detected at that moment; otherwise it stays stopped until "Start Telemetry" is pressed or the service restarts. An FC plugged in after the service started is not picked up automatically.
-- Link lost after it was connected, with no packet for 5 s: the router is restarted every second until packets arrive again. The logger keeps running.
+- Telemetry that was running when the service stopped is started again at service start. If the saved UART device is missing, telemetry stays on and waits: the link opens within 1 s of the device appearing.
+- A USB FC is opened through its `/dev/serial/by-id` link, so the router always gets the current `/dev/ttyACMx`.
+- Link lost after it was connected, with no packet for 5 s: the router is restarted every second until packets arrive again; while the by-id link of a USB FC is missing, it is not restarted. The logger keeps running.
 - A link that never received a packet is not restarted. Check device, baud rate and FC serial settings, then "Stop Telemetry" / "Start Telemetry".
-- The `/dev` path for the reconnect comes from the last port scan at service start or page load. If a USB FC returns under a different `/dev/ttyACMx`, reload the page or stop and start telemetry.
+- A start error, for example "Could not find mavlink-routerd", leaves the saved settings unchanged.
 
 ## Scripting
 
@@ -87,7 +89,8 @@ Python scripts use the drone facade on 127.0.0.1:14542: [drone-scripting.md](dro
 
 | Symptom | Cause / fix |
 |---|---|
-| "Start Telemetry" disabled | no serial port detected; reload the page after connecting the FC |
+| "Start Telemetry" disabled | no serial port detected and none saved; reload the page after connecting the FC |
+| Error "Serial device … is not connected" | the saved USB FC is unplugged; plug it in and press "Start Telemetry" again |
 | Error "ModemManager package is installed" | `sudo apt remove modemmanager` |
 | Error "Serial port … is already used by PPP" | the same port is selected for PPP; stop PPP or use another port |
 | "Could not find mavlink-routerd" | `mavlink-routerd` missing from `PATH` and from the app directory |

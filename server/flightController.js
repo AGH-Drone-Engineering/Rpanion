@@ -9,7 +9,8 @@ const { standard } = require('node-mavlink')
 const GLOBAL_POS_MSG_ID = standard.GlobalPositionInt.MSG_ID
 const mavManager = require('./mavManager.js')
 const logpaths = require('./paths.js')
-const { detectSerialDevices, isModemManagerInstalled, isPi, getSerialPathFromValue } = require('./serialDetection.js')
+const serialDetection = require('./serialDetection.js')
+const { isModemManagerInstalled, isPi } = serialDetection
 const { buildRouterConfig, RPANION_ENDPOINT, DFLOGGER_ENDPOINT, FACADE_ENDPOINT } = require('./routerConfig.js')
 
 // The drone facade identifies itself as 1/192 (MAV_COMP_ID_ONBOARD_COMPUTER2)
@@ -138,44 +139,35 @@ class FCDetails {
       this.settings.setValue('flightcontroller.outputs', this.UDPoutputs)
     }
 
+    if (this.active && !this.activeDevice) {
+      this.active = false
+    }
     if (this.active) {
-      // restart link if saved serial device is found
-      this.getDeviceSettings((err, devices) => {
-        if (this.activeDevice.inputType === 'UART') {
-          let found = false
-          for (let i = 0, len = devices.length; i < len; i++) {
-            if (this.activeDevice.serial === devices[i].value) {
-              found = true
-              this.startLink((err) => {
-                if (err) {
-                  console.log("Can't open found FC " + this.activeDevice.serial + ', resetting link')
-                  this.activeDevice = null
-                  this.active = false
-                } else {
-                  this.startInterval()
-                }
-              })
-              break
-            }
-          }
-          if (!found) {
-            console.log("Can't open saved connection, resetting")
-            this.activeDevice = null
-            this.active = false
-          }
-        } else if (this.activeDevice.inputType === 'UDP') {
-          this.startLink((err) => {
-            if (err) {
-              console.log("Can't open UDP port " + this.activeDevice.udpInputPort + ', resetting link')
-              this.activeDevice = null
-              this.active = false
-            } else {
-              this.startInterval()
-            }
-          })
+      // restart the saved link, or wait for its serial device
+      this.getDeviceSettings(() => {
+        if (!this.devicePresent()) {
+          console.log('Saved serial device ' + this.activeDevice.serial + ' not found, waiting for it')
+          this.startInterval()
+          return
         }
+        this.startLink((err) => {
+          if (err) {
+            console.log("Can't open saved FC link: " + err)
+          } else {
+            this.startInterval()
+          }
+        })
       })
     }
+  }
+
+  // UART device of the saved link exists; always true for UDP input
+  devicePresent () {
+    if (!this.activeDevice || this.activeDevice.inputType !== 'UART') {
+      return true
+    }
+    const devPath = serialDetection.resolveSerialPath(this.activeDevice.serial, this.serialDevices)
+    return devPath !== null && fs.existsSync(devPath)
   }
 
   validMavlinkRouter () {
@@ -508,7 +500,7 @@ class FCDetails {
     }
     return {
       device: this.activeDevice.serial,
-      path: getSerialPathFromValue(this.activeDevice.serial, this.serialDevices)
+      path: serialDetection.resolveSerialPath(this.activeDevice.serial, this.serialDevices)
     }
   }
 
@@ -558,7 +550,7 @@ class FCDetails {
     try {
       const config = buildRouterConfig({
         inputType: this.activeDevice.inputType,
-        serialPath: this.activeDevice.inputType === 'UART' ? getSerialPathFromValue(this.activeDevice.serial, this.serialDevices) : null,
+        serialPath: this.activeDevice.inputType === 'UART' ? serialDetection.resolveSerialPath(this.activeDevice.serial, this.serialDevices) : null,
         baud: this.activeDevice.baud,
         udpInputPort: this.activeDevice.udpInputPort,
         outputs: this.UDPoutputs,
@@ -611,15 +603,15 @@ class FCDetails {
         }
         this.eventEmitter.emit('gotMessage', packet, data)
       })
-    }
 
-    // arming events - just pass them on
-    this.m.eventEmitter.on('armed', () => {
-      this.eventEmitter.emit('armed')
-    })
-    this.m.eventEmitter.on('disarmed', () => {
-      this.eventEmitter.emit('disarmed')
-    })
+      // arming events - just pass them on
+      this.m.eventEmitter.on('armed', () => {
+        this.eventEmitter.emit('armed')
+      })
+      this.m.eventEmitter.on('disarmed', () => {
+        this.eventEmitter.emit('disarmed')
+      })
+    }
     this.eventEmitter.emit('newLink')
 
     // Start dataflash logger if logging enabled
@@ -666,33 +658,25 @@ class FCDetails {
   }
 
   async getDeviceSettings (callback) {
-    // get all serial devices
-    this.serialDevices = []
-    let retError = null
-
     // Detect all serial devices using hardwareDetection module
-    this.serialDevices = await detectSerialDevices()
+    this.serialDevices = await serialDetection.detectSerialDevices()
 
     // Check for configuration issues
-    retError = this.checkSerialPortIssues()
+    const retError = this.checkSerialPortIssues()
 
-    // set the active device as selected
-    if (this.active && this.activeDevice && this.activeDevice.inputType === 'UART') {
-      return callback(retError, this.serialDevices, this.baudRates, this.activeDevice.serial,
-        this.activeDevice.baud, this.mavlinkVersions, this.activeDevice.mavversion,
-        this.active, this.enableHeartbeat, this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus, this.activeDevice.udpInputPort,
-        this.inputTypes[0].value, this.inputTypes)
-    } else if (this.active && this.activeDevice && this.activeDevice.inputType === 'UDP') {
-      return callback(retError, this.serialDevices, this.baudRates, this.serialDevices.length > 0 ? this.serialDevices[0].value : [], this.baudRates[3].value,
-        this.mavlinkVersions, this.activeDevice.mavversion, this.active, this.enableHeartbeat,
-        this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus, this.activeDevice.udpInputPort,
-        this.inputTypes[1].value, this.inputTypes)
-    } else {
-      // no connection
-      return callback(retError, this.serialDevices, this.baudRates, this.serialDevices.length > 0 ? this.serialDevices[0].value : [],
-        this.baudRates[3].value, this.mavlinkVersions, this.mavlinkVersions[1].value, this.active, this.enableHeartbeat,
-        this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus, 9000, this.inputTypes[0].value, this.inputTypes)
+    // saved link settings, also while telemetry is stopped
+    const saved = this.activeDevice || {}
+    const devices = this.serialDevices.slice()
+    if (saved.inputType === 'UART' && saved.serial && !devices.some((d) => d.value === saved.serial)) {
+      devices.push({ value: saved.serial, label: saved.serial + ' (not connected)', path: null })
     }
+    const serial = saved.inputType === 'UART' && saved.serial ? saved.serial : (devices.length > 0 ? devices[0].value : [])
+    const inputType = saved.inputType === 'UDP' ? this.inputTypes[1].value : this.inputTypes[0].value
+
+    return callback(retError, devices, this.baudRates, serial, saved.baud || this.baudRates[3].value,
+      this.mavlinkVersions, saved.mavversion || this.mavlinkVersions[1].value, this.active, this.enableHeartbeat,
+      this.enableTCP, this.enableUDPB, this.UDPBPort, this.enableTimesync, this.enableComputerStatus,
+      saved.udpInputPort || 9000, inputType, this.inputTypes)
   }
 
   async sendComputerStatus () {
@@ -730,8 +714,21 @@ class FCDetails {
 
   startInterval () {
     // start the 1-sec loop checking for disconnects
+    clearInterval(this.intervalObj)
     this.intervalObj = setInterval(() => {
-    
+    // saved serial device missing at server start
+    if (this.m === null) {
+      if (this.active && this.devicePresent()) {
+        console.log('Saved serial device found, opening link')
+        this.startLink((err) => {
+          if (err) {
+            console.log(err)
+          }
+        })
+      }
+      return
+    }
+
     // Send heartbeats, if they are enabled
     if(this.enableHeartbeat && this.m){
       this.m.sendHeartbeat()
@@ -751,7 +748,7 @@ class FCDetails {
       }
     }
       // check for timeouts in serial link (ie disconnected cable or reboot)
-      if (this.m && this.m.conStatusInt() === -1) {
+      if (this.m && this.m.conStatusInt() === -1 && this.devicePresent()) {
         console.log('Trying to reconnect FC...')
         this.closeLink(() => {
           this.startLink((err) => {
@@ -773,7 +770,6 @@ class FCDetails {
     // callback is (err, isSuccessful)
 
     if (!this.active && enableUDPB === true && RESERVED_INPUT_PORTS.includes(Number(UDPBPort))) {
-      this.activeDevice = null
       return callback(new Error('UDP server ports 14540-14542 are reserved'), false)
     }
 
@@ -786,16 +782,20 @@ class FCDetails {
 
     // check port, mavversion and baud are valid (if starting telem)
     if (!this.active) {
+      // restored when the start fails
+      const savedDevice = this.activeDevice
+      const fail = (err) => {
+        this.activeDevice = savedDevice
+        this.active = false
+        return callback(err, false)
+      }
       this.activeDevice = { serial: null, baud: null, inputType: 'UART', mavversion: null, udpInputPort: 9000 }
       this.activeDevice.mavversion = mavversion
 
       if (inputType === 'UART') {
         this.activeDevice.inputType = 'UART'
-        for (let i = 0, len = this.serialDevices.length; i < len; i++) {
-          if (this.serialDevices[i].value === device) {
-            this.activeDevice.serial = this.serialDevices[i].value
-            break
-          }
+        if (this.serialDevices.some((d) => d.value === device) || serialDetection.byIdPath(device) !== null) {
+          this.activeDevice.serial = device
         }
         for (let i = 0, len = this.baudRates.length; i < len; i++) {
           if (this.baudRates[i].value === baud) {
@@ -806,21 +806,20 @@ class FCDetails {
         console.log('Selected device: ' + device + ' @ ' + baud)
         console.log(this.activeDevice)
 
-        if (this.activeDevice.serial === null || this.activeDevice.baud === null || this.activeDevice.serial.value === null || this.activeDevice.mavversion === null || this.enableTCP === null) {
-          this.activeDevice = null
-          this.active = false
-          return callback(new Error('Bad serial device or baud'), false)
+        if (this.activeDevice.serial === null) {
+          return fail(new Error('Serial device ' + device + ' is not connected'))
+        }
+        if (this.activeDevice.baud === null || this.activeDevice.mavversion === null || this.enableTCP === null) {
+          return fail(new Error('Bad serial device or baud'))
         }
 
         if (this.startGuard) {
           const conflict = this.startGuard({
             device: this.activeDevice.serial,
-            path: getSerialPathFromValue(this.activeDevice.serial, this.serialDevices)
+            path: serialDetection.resolveSerialPath(this.activeDevice.serial, this.serialDevices)
           })
           if (conflict) {
-            this.activeDevice = null
-            this.active = false
-            return callback(new Error(conflict), false)
+            return fail(new Error(conflict))
           }
         }
       } else if (inputType === 'UDP') {
@@ -831,38 +830,35 @@ class FCDetails {
         this.activeDevice.mavversion = mavversion
         this.activeDevice.udpInputPort = udpInputPort
         if (RESERVED_INPUT_PORTS.includes(Number(udpInputPort))) {
-          this.activeDevice = null
-          return callback(new Error('UDP input ports 14540-14542 are reserved'), false)
+          return fail(new Error('UDP input ports 14540-14542 are reserved'))
         }
       } else {
-        // unknown input type
-        this.activeDevice = null
-        return callback(new Error('Unknown input type'), false)
+        return fail(new Error('Unknown input type'))
       }
 
-      // this.activeDevice = {inputType, udpInputPort, serial: device, baud: baud};
       this.startLink((err) => {
         if (err) {
           console.log(err)
-          this.activeDevice = null
-        } else {
-          // start timeout function for auto-reconnect
-          this.startInterval()
-          this.saveSerialSettings()
+          return fail(err)
         }
-        return callback(err, this.activeDevice !== null)
+        // start timeout function for auto-reconnect
+        this.startInterval()
+        this.saveSerialSettings()
+        return callback(null, true)
       })
     } else {
       // close link
-      this.activeDevice = null
       this.stopDFLogger()
       this.closeLink(() => {
         this.saveSerialSettings()
         clearInterval(this.intervalObj)
+        this.intervalObj = null
         this.previousConnection = false
-        this.m.close()
-        this.m = null
-        return callback(null, this.activeDevice !== null)
+        if (this.m) {
+          this.m.close()
+          this.m = null
+        }
+        return callback(null, false)
       })
     }
   }

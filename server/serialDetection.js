@@ -1,5 +1,6 @@
 const { autoDetect } = require('@serialport/bindings-cpp')
 const fs = require('fs')
+const path = require('path')
 const si = require('systeminformation')
 
 function isPi () {
@@ -141,10 +142,51 @@ function getSerialPathFromValue(value, devices) {
   return null;
 }
 
+const SERIAL_BY_ID_DIR = '/dev/serial/by-id'
+
+// USB device values are pnpIds, the link names in /dev/serial/by-id
+function isByIdName (value) {
+  return typeof value === 'string' && /^[^/.][^/]*$/.test(value)
+}
+
+/**
+ * /dev/serial/by-id link of a USB device value
+ * @param {string} value - The value of the serial device
+ * @returns {string|null} The link path, or null if the link does not exist
+ */
+function byIdPath (value) {
+  if (!isByIdName(value)) {
+    return null
+  }
+  const link = path.join(SERIAL_BY_ID_DIR, value)
+  return fs.existsSync(link) ? link : null
+}
+
+/**
+ * Path to open for a serial device value: the by-id link of a USB device,
+ * else the path from the last device scan
+ * @param {string} value - The value of the serial device
+ * @param {Array} devices - Array of serial device objects
+ * @returns {string|null} null if a USB device is not connected
+ */
+function resolveSerialPath (value, devices) {
+  const link = byIdPath(value)
+  if (link !== null) {
+    return link
+  }
+  // by-id links of other USB devices exist, but not this one
+  if (isByIdName(value) && fs.existsSync(SERIAL_BY_ID_DIR)) {
+    return null
+  }
+  return getSerialPathFromValue(value, devices)
+}
+
 module.exports = {
   isPi,
   isOrangePi,
   isModemManagerInstalled,
   detectSerialDevices,
-  getSerialPathFromValue
+  getSerialPathFromValue,
+  byIdPath,
+  resolveSerialPath
 }
