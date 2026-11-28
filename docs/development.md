@@ -1,13 +1,13 @@
 # Development
 
-Rpanion-server is a Node.js server (`server/`, port 3001) with a React frontend (`src/`, Vite) and a Python
-video pipeline (`python/`, `packages/`).
+Rpanion-server is a Node.js server in `server/` on port 3001, with a React frontend built with Vite in `src/`
+and a Python video pipeline in `python/` and `packages/`.
 
 ## Setup
 
-1. Run the `deploy/` script for the board (e.g. `deploy/RasPi3-4-5-deploy.sh`).
+1. Run the `deploy/` script for the board, for example `deploy/RasPi3-4-5-deploy.sh`.
 2. `deploy/devExtras.sh` downloads a compiled `mavlink-routerd`.
-3. `npm install` (compiles `node-pty`; needs `build-essential`).
+3. `npm install`. It compiles `node-pty`, which needs `build-essential`.
 
 ## Running
 
@@ -15,9 +15,9 @@ video pipeline (`python/`, `packages/`).
 npm run dev
 ```
 
-Starts the server on port 3001 and the frontend on port 3000 (`http://<device IP>:3000`); code changes restart
+Starts the server on port 3001 and the frontend at `http://<device IP>:3000`; code changes restart
 the server. Login checks are skipped in this mode, so use it only for development. The terminal is disabled
-in this mode because it needs the login.
+in this mode.
 
 ## Tests and lint
 

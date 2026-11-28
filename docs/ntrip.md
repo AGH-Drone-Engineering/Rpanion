@@ -1,6 +1,6 @@
 # NTRIP
 
-The **NTRIP** page (More menu) connects to an NTRIP caster and forwards the RTCM correction data to the flight controller over MAVLink, for RTK GPS. The flight controller's GPS position is sent to the caster.
+The **NTRIP** page in the More menu connects to an NTRIP caster and forwards the RTCM correction data to the flight controller over MAVLink, for RTK GPS. The flight controller's GPS position is sent to the caster.
 
 ## Settings
 
@@ -16,7 +16,7 @@ The **NTRIP** page (More menu) connects to an NTRIP caster and forwards the RTCM
 
 The length rules are checked on every Enable and Disable. Casters without credentials or with shorter user names or passwords cannot be used.
 
-Settings are stored in `/etc/rpanion-server/config/settings.json` (`ntrip.host`, `ntrip.port`, `ntrip.mountpoint`, `ntrip.username`, `ntrip.password` in plain text, `ntrip.active`, `ntrip.useTls`). With NTRIP enabled, the client starts again when Rpanion-server starts.
+Settings are stored in `/etc/rpanion-server/config/settings.json` as `ntrip.host`, `ntrip.port`, `ntrip.mountpoint`, `ntrip.username`, `ntrip.password`, `ntrip.active` and `ntrip.useTls`; the password is stored in plain text. With NTRIP enabled, the client starts again when Rpanion-server starts.
 
 ## Data flow
 
@@ -39,7 +39,7 @@ Shown on the NTRIP page and on the Overview page as `<state> (<connection>)`.
 | `Active - receiving RTCM packets` | RTCM data received within the last 2 s |
 | `Error - unable to connect to NTRIP server` | network or caster error; the client keeps retrying |
 
-Connection part: `Offline` (started, no data yet), `Online` (data received), `Network Error: <details>`.
+Connection part: `Offline` when started without data yet, `Online` once data is received, `Network Error: <details>`.
 
 ## TLS
 
@@ -50,9 +50,9 @@ Certificates are verified. A caster with a self-signed certificate needs `NODE_T
 | Symptom | Check |
 | --- | --- |
 | Enable does nothing / validation error | length rules above |
-| `Network Error: Connection failed` | caster refused the request (wrong user name, password or mountpoint); the HTTP code is not shown |
+| `Network Error: Connection failed` | caster refused the request: wrong user name, password or mountpoint; the HTTP code is not shown |
 | `Error - unable to connect` | host, port, Use TLS, internet access of the device |
 | Stays at `Waiting for flight controller packets` | telemetry not running on the Flight Controller page |
 | Stays at `Waiting for GPS lock` | GPS has no 2D fix |
 | `Active`, but no RTK fix | flight controller GPS / RTCM settings; mountpoint message types |
-| Log | `journalctl -u rpanion-server` (lines `[NTRIP]`) |
+| Log | `journalctl -u rpanion-server`, lines with `[NTRIP]` |
