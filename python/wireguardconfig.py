@@ -5,30 +5,36 @@ Output the curent wireguard config in json format
 
 import json
 from pathlib import Path
-import os
 import subprocess
 
-# Get running links
-links = subprocess.run(['ip', '-j', 'link', 'list'], stdout=subprocess.PIPE).stdout.decode('utf-8')
-links = json.loads(links)
+WIREGUARD_DIR = '/etc/wireguard'
 
-retDevices = []
-files = Path('/etc/wireguard').glob('*.conf')
-for file in files:
-    text = file.read_text()
-    peerIPLine = [line for line in text.split('\n') if "Address" in line]
-    serverIPLine = [line for line in text.split('\n') if "Endpoint" in line]
-    peerIP = peerIPLine[0].split('=')[-1].strip()
-    serverIP = serverIPLine[0].split('=')[-1].strip()
 
-    # check if there's a link running with that name
-    status = "disabled"
-    for link in links:
-        if link['ifname'] == str(os.path.basename(file).rsplit('.', 1)[0]):
-            # Wireguard doesn't have an up/down state. So just tell the user that it's enabled
-            status = "enabled"
-            break
+def read_field(text, key):
+    """First value of `key = value` in a WireGuard config, '' if absent"""
+    for line in text.splitlines():
+        name, sep, value = line.partition('=')
+        if sep and name.strip().lower() == key.lower():
+            return value.strip()
+    return ''
 
-    retDevices.append({'profile': str(os.path.basename(file)), 'peer': peerIP, 'server': serverIP, 'status': status, 'interface': ""})
 
-print(json.dumps(retDevices))
+def list_profiles(directory, links):
+    linknames = {link.get('ifname') for link in links}
+    retDevices = []
+    for file in sorted(Path(directory).glob('*.conf')):
+        text = file.read_text(errors='replace')
+        # Wireguard doesn't have an up/down state. So just tell the user that it's enabled
+        status = "enabled" if file.stem in linknames else "disabled"
+        retDevices.append({'profile': file.name, 'peer': read_field(text, 'Address'),
+                           'server': read_field(text, 'Endpoint'), 'status': status, 'interface': ""})
+    return retDevices
+
+
+def main():
+    links = subprocess.run(['ip', '-j', 'link', 'list'], stdout=subprocess.PIPE).stdout.decode('utf-8')
+    print(json.dumps(list_profiles(WIREGUARD_DIR, json.loads(links))))
+
+
+if __name__ == '__main__':
+    main()

@@ -27,7 +27,10 @@ case "$1" in
         chown -R root:root /usr/share/rpanion-server
         chmod -R go-w,a+rX /usr/share/rpanion-server
         chown -R rpanion /etc/rpanion-server
-        chown -R rpanion /etc/wireguard || true    # wireguard may not be installed yet
+        # WireGuard profiles: written, listed and deleted by rpanion without sudo
+        mkdir -p /etc/wireguard
+        chown -R rpanion /etc/wireguard
+        chmod 700 /etc/wireguard
         # Terminal logs: written by user 1000 (group access), listed and deleted by rpanion
         TERMINAL_GROUP=$(getent passwd 1000 | cut -d: -f4 | xargs -r getent group | cut -d: -f1 || true)
         if [ -n "$TERMINAL_GROUP" ]; then

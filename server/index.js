@@ -1,5 +1,4 @@
 const express = require('express')
-const fileUpload = require('express-fileupload')
 const compression = require('compression')
 const process = require('process')
 const jwt = require('jsonwebtoken');
@@ -45,6 +44,7 @@ const pppConnection = require('./pppConnection.js')
 const ResourceGuard = require('./resourceGuard.js')
 const createNetworkRouter = require('./routes/network.js')
 const createSystemRouter = require('./routes/system.js')
+const createVpnRouter = require('./routes/vpn.js')
 const { createSystemIdentity } = require('./systemIdentity.js')
 const createTerminalRouter = require('./routes/terminal.js')
 const { createTerminalSystem } = require('./terminalSystem.js')
@@ -69,9 +69,6 @@ let tokenBlacklist = [];
 
 // apply rate limiter to all requests
 app.use(limiter)
-
-// use file uploader for Wireguard profiles
-app.use(fileUpload({ limits: { fileSize: 1000 }, abortOnLimit: true, useTempFiles: true, tempFileDir: '/tmp/', safeFileNames: true, preserveExtension: 4 }))
 
 // Init settings before running the other classes
 settings.init({
@@ -695,113 +692,6 @@ app.get('/api/logfile', authenticateToken, (req, res) => {
     res.setHeader('Content-Disposition', 'attachment; filename="rpanion.log"')
     res.setHeader('Content-Type', 'text/plain')
     res.send(logStr)
-  })
-})
-
-// Serve the vpn zerotier info
-app.get('/api/vpnzerotier', authenticateToken, (req, res) => {
-  VPNManager.getVPNStatusZerotier(null, (stderr, statusJSON) => {
-    res.setHeader('Content-Type', 'application/json')
-    res.send(JSON.stringify({ error: stderr, statusZerotier: statusJSON }))
-  })
-})
-
-// Add zerotier network
-app.post('/api/vpnzerotieradd', authenticateToken, [check('network').isAlphanumeric()], (req, res) => {
-  const errors = validationResult(req)
-  if (!errors.isEmpty()) {
-    console.log('Bad POST vars in /api/vpnzerotieradd', { message: JSON.stringify(errors.array()) })
-    return res.status(422).json({ error: JSON.stringify(errors.array()) })
-  }
-  VPNManager.addZerotier(req.body.network, (stderr, statusJSON) => {
-    res.setHeader('Content-Type', 'application/json')
-    res.send(JSON.stringify({ error: stderr, statusZerotier: statusJSON }))
-  })
-})
-
-// Remove zerotier network
-app.post('/api/vpnzerotierdel', authenticateToken, [check('network').isAlphanumeric()], (req, res) => {
-  const errors = validationResult(req)
-  if (!errors.isEmpty()) {
-    console.log('Bad POST vars in /api/vpnzerotierdel', { message: JSON.stringify(errors.array()) })
-    return res.status(422).json({ error: JSON.stringify(errors.array()) })
-  }
-  VPNManager.removeZerotier(req.body.network, (stderr, statusJSON) => {
-    res.setHeader('Content-Type', 'application/json')
-    res.send(JSON.stringify({ error: stderr, statusZerotier: statusJSON }))
-  })
-})
-
-// Serve the vpn wireguard info
-app.get('/api/vpnwireguard', authenticateToken, (req, res) => {
-  VPNManager.getVPNStatusWireguard(null, (stderr, statusJSON) => {
-    res.setHeader('Content-Type', 'application/json')
-    res.send(JSON.stringify({ error: stderr, statusWireguard: statusJSON }))
-  })
-})
-
-// Add new wireguard network
-app.post('/api/vpnwireguardprofileadd', authenticateToken, (req, res) => {
-  if (!req.files || Object.keys(req.files).length === 0 || req.files.wgprofile.truncated) {
-    console.log("Couldn't upload")
-    res.setHeader('Content-Type', 'application/json')
-    return res.send(JSON.stringify({ error: 'Bad wireguard profile' }))
-  }
-
-  VPNManager.addWireguardProfile(req.files.wgprofile.name, req.files.wgprofile.tempFilePath, (err) => {
-    if (err) {
-      console.log('Error in /api/vpnwireguardprofileadd', { message: err })
-      res.setHeader('Content-Type', 'application/json')
-      res.send(JSON.stringify({ error: err }))
-    } else {
-      // get refreshed status
-      VPNManager.getVPNStatusWireguard(null, (stderr, statusJSON) => {
-        res.setHeader('Content-Type', 'application/json')
-        res.send(JSON.stringify({ error: stderr, statusWireguard: statusJSON }))
-      })
-    }
-  })
-})
-
-// Activate wireguard network
-app.post('/api/vpnwireguardactivate', authenticateToken, [check('network').not().isEmpty().not().contains(';').not().contains('\'').not().contains('"').trim()], (req, res) => {
-  const errors = validationResult(req)
-  if (!errors.isEmpty()) {
-    console.log('Bad POST vars in /api/vpnwireguardactivate', { message: JSON.stringify(errors.array()) })
-    return res.status(422).json({ error: JSON.stringify(errors.array()) })
-  }
-
-  VPNManager.activateWireguardProfile(req.body.network, (stderr, statusJSON) => {
-    res.setHeader('Content-Type', 'application/json')
-    res.send(JSON.stringify({ error: stderr, statusWireguard: statusJSON }))
-  })
-})
-
-// Deactivate wireguard network
-app.post('/api/vpnwireguarddeactivate', authenticateToken, [check('network').not().isEmpty().not().contains(';').not().contains('\'').not().contains('"').trim()], (req, res) => {
-  const errors = validationResult(req)
-  if (!errors.isEmpty()) {
-    console.log('Bad POST vars in /api/vpnwireguarddeactivate', { message: JSON.stringify(errors.array()) })
-    return res.status(422).json({ error: JSON.stringify(errors.array()) })
-  }
-
-  VPNManager.deactivateWireguardProfile(req.body.network, (stderr, statusJSON) => {
-    res.setHeader('Content-Type', 'application/json')
-    res.send(JSON.stringify({ error: stderr, statusWireguard: statusJSON }))
-  })
-})
-
-// Delete wireguard network
-app.post('/api/vpnwireguardelete', authenticateToken, [check('network').not().isEmpty().not().contains(';').not().contains('\'').not().contains('"').trim()], (req, res) => {
-  const errors = validationResult(req)
-  if (!errors.isEmpty()) {
-    console.log('Bad POST vars in /api/vpnwireguardelete', { message: JSON.stringify(errors.array()) })
-    return res.status(422).json({ error: JSON.stringify(errors.array()) })
-  }
-
-  VPNManager.deleteWireguardProfile(req.body.network, (stderr, statusJSON) => {
-    res.setHeader('Content-Type', 'application/json')
-    res.send(JSON.stringify({ error: stderr, statusWireguard: statusJSON }))
   })
 })
 
@@ -1458,6 +1348,7 @@ app.post('/api/camera/stop', authenticateToken, (req, res) => {
 
 app.use(createNetworkRouter({ networkManager, authenticateToken }))
 app.use(createSystemRouter({ systemIdentity: createSystemIdentity(), authenticateToken }))
+app.use(createVpnRouter({ vpnManager: VPNManager, authenticateToken }))
 app.use(createTerminalRouter({ terminalSystem, authenticateToken, terminalLogs: createTerminalLogs({ listPanes: () => terminalSystem.listPanes() }) }))
 
 // Pass GUI requests to the React app only in production mode

@@ -82,7 +82,7 @@ class VPNPage extends basePage {
         network: this.state.newZerotierKey
       })
     }).then(response => response.json()).then(state => { this.setState(state) }).catch(error => {
-      this.setState({ waiting: false, error: "Error removing network: " + error }) });
+      this.setState({ waiting: false, error: "Error adding network: " + error }) });
   }
 
   activateWireguardNetwork = (val) => {

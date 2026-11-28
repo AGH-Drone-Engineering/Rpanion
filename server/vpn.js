@@ -1,9 +1,15 @@
 /*
  VPN management. Currently supports Zerotier and Wireguard
 */
+const fs = require('fs')
 const path = require('path')
 const { exec, execFile } = require('child_process')
 const logpaths = require('./paths.js')
+
+const config = { wireguardDir: '/etc/wireguard' }
+const WIREGUARD_EXTENSIONS = ['.conf', '.config']
+// wg-quick interface name limit
+const WIREGUARD_NAME = /^[a-zA-Z0-9_-]{1,15}$/
 
 function getVPNStatusZerotier (errpass, callback) {
   execFile('which', ['zerotier-cli'], (errorzt, stdoutzt, stderrzt) => {
@@ -37,13 +43,11 @@ function addZerotier (network, callback) {
   execFile('sudo', ['zerotier-cli', 'join', network], (error, stdout, stderr) => {
     if (stderr.toString().trim() !== '') {
       console.error(`exec error: ${error}`)
+      return getVPNStatusZerotier(stderr.toString().trim(), callback)
+    } else if (stdout.search('200 join OK') > -1) {
+      return getVPNStatusZerotier(null, callback)
     } else {
-      // console.log(stdout)
-      if (stdout.search('200 join OK') > -1) {
-        return getVPNStatusZerotier(null, callback)
-      } else {
-        return getVPNStatusZerotier(stdout.toString().trim(), callback)
-      }
+      return getVPNStatusZerotier(stdout.toString().trim(), callback)
     }
   })
 }
@@ -53,35 +57,38 @@ function removeZerotier (network, callback) {
   execFile('sudo', ['zerotier-cli', 'leave', network], (error, stdout, stderr) => {
     if (stderr.toString().trim() !== '') {
       console.error(`exec error: ${error}`)
+      return getVPNStatusZerotier(stderr.toString().trim(), callback)
+    } else if (stdout.search('200 leave OK') > -1) {
+      return getVPNStatusZerotier(null, callback)
     } else {
-      // console.log(stdout)
-      if (stdout.search('200 leave OK') > -1) {
-        return getVPNStatusZerotier(null, callback)
-      } else {
-        return getVPNStatusZerotier(stdout.toString().trim(), callback)
-      }
+      return getVPNStatusZerotier(stdout.toString().trim(), callback)
     }
   })
 }
 
 function addWireguardProfile (filename, tmpfilepath, callback) {
-  // add uploaded profile
-
-  const extensionName = path.extname(filename) // fetch the file extension
-  const allowedExtension = ['.conf', '.config']
-
-  if (!allowedExtension.includes(extensionName)) {
-    console.log('Bad extension')
-    return callback('Bad extension')
+  const parsed = path.parse(path.basename(filename))
+  let err = null
+  if (!WIREGUARD_EXTENSIONS.includes(parsed.ext)) {
+    err = 'Bad extension'
+  } else if (!WIREGUARD_NAME.test(parsed.name)) {
+    err = 'Bad profile name: use up to 15 letters, digits, _ or -'
+  }
+  if (err) {
+    console.log(err)
+    return fs.rm(tmpfilepath, { force: true }, () => callback(err))
   }
 
-  // remove the file
-  exec('cp ' + tmpfilepath + ' /etc/wireguard/' + filename + ' && rm ' + tmpfilepath, (error, stdout, stderr) => {
-    if (stderr.toString().trim() !== '') {
-      console.error(`exec error: ${error}`)
-      return callback(stderr.toString().trim())
-    }
-    return callback(null)
+  // wg-quick only reads <name>.conf
+  const dest = path.join(config.wireguardDir, parsed.name + '.conf')
+  fs.copyFile(tmpfilepath, dest, (copyErr) => {
+    fs.rm(tmpfilepath, { force: true }, () => {
+      if (copyErr) {
+        console.error(`copy error: ${copyErr}`)
+        return callback(copyErr.message)
+      }
+      fs.chmod(dest, 0o600, (chmodErr) => callback(chmodErr ? chmodErr.message : null))
+    })
   })
 }
 
@@ -137,27 +144,21 @@ function deactivateWireguardProfile (filename, callback) {
 }
 
 function deleteWireguardProfile (filename, callback) {
-  // remove a wireguard profile
-
-  // make the filename safe by removing any folder changes
   const wgprofile = path.basename(filename)
 
-  const extensionName = path.extname(wgprofile) // fetch the file extension
-  const allowedExtension = ['.conf', '.config']
-
-  if (!allowedExtension.includes(extensionName)) {
+  if (!WIREGUARD_EXTENSIONS.includes(path.extname(wgprofile))) {
     console.log('Bad extension')
-    getVPNStatusWireguard(null, (stderrnot, statusJSON) => {
-      return callback(new Error('Bad extension'), statusJSON)
+    return getVPNStatusWireguard(null, (stderrnot, statusJSON) => {
+      return callback('Bad extension', statusJSON)
     })
   }
 
-  execFile('rm', ['/etc/wireguard/' + wgprofile], (error, stdout, stderr) => {
-    if (stderr.toString().trim() !== '') {
-      console.error(`exec error: ${error}`)
+  fs.rm(path.join(config.wireguardDir, wgprofile), (error) => {
+    if (error) {
+      console.error(`rm error: ${error}`)
     }
     getVPNStatusWireguard(null, (stderrnot, statusJSON) => {
-      return callback(null, statusJSON)
+      return callback(error ? error.message : null, statusJSON)
     })
   })
 }
@@ -186,6 +187,7 @@ function getVPNStatusWireguard (errpass, callback) {
 }
 
 module.exports = {
+  config,
   getVPNStatusZerotier,
   getVPNStatusWireguard,
   addZerotier,
