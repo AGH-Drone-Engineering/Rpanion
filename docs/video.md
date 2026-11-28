@@ -78,7 +78,7 @@ The section shows the status Off, Idle, Active or Error, the number of readers, 
 | Enable camera heartbeats | Rpanion acts as MAVLink camera component 100: GCS and autopilot can take photos, record, start/stop the stream, and read the stream address |
 | Video source IP Address | RTSP only: address sent to the GCS in `VIDEO_STREAM_INFORMATION`; pick the one the GCS can reach |
 
-**Buttons** in the Status section: Start Camera / Stop Camera; while running also Take Photo, Start/Stop Recording, and Stop Stream / Start Stream, which keep the camera running. The Overview page has Start Camera / Stop Camera with the saved settings, else the defaults above. A camera that was running when Rpanion-server stopped starts again after reboot.
+**Buttons** in the Status section: Start Camera / Stop Camera; while running also Take Photo, Start/Stop Recording, and Stop Stream / Start Stream, which keep the camera running. The Overview page has Start Camera / Stop Camera with the saved settings, else the defaults above. A camera that was running when Rpanion-server stopped starts again after reboot. That start is tried 3 times, 5 s apart; when all fail, the camera stays off and the saved settings are kept.
 
 ### Viewing the stream
 
