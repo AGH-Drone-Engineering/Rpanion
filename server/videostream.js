@@ -304,25 +304,6 @@ class videoStream {
     return result;
   }
 
-  // Device list with the saved camera added when the scan did not find it
-  withSavedDevice (devices) {
-    const vs = this.videoSettings;
-    if (!vs || !vs.device || devices.some(d => d.value === vs.device)) return devices;
-    const formatStr = vs.format || '';
-    const formatShort = formatStr.includes('/') ? formatStr.split('/')[1] : formatStr;
-    const fps = Number(vs.fps) || 30;
-    const cap = {
-      label: `${vs.width}x${vs.height}`,
-      value: `${vs.width}x${vs.height}x${formatShort}`,
-      width: vs.width,
-      height: vs.height,
-      format: vs.format,
-      fps: [{ label: String(fps), value: fps }],
-      fpsmax: 0
-    };
-    return [...devices, { label: vs.device + ' (not connected)', value: vs.device, caps: [cap] }];
-  }
-
   // Fields of the /api/videodevices response for the streaming pipeline
   videoExtras () {
     const transport = videoStream.transportOf(this.videoSettings);
@@ -459,8 +440,7 @@ class videoStream {
         devices.push({ label: 'RTSP Source (H.265)', value: 'rtspsourceh265', caps: [{ label: 'Custom RTSP Source', value: '1x1xx-h265', width: 1, height: 1, format: 'video/x-h265', fps: [{ label: 'N/A', value: 1 }], fpsmax: 0 }] });
 
         this.devices = devices;
-        const listed = this.withSavedDevice(devices);
-        responseData.devices = listed;
+        responseData.devices = devices;
 
         // Populate defaults or saved settings as before...
         let selectedDevice = devices[0];
@@ -474,7 +454,7 @@ class videoStream {
         responseData.fpsMax = selectedCap?.fpsmax || 0;
         responseData.selectedFps = preferredCap ? videoStream.maxFpsOf(preferredCap) : (responseData.fpsMax > 0 ? responseData.fpsMax : (responseData.fpsOptions[0]?.value ?? 30));
 
-        responseData.streamingSelection = this.buildModeSelection(this.videoSettings, listed);
+        responseData.streamingSelection = this.buildModeSelection(this.videoSettings, devices);
         responseData.streamSelection = responseData.streamingSelection;
         Object.assign(responseData, this.videoExtras());
 

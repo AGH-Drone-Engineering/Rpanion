@@ -37,7 +37,7 @@ Settings are locked while the camera runs.
 
 | Setting | Values | Default |
 |---|---|---|
-| Video Device | detected cameras, RTSP Source (H.264/H.265), Test Source; a saved camera that is not detected is listed as `<device> (not connected)` with its saved mode | first device |
+| Video Device | detected cameras, RTSP Source (H.264/H.265), Test Source | first device |
 | RTSP Source URL | URL of the IP camera | empty |
 | Camera Mode | every mode of the camera: `WxH format (max N fps)` | MJPEG 1280x720 if offered, else the first mode |
 | Framerate | rates of the mode | highest rate of the mode |
