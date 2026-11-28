@@ -1,6 +1,6 @@
 # Flight Controller
 
-The "Flight Controller" page connects the flight controller (FC) over a serial port or UDP and starts `mavlink-router`, which passes MAVLink between the FC, ground stations, Rpanion-server and scripts on the drone.
+The "Flight Controller" page connects the flight controller, FC below, over a serial port or UDP and starts `mavlink-router`, which passes MAVLink between the FC, ground stations, Rpanion-server and scripts on the drone.
 
 ## Connecting the FC
 

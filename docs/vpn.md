@@ -47,7 +47,7 @@ Requirements for the file:
 | --- | --- |
 | Extension `.conf` or `.config` | other extensions are rejected with `Bad extension`; `.config` is saved as `.conf` because `wg-quick` only reads `.conf` |
 | At most 64 KiB | upload size limit |
-| Name: 1 to 15 letters, digits, `_`, `-` | other characters are removed from the file name during upload; the name without extension is the interface name, limited to 15 characters by Linux |
+| Name: 1 to 15 letters, digits, `_`, `-` | characters outside this set are removed from the file name during upload; a name longer than 15 characters is rejected with `Bad profile name`; the name without extension is the interface name, limited to 15 characters by Linux |
 
 Local IP and Server IP show the first `Address` and `Endpoint` values of the file, empty if missing. Status `enabled` means a network interface with the profile name exists.
 

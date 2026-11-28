@@ -4,10 +4,11 @@ Shared-memory frame protocol between Rpanion-server's camera producer
 `python/video-server.py`, run by the system Python, and reader processes such
 as user scripts. Depends only on numpy; OpenCV is imported
 on first use by `Frame.bgr()` for NV12 and `Frame.gray()` for BGR.
-Requires Python >= 3.11. Rpanion puts `python/lib` of the checkout
-on `sys.path`; the package is not installed into the venv.
+Requires Python >= 3.11. `video-server.py` adds `python/lib` to `sys.path`; for the
+system `python3` the .deb installs `/usr/lib/python3/dist-packages/rpanion.pth`, which points
+to `/usr/share/rpanion-server/app/python/lib`. The package is not installed into the venv.
 The pipeline, the Camera page and the Node contract are described in
-[docs/video.md](video.md).
+[video.md](video.md).
 
 ## Reader
 
