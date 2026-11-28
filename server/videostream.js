@@ -8,10 +8,13 @@ const logpaths = require('./paths.js')
 const fs = require('fs')
 const rpanionVersion = require('../package.json').version
 
+// The service user has no home directory for the Mesa shader cache
+const CHILD_ENV = { ...process.env, MESA_SHADER_CACHE_DISABLE: 'true' }
+
 // The software H.264 encoder runs behind mavlink-router, which shares the CPU with it.
 // nice replaces itself with the command, so the pid and signals are those of the Python process.
 function spawnLowPriority (command, args) {
-  return spawn('nice', ['-n', '10', command, ...args])
+  return spawn('nice', ['-n', '10', command, ...args], { env: CHILD_ENV })
 }
 
 const PID_FILE = '/dev/shm/rpanion-video.pid'
@@ -60,6 +63,8 @@ class videoStream {
 
     // Replaceable in tests
     this.spawnProcess = spawnLowPriority;
+    this.execCommand = exec;
+    this.initRetry = { attempts: 3, delayMs: 5000 };
     this.pidFile = PID_FILE;
     this.stopTimeoutMs = 5000;     // SIGTERM to SIGKILL
     this.killGraceMs = 2000;       // wait for 'close' after SIGKILL
@@ -142,32 +147,28 @@ class videoStream {
     }
   }
 
+  // Start of a camera that was running at shutdown; a failure keeps the saved settings
   async initialize() {
-    try {
-      // Discover Video Hardware and wait for data
-      await new Promise((resolve, reject) => {
-        this.getVideoDevices((err, data) => {  // Get the data
-          if (err) {
-            reject(err);
-          } else {
-            // this.devices is now populated inside getVideoDevices callback
-            resolve();
-          }
-        });
-      });
-
-      this.startCamera((err) => {
-        if (err) {
-          console.error('Camera start error during init:', err);
-          this.resetCamera();
-        } else {
-          this.active = true;
-        }
-      });
-    } catch (error) {
-      console.log('Resetting camera - initialization failed:', error);
-      this.resetCamera();
+    const { attempts, delayMs } = this.initRetry;
+    // Changes on a start or stop from the page or MAVLink
+    let generation = this.startGeneration;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        await this.getVideoDevicesPromise();
+        if (this.startGeneration !== generation) return;
+        const start = this.startCameraPromise();
+        generation = this.startGeneration;
+        await start;
+        this.active = true;
+        return;
+      } catch (err) {
+        console.log(`Camera init attempt ${attempt}/${attempts} failed:`, err);
+      }
+      if (attempt < attempts) await new Promise(resolve => this.setTimer(resolve, delayMs));
+      if (this.startGeneration !== generation) return;
     }
+    console.log('Camera init failed - camera off, saved settings kept');
+    this.active = false;
   }
 
   getVideoDevicesPromise() {
@@ -394,7 +395,7 @@ class videoStream {
 
     // If not streaming, proceed with hardware discovery
     const pythonPath = logpaths.getPythonPath();
-    exec(`${pythonPath} ./python/gstcaps.py`, (error, stdout, stderr) => {
+    this.execCommand(`${pythonPath} ./python/gstcaps.py`, { env: CHILD_ENV }, (error, stdout, stderr) => {
       const responseData = {
         ...this.videoExtras(),
         devices: [],
@@ -421,15 +422,18 @@ class videoStream {
         videoMediaDestination: this.toRelativePath(this.videoSettings?.mediaDestination || '')
       };
 
-      const warnstrings = ['DeprecationWarning', 'gst_element_message_full_with_details', 'camera_manager.cpp', 'Unsupported V4L2 pixel format'];
-      if (stderr && !warnstrings.some(wrn => stderr.includes(wrn))) {
-        return callback(stderr, responseData);
+      // stderr: libcamera, GStreamer and Mesa log output
+      const stderrText = (stderr || '').toString().trim();
+      if (stderrText) console.log('gstcaps.py stderr:', stderrText.slice(-2000));
+      if (error) {
+        return callback(`gstcaps.py failed: ${stderrText.split('\n').pop() || error.message}`, responseData);
       }
 
       try {
         const parsed = JSON.parse(stdout);
         // gstcaps.py returns {devices, encoders}; older versions returned the device list only
         const devices = Array.isArray(parsed) ? parsed : parsed.devices;
+        if (!Array.isArray(devices)) throw new Error('No device list');
         if (!Array.isArray(parsed) && parsed.encoders) this.encoders = parsed.encoders;
         // Add RTSP source
         devices.push({ label: 'RTSP Source (H.264)', value: 'rtspsourceh264', caps: [{ label: 'Custom RTSP Source', value: '1x1xx-h264', width: 1, height: 1, format: 'video/x-h264', fps: [{ label: 'N/A', value: 1 }], fpsmax: 0 }] });

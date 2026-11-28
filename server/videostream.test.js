@@ -781,4 +781,125 @@ describe('Video Functions', function () {
     })
   })
 
+  describe('video device scan result', function () {
+    const MESA = 'Failed to create /nonexistent for shader cache (Permission denied)---disabling.\n'
+    const GSTCAPS_JSON = '{"devices": [{"label": "CSI imx708", "value": "/base/axi/imx708", "caps": [{"label": "1280x720", "value": "1280x720xx-raw", "width": 1280, "height": 720, "format": "video/x-raw", "fps": [{"label": "30", "value": 30}], "fpsmax": 30}]}], "encoders": {"H264": "hardware", "H265": "software"}}'
+
+    // exec(command[, options], callback) replacement
+    const fakeExec = (error, stdout, stderr) => (...args) => {
+      const callback = args.pop()
+      setImmediate(() => callback(error, stdout, stderr))
+    }
+
+    it('returns the devices when gstcaps.py exits 0 with only the Mesa line on stderr', function (done) {
+      settings.clear()
+      const vManager = new VideoStream(settings)
+      vManager.execCommand = fakeExec(null, GSTCAPS_JSON, MESA)
+      vManager.getVideoDevices((err, data) => {
+        assert.equal(err, null)
+        assert.equal(data.devices[0].value, '/base/axi/imx708')
+        assert.deepEqual(vManager.encoders, { H264: 'hardware', H265: 'software' })
+        done()
+      })
+    })
+
+    it('returns an error when gstcaps.py exits non-zero', function (done) {
+      settings.clear()
+      const vManager = new VideoStream(settings)
+      const error = Object.assign(new Error('Command failed'), { code: 1 })
+      vManager.execCommand = fakeExec(error, GSTCAPS_JSON, 'Traceback\n')
+      vManager.getVideoDevices((err, data) => {
+        assert.ok(err)
+        assert.deepEqual(data.devices, [])
+        done()
+      })
+    })
+
+    it('returns an error when stdout is not the device JSON', function (done) {
+      settings.clear()
+      const vManager = new VideoStream(settings)
+      vManager.execCommand = fakeExec(null, 'not json', '')
+      vManager.getVideoDevices((err, data) => {
+        assert.ok(err)
+        assert.deepEqual(data.devices, [])
+        vManager.execCommand = fakeExec(null, '{"encoders": {}}', '')
+        vManager.getVideoDevices((err2) => {
+          assert.ok(err2)
+          done()
+        })
+      })
+    })
+  })
+
+  describe('camera start at server start', function () {
+    const SAVED = { device: '/dev/video0', width: 1280, height: 720, format: 'video/x-raw', fps: 30, bitrate: 1100, rotation: 0 }
+    const VISION = { enabled: true, width: 640, height: 360, fps: 15, pixelFormat: 'NV12' }
+
+    // Saved configuration of a camera that was running at shutdown
+    const savedManager = () => {
+      settings.clear()
+      settings.setValue('camera.active', false)
+      settings.setValue('camera.useHeartbeat', true)
+      settings.setValue('camera.videoSettings', SAVED)
+      settings.setValue('camera.visionBuffer', VISION)
+      const vManager = new VideoStream(settings)
+      settings.setValue('camera.active', true)
+      vManager.delays = []
+      vManager.setTimer = (fn, ms) => { vManager.delays.push(ms); setImmediate(fn) }
+      return vManager
+    }
+
+    const assertSettingsKept = () => {
+      assert.equal(settings.value('camera.active'), true)
+      assert.equal(settings.value('camera.useHeartbeat'), true)
+      assert.deepEqual(settings.value('camera.videoSettings'), SAVED)
+      assert.deepEqual(settings.value('camera.visionBuffer'), VISION)
+    }
+
+    it('retries after a failed device scan and starts the camera', async function () {
+      const vManager = savedManager()
+      let scans = 0
+      vManager.getVideoDevices = (cb) => setImmediate(() => cb(++scans === 1 ? 'scan failed' : null, {}))
+      let starts = 0
+      vManager.startCamera = (cb) => { starts++; setImmediate(() => cb(null, { active: true })) }
+
+      await vManager.initialize()
+
+      assert.equal(scans, 2)
+      assert.equal(starts, 1)
+      assert.deepEqual(vManager.delays, [5000])
+      assert.equal(vManager.active, true)
+      assert.deepEqual(vManager.videoSettings, VideoStream.normalizeVideoSettings(SAVED))
+      assertSettingsKept()
+    })
+
+    it('keeps the saved settings when every attempt fails', async function () {
+      const vManager = savedManager()
+      let scans = 0
+      vManager.getVideoDevices = (cb) => setImmediate(() => { scans++; cb(null, {}) })
+      vManager.startCamera = (cb) => setImmediate(() => cb(new Error('Streaming exited immediately (Code: 1)')))
+
+      await vManager.initialize()
+
+      assert.equal(scans, 3)
+      assert.deepEqual(vManager.delays, [5000, 5000])
+      assert.equal(vManager.active, false)
+      assert.deepEqual(vManager.videoSettings, VideoStream.normalizeVideoSettings(SAVED))
+      assert.deepEqual(vManager.visionBuffer, VISION)
+      assertSettingsKept()
+    })
+
+    it('stops retrying after a stop during the wait', async function () {
+      const vManager = savedManager()
+      let scans = 0
+      vManager.getVideoDevices = (cb) => setImmediate(() => { scans++; cb('scan failed', {}) })
+      vManager.setTimer = (fn) => { vManager.startGeneration++; setImmediate(fn) }
+
+      await vManager.initialize()
+
+      assert.equal(scans, 1)
+      assertSettingsKept()
+    })
+  })
+
 })
