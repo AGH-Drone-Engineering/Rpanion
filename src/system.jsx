@@ -274,7 +274,7 @@ class SystemPage extends basePage {
             <dt>Node.js</dt><dd>{this.state.Nodejsversion}</dd>
             <dt>Rpanion-server</dt><dd>{this.state.rpanionversion}</dd>
           </dl>
-          <a href="https://www.docs.rpanion.com/software/rpanion-server" target="_blank" rel="noreferrer">Documentation</a>
+          <a href="https://github.com/AGH-Drone-Engineering/Rpanion#readme" target="_blank" rel="noreferrer">Documentation</a>
         </Section>
 
         <Section title="Power">
