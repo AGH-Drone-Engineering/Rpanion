@@ -436,6 +436,7 @@ app.post('/api/login', [check('username').escape().isLength({ min: 2, max:20 }),
       const token = jwt.sign({ username: username }, RPANION_SECRET_KEY, {
         expiresIn: '1h', // Token expires in 1 hour
       })
+      setAuthCookie(req, res, token, jwt.decode(token).exp)
       res.send({
         token: token
       })
@@ -530,6 +531,11 @@ app.post('/api/logout', authenticateToken, async (req, res) => {
   // Add token to the blacklist
   tokenBlacklist.push(token)
   terminal.closeToken(token)
+  const cookieToken = getCookieToken(req)
+  if (cookieToken && cookieToken !== token) {
+    tokenBlacklist.push(cookieToken)
+  }
+  res.clearCookie(AUTH_COOKIE, authCookieOptions(req))
 
   res.send({
     token: token
@@ -540,14 +546,57 @@ app.post('/api/logout', authenticateToken, async (req, res) => {
 app.post('/api/auth', authenticateToken, async (req, res) => {
   const authEnabled = !(process.env.NODE_ENV === 'development' || process.env.DISABLE_AUTH === '1')
 
+  // Refresh the download cookie
+  if (authEnabled) {
+    setAuthCookie(req, res, getBearerToken(req), req.user.exp)
+  }
+
   res.setHeader('Content-Type', 'application/json')
   res.send(JSON.stringify({
     authEnabled
   }))
 })
 
+const AUTH_COOKIE = 'rpanion_token'
+
+function authCookieOptions(req) {
+  return { httpOnly: true, sameSite: 'strict', path: '/', secure: req.secure }
+}
+
+function setAuthCookie(req, res, token, exp) {
+  res.cookie(AUTH_COOKIE, token, { ...authCookieOptions(req), expires: new Date(exp * 1000) })
+}
+
+function getBearerToken(req) {
+  const authHeader = req.headers['authorization']
+  return typeof authHeader === 'string' ? authHeader.split(' ')[1] : undefined
+}
+
+function getCookieToken(req) {
+  const cookieHeader = req.headers['cookie']
+  if (typeof cookieHeader !== 'string') {
+    return undefined
+  }
+  for (const part of cookieHeader.split(';')) {
+    const sep = part.indexOf('=')
+    if (sep > 0 && part.slice(0, sep).trim() === AUTH_COOKIE) {
+      return part.slice(sep + 1).trim()
+    }
+  }
+  return undefined
+}
+
 // Middleware to check if the request has a valid token
 function authenticateToken(req, res, next) {
+  return verifyRequestToken(getBearerToken(req), req, res, next)
+}
+
+// Log and media downloads: Authorization header or login cookie
+function authenticateFileRequest(req, res, next) {
+  return verifyRequestToken(getBearerToken(req) || getCookieToken(req), req, res, next)
+}
+
+function verifyRequestToken(token, req, res, next) {
   // Skip authentication in development mode
   if (process.env.NODE_ENV === 'development' || process.env.DISABLE_AUTH === '1') {
     return next();
@@ -562,15 +611,6 @@ function authenticateToken(req, res, next) {
       return next(new Error(message))
     }
     return res.status(statusCode).json({ error: message, message })
-  }
-
-  // Extract token
-  let token;
-  try {
-    const authHeader = req.headers['authorization']
-    token = authHeader && authHeader.split(' ')[1]
-  } catch (err) {
-    return sendError(401, 'Access denied. No token provided.')
   }
 
   if (!token) {
@@ -924,11 +964,11 @@ app.get('/api/networkclients', authenticateToken, (req, res) => {
 })
 
 // Serve the logfiles
-app.use('/logdownload/telemetry', express.static(logpaths.tlogDir))
-app.use('/logdownload/bin', express.static(logpaths.binDir))
-app.use('/logdownload/kmz', express.static(logpaths.kmzDir))
+app.use('/logdownload/telemetry', authenticateFileRequest, express.static(logpaths.tlogDir))
+app.use('/logdownload/bin', authenticateFileRequest, express.static(logpaths.binDir))
+app.use('/logdownload/kmz', authenticateFileRequest, express.static(logpaths.kmzDir))
 // Serve the media files
-app.use('/media', express.static(MEDIA_ROOT))
+app.use('/media', authenticateFileRequest, express.static(MEDIA_ROOT))
 
 app.get('/api/logfiles', authenticateToken, (req, res) => {
   try {

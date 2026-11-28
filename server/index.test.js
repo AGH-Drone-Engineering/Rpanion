@@ -3,9 +3,12 @@ const assert = require('assert');
 const { describe, it, before, after, afterEach } = require('mocha');
 const http = require('http');
 const os = require('os');
+const fs = require('fs');
+const path = require('path');
 
 // Import the Express app
 const app = require('./index');
+const logpaths = require('./paths');
 
 let server;
 
@@ -142,6 +145,141 @@ describe('Express server', function () {
     it('rejects an invalid token on /api/camera/startsaved', async function () {
       const response = await request('POST', '/api/camera/startsaved', {}, { Authorization: 'Bearer invalid' });
       assert.equal(response.statusCode, 403);
+    });
+  });
+
+  describe('log and media downloads', function () {
+    const stamp = `authtest-${process.pid}`;
+    const files = {
+      tlog: { dir: logpaths.tlogDir, name: `${stamp}.tlog`, content: 'tlog-content' },
+      bin: { dir: logpaths.binDir, name: `${stamp}.bin`, content: 'bin-content' },
+      kmz: { dir: logpaths.kmzDir, name: `${stamp}.kmz`, content: 'kmz-content' },
+      media: { dir: logpaths.mediaDir, name: `${stamp}.jpg`, content: 'media-content' },
+      secret: { dir: logpaths.logsDir, name: `${stamp}-secret.txt`, content: 'secret-content' }
+    };
+    const urls = {
+      tlog: `/logdownload/telemetry/${files.tlog.name}`,
+      bin: `/logdownload/bin/${files.bin.name}`,
+      kmz: `/logdownload/kmz/${files.kmz.name}`,
+      media: `/media/${files.media.name}`
+    };
+    const created = [];
+    let savedEnv;
+    let token;
+    let setCookie;
+
+    before(async function () {
+      for (const file of Object.values(files)) {
+        const firstCreated = fs.mkdirSync(file.dir, { recursive: true });
+        if (firstCreated) created.push(firstCreated);
+        fs.writeFileSync(path.join(file.dir, file.name), file.content);
+        created.push(path.join(file.dir, file.name));
+      }
+      savedEnv = { NODE_ENV: process.env.NODE_ENV, DISABLE_AUTH: process.env.DISABLE_AUTH };
+      process.env.NODE_ENV = 'production';
+      delete process.env.DISABLE_AUTH;
+      const response = await request('POST', '/api/login', { username: 'admin', password: 'admin' });
+      assert.equal(response.statusCode, 200);
+      token = response.json.token;
+      setCookie = [].concat(response.headers['set-cookie'] || []).find(c => c.startsWith('rpanion_token='));
+    });
+    after(function () {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      for (const p of created.reverse()) fs.rmSync(p, { recursive: true, force: true });
+    });
+
+    for (const kind of Object.keys(urls)) {
+      it(`GET ${kind} without login returns 401`, async function () {
+        const response = await request('GET', urls[kind]);
+        assert.equal(response.statusCode, 401);
+        assert.ok(!response.body.includes(files[kind].content));
+      });
+    }
+
+    for (const kind of ['tlog', 'media']) {
+      it(`GET ${kind} with the Authorization header returns the file`, async function () {
+        const response = await request('GET', urls[kind], undefined, { Authorization: `Bearer ${token}` });
+        assert.equal(response.statusCode, 200);
+        assert.equal(response.body, files[kind].content);
+      });
+
+      it(`GET ${kind} with the login cookie returns the file`, async function () {
+        const response = await request('GET', urls[kind], undefined, { Cookie: `rpanion_token=${token}` });
+        assert.equal(response.statusCode, 200);
+        assert.equal(response.body, files[kind].content);
+      });
+    }
+
+    it('login sets an HttpOnly SameSite=Strict cookie with the token', function () {
+      assert.ok(setCookie, 'no rpanion_token cookie');
+      assert.equal(setCookie.split(';')[0], `rpanion_token=${token}`);
+      assert.match(setCookie, /; HttpOnly/i);
+      assert.match(setCookie, /; SameSite=Strict/i);
+      assert.match(setCookie, /; Path=\/(;|$)/);
+      const expires = Date.parse(/; Expires=([^;]+)/i.exec(setCookie)[1]);
+      const exp = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).exp;
+      assert.ok(Math.abs(expires - exp * 1000) < 1000);
+    });
+
+    it('rejects an invalid cookie', async function () {
+      const response = await request('GET', urls.tlog, undefined, { Cookie: 'rpanion_token=invalid' });
+      assert.equal(response.statusCode, 403);
+      assert.ok(!response.body.includes(files.tlog.content));
+    });
+
+    it('does not accept the cookie on /api routes', async function () {
+      const response = await request('GET', '/api/users', undefined, { Cookie: `rpanion_token=${token}` });
+      assert.equal(response.statusCode, 401);
+    });
+
+    for (const url of [
+      `/logdownload/telemetry/../${files.secret.name}`,
+      `/logdownload/telemetry/..%2f${files.secret.name}`,
+      `/logdownload/telemetry/%2e%2e/${files.secret.name}`,
+      `/media/../${files.secret.name}`,
+      `/media/..%2f${files.secret.name}`
+    ]) {
+      it(`blocks path traversal ${url}`, async function () {
+        const response = await request('GET', url, undefined, { Authorization: `Bearer ${token}` });
+        assert.ok(response.statusCode >= 400 && response.statusCode < 500, `status ${response.statusCode}`);
+        assert.ok(!response.body.includes(files.secret.content));
+      });
+    }
+
+    it('serves files without login when DISABLE_AUTH=1', async function () {
+      process.env.DISABLE_AUTH = '1';
+      try {
+        for (const kind of Object.keys(urls)) {
+          const response = await request('GET', urls[kind]);
+          assert.equal(response.statusCode, 200);
+          assert.equal(response.body, files[kind].content);
+        }
+      } finally {
+        delete process.env.DISABLE_AUTH;
+      }
+    });
+
+    it('POST /api/auth sets the cookie from the Authorization header', async function () {
+      const response = await request('POST', '/api/auth', {}, { Authorization: `Bearer ${token}` });
+      assert.equal(response.statusCode, 200);
+      const cookie = [].concat(response.headers['set-cookie'] || []).find(c => c.startsWith('rpanion_token='));
+      assert.ok(cookie, 'no rpanion_token cookie');
+      assert.equal(cookie.split(';')[0], `rpanion_token=${token}`);
+      assert.match(cookie, /; HttpOnly/i);
+    });
+
+    // Runs last: logout blacklists the token
+    it('logout clears the cookie and revokes the cookie token', async function () {
+      const response = await request('POST', '/api/logout', {}, { Authorization: `Bearer ${token}`, Cookie: `rpanion_token=${token}` });
+      assert.equal(response.statusCode, 200);
+      const cleared = [].concat(response.headers['set-cookie'] || []).find(c => c.startsWith('rpanion_token='));
+      assert.ok(cleared, 'cookie not cleared');
+      assert.ok(Date.parse(/; Expires=([^;]+)/i.exec(cleared)[1]) < Date.now());
+      const after = await request('GET', urls.tlog, undefined, { Cookie: `rpanion_token=${token}` });
+      assert.equal(after.statusCode, 401);
     });
   });
 
