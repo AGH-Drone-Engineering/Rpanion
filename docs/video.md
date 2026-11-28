@@ -22,7 +22,7 @@ Contents:
 |---|---|---|
 | Stream | RTSP server on port 8554 or RTP/UDP push to one address; H.264 or H.265 | camera started and Stream on; RTSP encodes only while a client is connected |
 | Recording | MP4 file of the encoded stream with the same resolution, frame rate, bitrate and codec | Start Recording, Record on Start, MAVLink `VIDEO_START_CAPTURE`, or a script |
-| Onboard vision buffer | raw frames in `/dev/shm/rpanion-vision`, read by scripts through `rpanion-drone` `d.camera` or `rpanion-vision` `VisionReader` | Onboard Vision Output enabled; frames are produced only while a reader is connected |
+| Onboard vision buffer | raw frames in `/dev/shm/rpanion-vision`, read by scripts through `rpanion_drone` `d.camera` or `rpanion_vision` `VisionReader` | Onboard Vision Output enabled; frames are produced only while a reader is connected |
 | Photos | JPEG at the camera resolution, geotagged from the flight controller position | Take Photo, or MAVLink `IMAGE_START_CAPTURE` / `DO_DIGICAM_CONTROL` |
 
 None of the branches restarts the camera. Photos and recording work with the stream on, off, or disabled.
@@ -261,7 +261,7 @@ Backend and page use the same rules:
 
 ### Vision buffer
 
-A frame ring in `/dev/shm/rpanion-vision` plus a control socket `/dev/shm/rpanion-vision.ctl`, both in group `video` with modes `0640` and `0660`. `packages/rpanion-vision` implements both sides; [vision-buffer.md](vision-buffer.md) holds the byte layout and the Python API.
+A frame ring in `/dev/shm/rpanion-vision` plus a control socket `/dev/shm/rpanion-vision.ctl`, both in group `video` with modes `0640` and `0660`. `python/lib/rpanion_vision` implements both sides; [vision-buffer.md](vision-buffer.md) holds the byte layout and the Python API.
 
 Why shared memory: measured on a CM5 with a synthetic 30 fps source, one repetition of 20 s each.
 
@@ -458,8 +458,8 @@ For H.265, `avdec_h265` comes before `v4l2slh265dec`. Measured on a Pi 5 with H.
 
 ### Development
 
-- Python tests: `npm run testpython`. The interpreter is `$RPANION_PYTHON`, else `python/.venv/bin/python3`, else `python3`. The runs cover `python/tests` and `packages/rpanion-vision/tests`. Tests that need GStreamer elements, picamera2 or libcamera skip when these are missing.
-- `video-server.py` and `python/tests/camera_helpers.py` add `packages/rpanion-vision/src` to `sys.path` before they import `pipeline.*`, so the package is used straight from the checkout, or from `app/packages/rpanion-vision/src` in the `.deb`, and is not installed into the venv.
+- Python tests: `npm run testpython`. The interpreter is `$RPANION_PYTHON`, else `python/.venv/bin/python3`, else `python3`. The run covers `python/tests` with `python/tests/drone` and `python/tests/vision`. Tests that need GStreamer elements, picamera2 or libcamera skip when these are missing.
+- `video-server.py` and `python/tests/camera_helpers.py` add `python/lib` to `sys.path` before they import `pipeline.*`, so the package is used straight from the checkout, or from `app/python/lib` in the `.deb`, and is not installed into the venv.
 - Tests and manual runs use `--vision-path`, `--vision-ctl-path` and a non-default `--rtsp-port`, because the running service owns `/dev/shm/rpanion-vision` and port 8554.
 - Node tests: `npm run testback`; page tests: `npm run testfront`.
 - Python dependencies come from apt: `python3-gst-1.0`, `python3-numpy`, `python3-opencv`, `gstreamer1.0-libav`; `python3-picamera2`, `python3-libcamera` and `python3-piexif` come with Raspberry Pi OS.

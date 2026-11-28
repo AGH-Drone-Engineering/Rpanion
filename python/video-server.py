@@ -20,8 +20,8 @@ gi.require_version("GstRtsp", "1.0")
 gi.require_version("GstRtspServer", "1.0")
 from gi.repository import Gst, GstRtspServer, GLib
 
-# rpanion_vision is used from the checkout/package directory, not installed in the venv
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packages", "rpanion-vision", "src"))
+# rpanion_vision from python/lib next to this script, not installed in the venv
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 
 from pipeline.branches import RecordSpec, SourceSpec, StreamSpec, VisionSpec, udp_sink
 from pipeline.control import Producer, ProducerConfig, local_addresses

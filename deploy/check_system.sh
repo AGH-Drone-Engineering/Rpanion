@@ -115,6 +115,8 @@ chk "cam:list" "rpicam-hello --list-cameras 2>&1 | grep -q ':' || v4l2-ctl --lis
 
 ## Python and Node
 chk "py:imports" "python3 -c 'import rpanion_drone, rpanion_vision, pymavlink, numpy, cv2, yaml, gi, picamera2, libcamera'"
+chk "py:lib-path" "cd / && python3 -c 'import rpanion_drone, rpanion_vision; assert rpanion_drone.__file__.startswith(\"$APP/python/lib/\"), rpanion_drone.__file__; assert rpanion_vision.__file__.startswith(\"$APP/python/lib/\"), rpanion_vision.__file__'"
+chk "py:no-app-modules" "cd / && ! python3 -c 'import pipeline' 2>/dev/null && ! python3 -c 'import gstcaps' 2>/dev/null"
 chk "py:piexif" "python3 -c 'import piexif'"
 chk "py:venv-imports" "$APP/python/.venv/bin/python3 -c 'import pymavlink, fastcrc, numpy, gi'"
 chk "node:server-deps" "cd $APP && node -e \"for (const d of ['express','socket.io','node-mavlink','settings-store','systeminformation','express-validator','ntrip-client','app-root-path','bcryptjs','compression','express-fileupload','jsonwebtoken','express-rate-limit','@serialport/bindings-cpp','node-pty']) require(d)\""
