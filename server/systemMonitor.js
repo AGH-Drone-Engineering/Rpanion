@@ -185,4 +185,4 @@ class SystemMonitor {
   }
 }
 
-module.exports = { SystemMonitor, parseMeminfo, DEFAULT_CAPACITY, DEFAULT_INTERVAL_MS }
+module.exports = { SystemMonitor, parseMeminfo, busyTimes, DEFAULT_CAPACITY, DEFAULT_INTERVAL_MS }

@@ -55,7 +55,7 @@ beforeAll(() => {
 const STATUS = {
   installed: true,
   activeState: 'active',
-  memory: { controller: true, anonBytes: 512 * 1048576, totalBytes: 4096 * 1048576, oomKills: 1 },
+  memory: { usedBytes: 512 * 1048576, totalBytes: 4096 * 1048576, oomKills: 1 },
   cpu: { usageUsec: 1000000, cores: 4 },
   sampledAt: 1000
 }
@@ -192,8 +192,8 @@ describe('TerminalSession', () => {
     expect(div.querySelectorAll('.progress-bar')).toHaveLength(2)
   })
 
-  test('memory is shown as unavailable without the memory controller', async () => {
-    status = { ...STATUS, memory: { controller: false, anonBytes: null, totalBytes: 4096 * 1048576, oomKills: null } }
+  test('memory is shown as unavailable without data', async () => {
+    status = { ...STATUS, memory: { usedBytes: null, totalBytes: 4096 * 1048576, oomKills: null } }
     const div = await render()
     await act(async () => {})
     expect(div.textContent).toContain('Memory: unavailable')

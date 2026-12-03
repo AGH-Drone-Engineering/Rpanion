@@ -1,11 +1,12 @@
 /*
  * System side of the web terminal: state of rpanion-terminal.service, start/stop through sudoers
- * rules, and the cgroup counters of user-1000.slice (the slice shared by the terminal and SSH
- * sessions of user pi; no swap for it, see deploy/rpanion-user-slice.conf).
+ * rules, system memory and CPU, and the OOM kill counter of user-1000.slice (the slice shared by
+ * the terminal and SSH sessions of user pi; no swap for it, see deploy/rpanion-user-slice.conf).
  */
 const childProcess = require('child_process')
 const fs = require('fs')
 const os = require('os')
+const { parseMeminfo, busyTimes } = require('./systemMonitor')
 
 const UNIT = 'rpanion-terminal'
 const SYSTEMCTL = '/usr/bin/systemctl'
@@ -19,7 +20,7 @@ const SESSION_NAME = /^web-[0-9a-f]{12}$/
 const WINDOW_ID = /^@\d+$/
 const SLICE_DIR = '/sys/fs/cgroup/user.slice/user-1000.slice'
 const PATHS = {
-  controllers: '/sys/fs/cgroup/cgroup.controllers',
+  meminfo: '/proc/meminfo',
   sliceDir: SLICE_DIR
 }
 // "key value" and "key=value" lines
@@ -55,7 +56,7 @@ function parseWindows (text) {
   return windows.sort((a, b) => a.index - b.index)
 }
 
-function createTerminalSystem ({ execFile = childProcess.execFile, readFile = fs.promises.readFile, paths = {} } = {}) {
+function createTerminalSystem ({ execFile = childProcess.execFile, readFile = fs.promises.readFile, cpusFn = os.cpus, paths = {} } = {}) {
   const p = { ...PATHS, ...paths }
 
   const run = (command, args) => new Promise((resolve, reject) => {
@@ -157,19 +158,18 @@ function createTerminalSystem ({ execFile = childProcess.execFile, readFile = fs
       return panes
     },
 
+    // Memory and CPU of the whole system, as on the Overview page
     async getStats () {
-      const controllers = await read(p.controllers)
-      const stat = parseKeyValues(await read(`${p.sliceDir}/memory.stat`), ' ')
-      const cpu = parseKeyValues(await read(`${p.sliceDir}/cpu.stat`), ' ')
-      const hasMemory = stat.anon !== undefined
+      const mem = parseMeminfo((await read(p.meminfo)) || '')
+      const cpus = cpusFn()
+      const busyMs = cpus.length > 0 ? busyTimes(cpus).reduce((sum, c) => sum + c.busy, 0) : null
       return {
         memory: {
-          controller: /\bmemory\b/.test(controllers || '') && hasMemory,
-          anonBytes: hasMemory ? Number(stat.anon) : null,
-          totalBytes: os.totalmem(),
+          usedBytes: mem ? mem.used : null,
+          totalBytes: mem ? mem.total : os.totalmem(),
           oomKills: await readOomKills()
         },
-        cpu: { usageUsec: cpu.usage_usec === undefined ? null : Number(cpu.usage_usec), cores: os.cpus().length },
+        cpu: { usageUsec: busyMs === null ? null : Math.round(busyMs * 1000), cores: cpus.length },
         sampledAt: Date.now()
       }
     }

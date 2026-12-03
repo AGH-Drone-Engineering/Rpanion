@@ -14,13 +14,12 @@ afterEach(() => {
 
 const MB = 1024 * 1024
 
-function status ({ controller = true, anonMb = 512, totalMb = 2048, usageUsec = 0, sampledAt = 0, oomKills = 0 } = {}) {
+function status ({ usedMb = 512, totalMb = 2048, usageUsec = 0, sampledAt = 0, oomKills = 0 } = {}) {
   return {
     memory: {
-      controller,
-      anonBytes: controller ? anonMb * MB : null,
+      usedBytes: usedMb === null ? null : usedMb * MB,
       totalBytes: totalMb * MB,
-      oomKills: controller ? oomKills : null
+      oomKills
     },
     cpu: { usageUsec, cores: 4 },
     sampledAt
@@ -64,8 +63,8 @@ describe('SessionStats', () => {
     expect(div.querySelectorAll('[aria-label="Help"]')).toHaveLength(1)
   })
 
-  test('shows memory as unavailable without the memory controller', () => {
-    const { div } = render({ status: status({ controller: false }) })
+  test('shows memory and OOM kills as unavailable without data', () => {
+    const { div } = render({ status: status({ usedMb: null, oomKills: null }) })
     expect(div.textContent).toContain('Memory: unavailable')
     expect(div.textContent).toContain('Killed when out of memory: unavailable')
   })

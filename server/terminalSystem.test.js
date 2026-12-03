@@ -9,34 +9,32 @@ function files (map) {
 }
 
 const PATHS = {
-  controllers: '/r/controllers',
+  meminfo: '/r/meminfo',
   sliceDir: '/r/slice'
 }
 
-function make (map, execFile = () => {}) {
-  return createTerminalSystem({ execFile, readFile: files(map), paths: PATHS })
+const cpu = (user, sys, idle) => ({ times: { user, nice: 0, sys, idle, irq: 0 } })
+
+function make (map, execFile = () => {}, cpusFn = () => [cpu(100, 20, 500), cpu(30, 5, 700)]) {
+  return createTerminalSystem({ execFile, readFile: files(map), cpusFn, paths: PATHS })
 }
 
 describe('terminalSystem', function () {
-  it('getStats() reads the slice counters', async function () {
+  it('getStats() reads system memory, system CPU and the slice OOM kills', async function () {
     const system = make({
-      '/r/controllers': 'cpuset cpu io memory pids\n',
-      '/r/slice/memory.stat': 'anon 1048576\nfile 4096\n',
-      '/r/slice/memory.events': 'low 0\nhigh 0\nmax 0\noom 1\noom_kill 1\n',
-      '/r/slice/cpu.stat': 'usage_usec 123456\nuser_usec 100\n'
+      '/r/meminfo': 'MemTotal:        4096 kB\nMemFree:         1024 kB\nMemAvailable:    3072 kB\n',
+      '/r/slice/memory.events': 'low 0\nhigh 0\nmax 0\noom 1\noom_kill 1\n'
     })
     const stats = await system.getStats()
-    assert.deepStrictEqual(stats.memory, { controller: true, anonBytes: 1048576, totalBytes: require('os').totalmem(), oomKills: 1 })
-    assert.deepStrictEqual(stats.cpu, { usageUsec: 123456, cores: require('os').cpus().length })
+    assert.deepStrictEqual(stats.memory, { usedBytes: 1024 * 1024, totalBytes: 4096 * 1024, oomKills: 1 })
+    assert.deepStrictEqual(stats.cpu, { usageUsec: 155000, cores: 2 })
   })
 
-  it('getStats() without the memory controller', async function () {
-    const system = make({
-      '/r/controllers': 'cpuset cpu io pids\n',
-      '/r/slice/cpu.stat': 'usage_usec 5\n'
-    })
+  it('getStats() without /proc/meminfo, CPU times and the slice memory counters', async function () {
+    const system = make({}, () => {}, () => [])
     const stats = await system.getStats()
-    assert.deepStrictEqual(stats.memory, { controller: false, anonBytes: null, totalBytes: require('os').totalmem(), oomKills: null })
+    assert.deepStrictEqual(stats.memory, { usedBytes: null, totalBytes: require('os').totalmem(), oomKills: null })
+    assert.deepStrictEqual(stats.cpu, { usageUsec: null, cores: 0 })
   })
 
   it('getActiveState() parses systemctl show', async function () {
