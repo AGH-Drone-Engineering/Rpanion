@@ -51,7 +51,7 @@ with Drone(calibration="cam.yaml") as d:
 
 | Member | Type | Description |
 |---|---|---|
-| `state` | `FcState` | `connected`: autopilot heartbeat within 2 s; `mode` is `None` before the first one |
+| `state` | `FcState` | `connected`: autopilot heartbeat within 2 s; `armed`, `mode` and `battery` are `None` while not connected |
 | `pose` | `Pose \| None` | latest position and attitude |
 | `gps` | `GeoPoint \| None` | latest global position |
 | `pose_at(stamp)` | `Pose \| None` | pose at a frame capture time given as `Stamp` or monotonic ns, interpolated; `None` outside the last 5 s |

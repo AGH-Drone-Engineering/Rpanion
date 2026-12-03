@@ -174,7 +174,7 @@ class FlightController:
     def __init__(self, url: str = DEFAULT_URL, lock_path: str = DEFAULT_LOCK_PATH):
         self._cond = threading.Condition()
         self._heartbeat_ns: Optional[int] = None
-        self._armed = False
+        self._armed: Optional[bool] = None
         self._mode: Optional[FlightMode] = None
         self._battery: Optional[Battery] = None
         self._gps: Optional[GeoPoint] = None
@@ -266,8 +266,10 @@ class FlightController:
     @property
     def state(self) -> FcState:
         with self._cond:
-            return FcState(connected=self._connected_locked(), armed=self._armed, mode=self._mode,
-                           battery=self._battery)
+            # last heartbeat values are stale after the link is lost
+            if not self._connected_locked():
+                return FcState(connected=False, armed=None, mode=None, battery=None)
+            return FcState(connected=True, armed=self._armed, mode=self._mode, battery=self._battery)
 
     @property
     def gps(self) -> Optional[GeoPoint]:
