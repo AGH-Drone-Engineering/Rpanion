@@ -52,7 +52,10 @@ class HomeTest(FcCase):
     def test_home_is_requested_once_when_missing(self):
         self.start()
         self.ap.home = (1.5, -2.5, 0.25)
+        self.ap.home_delay = 0.2
+        start = time.monotonic()
         self.assertEqual(self.fc._home_ned(), (1.5, -2.5, 0.25))
+        self.assertLess(time.monotonic() - start, 1.0)
         self.assertEqual(self.fc._home_ned(), (1.5, -2.5, 0.25))
         requests = [m for m in self.ap.messages("COMMAND_LONG") if m.command == REQUEST_MESSAGE]
         self.assertEqual([m.param1 for m in requests], [242.0])

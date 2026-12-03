@@ -49,6 +49,7 @@ class FakeAutopilot:
         self.mission_items = {}
         self.params = {}  # name -> (value, MAV_PARAM_TYPE)
         self.px4_bytewise = False  # integer parameters are sent as the float with the same bit pattern
+        self.home_delay = 0.0  # seconds between the ACK and HOME_POSITION
         self.home = None  # (x, y, z) sent in answer to REQUEST_MESSAGE 242
         self.boot_ns = time.monotonic_ns()
 
@@ -170,7 +171,7 @@ class FakeAutopilot:
     def _on_command_long(self, m):
         if m.command == mavlink.MAV_CMD_REQUEST_MESSAGE and m.param1 == 242 and self.home is not None:
             self._ack(m, ACCEPTED)
-            self.send_home(*self.home)
+            threading.Timer(self.home_delay, self.send_home, self.home).start()
             return
         replies = self.results.get(m.command)
         reply = replies.pop(0) if replies else ACCEPTED

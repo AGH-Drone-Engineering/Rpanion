@@ -237,6 +237,7 @@ class FlightController:
                 self._landed_state, self._landed_ns = msg.landed_state, recv_ns
             elif mtype == "HOME_POSITION":
                 self._home = (msg.x, msg.y, msg.z)
+                self._cond.notify_all()
 
     def _boot_ns(self, time_boot_ms: int, recv_ns: int) -> int:
         boot_ns = time_boot_ms * 1_000_000
