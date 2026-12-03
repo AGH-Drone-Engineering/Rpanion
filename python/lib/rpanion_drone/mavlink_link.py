@@ -10,6 +10,7 @@ import fcntl
 import logging
 import os
 import queue
+import struct
 import threading
 import time
 from typing import Callable, Iterator, NamedTuple, Optional, Sequence, Tuple
@@ -288,6 +289,39 @@ class Link:
                     raise FcError("{0}: no COMMAND_ACK after IN_PROGRESS".format(name), FcReason.TIMEOUT)
         raise FcError("{0}: no COMMAND_ACK after {1} attempts".format(name, RETRIES + 1), FcReason.TIMEOUT)
 
+    def read_param(self, name: str) -> float:
+        """PARAM_VALUE for `name`; FcError(TIMEOUT) when unanswered."""
+        ts, tc = self.target()
+        # PX4 sends integer parameters as the float with the same bit pattern
+        bytewise = self.backend.name == "PX4"
+        request = self.mav.param_request_read_encode(ts, tc, name.encode(), -1)
+        with self._subscribe(("PARAM_VALUE",)) as q:
+            for _ in range(RETRIES + 1):
+                self.send(request)
+                deadline = time.monotonic() + ACK_TIMEOUT
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        reply = q.get(timeout=remaining)
+                    except queue.Empty:
+                        break
+                    if reply.param_id.rstrip("\x00") != name:
+                        continue
+                    value = reply.param_value
+                    m = self.mavlink
+                    if bytewise and m.MAV_PARAM_TYPE_UINT8 <= reply.param_type <= m.MAV_PARAM_TYPE_INT32:
+                        fmt = "<I" if reply.param_type in (m.MAV_PARAM_TYPE_UINT8, m.MAV_PARAM_TYPE_UINT16,
+                                                           m.MAV_PARAM_TYPE_UINT32) else "<i"
+                        return float(struct.unpack(fmt, struct.pack("<f", value))[0])
+                    return value
+        raise FcError("parameter {0}: no PARAM_VALUE after {1} attempts".format(name, RETRIES + 1), FcReason.TIMEOUT)
+
+    def request_message(self, msg_id: int) -> None:
+        """MAV_CMD_REQUEST_MESSAGE; the message arrives through on_message."""
+        self.command_long(self.mavlink.MAV_CMD_REQUEST_MESSAGE, msg_id)
+
     def _read_mission_count(self, q: queue.Queue) -> Optional[int]:
         """MISSION_COUNT answer to MISSION_REQUEST_LIST, None when unanswered."""
         m = self.mavlink
@@ -305,14 +339,16 @@ class Link:
         return None
 
     def upload_mission(self, items: Sequence) -> None:
-        """Upload `items` (rpanion_drone.mission) after a home placeholder at seq 0."""
+        """Upload `items` (rpanion_drone.mission), after a home placeholder at seq 0 when the autopilot needs one."""
         ts, tc = self.target()
         m = self.mavlink
         mav = self.mav
-        # ArduPilot overwrites seq 0 with home
-        msgs = [mav.mission_item_int_encode(ts, tc, 0, m.MAV_FRAME_GLOBAL, m.MAV_CMD_NAV_WAYPOINT, 0, 1,
-                                            0, 0, 0, 0, 0, 0, 0, m.MAV_MISSION_TYPE_MISSION)]
-        msgs += [item.to_mission_item_int(mav, ts, tc, seq) for seq, item in enumerate(items, start=1)]
+        msgs = []
+        if self.backend.mission_home_placeholder:
+            # ArduPilot overwrites seq 0 with home
+            msgs.append(mav.mission_item_int_encode(ts, tc, 0, m.MAV_FRAME_GLOBAL, m.MAV_CMD_NAV_WAYPOINT, 0, 1,
+                                                    0, 0, 0, 0, 0, 0, 0, m.MAV_MISSION_TYPE_MISSION))
+        msgs += [item.to_mission_item_int(mav, ts, tc, len(msgs) + i) for i, item in enumerate(items)]
         count = mav.mission_count_encode(ts, tc, len(msgs), m.MAV_MISSION_TYPE_MISSION)
         with self._subscribe(("MISSION_REQUEST", "MISSION_REQUEST_INT", "MISSION_ACK", "MISSION_COUNT")) as q:
             self.send(count)

@@ -107,14 +107,45 @@ class UploadTest(FcCase):
         self.check_items()
 
 
+class Px4UploadTest(FcCase):
+    def test_px4_mission_has_no_home_placeholder(self):
+        self.start(autopilot=mavlink.MAV_AUTOPILOT_PX4)
+        self.fc.upload_mission(ITEMS)
+        items = self.ap.mission_items
+        self.assertEqual(self.ap.mission_count, len(ITEMS))
+        self.assertEqual(items[0].command, mavlink.MAV_CMD_NAV_TAKEOFF)
+        self.assertEqual(items[0].frame, mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT)
+        self.assertEqual(sorted(items), list(range(len(ITEMS))))
+
+
 class ProgressTest(FcCase):
+    def current(self, seq, state=0):
+        self.ap.send(self.ap.mav.mission_current_encode(seq, 6, state))
+
     def test_home_offset_is_subtracted(self):
         self.start()
         self.assertIsNone(self.fc.mission_progress)
-        self.ap.send(self.ap.mav.mission_current_encode(3, 6))
+        self.current(3)
         self.assertTrue(self.ap.wait_for(lambda: self.fc.mission_progress == 2))
-        self.ap.send(self.ap.mav.mission_current_encode(0, 6))
+        self.current(0)
         self.assertTrue(self.ap.wait_for(lambda: self.fc.mission_progress is None))
+
+    def check_progress(self, autopilot, expected):
+        self.start(autopilot=autopilot)
+        self.fc.upload_mission(ITEMS)
+        self.current(3)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.mission_progress == expected))
+        self.current(3, state=5)  # MISSION_STATE_COMPLETE
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.mission_progress is None))
+        self.current(len(ITEMS) + 1)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc._mission_seq == len(ITEMS) + 1))
+        self.assertIsNone(self.fc.mission_progress)
+
+    def test_mission_progress_ardupilot(self):
+        self.check_progress(mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, 2)
+
+    def test_mission_progress_px4(self):
+        self.check_progress(mavlink.MAV_AUTOPILOT_PX4, 3)
 
 
 if __name__ == "__main__":

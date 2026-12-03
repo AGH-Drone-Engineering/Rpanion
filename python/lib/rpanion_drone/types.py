@@ -94,12 +94,14 @@ class Battery:
 
 @dataclass(frozen=True)
 class FcState:
-    """armed, mode and battery are None while not connected."""
+    """armed, mode, battery and landed are None while not connected; landed is None without a recent
+    EXTENDED_SYS_STATE or while the autopilot reports it as undefined."""
 
     connected: bool
     armed: Optional[bool]
     mode: Optional[FlightMode]
     battery: Optional[Battery]
+    landed: Optional[bool] = None
 
 
 class FcReason(str, enum.Enum):

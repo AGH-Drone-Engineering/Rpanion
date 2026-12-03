@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import socket
+import struct
 import tempfile
 import threading
 import time
@@ -46,6 +47,9 @@ class FakeAutopilot:
         self.mission_result = mavlink.MAV_MISSION_ACCEPTED
         self.mission_count = 0
         self.mission_items = {}
+        self.params = {}  # name -> (value, MAV_PARAM_TYPE)
+        self.px4_bytewise = False  # integer parameters are sent as the float with the same bit pattern
+        self.home = None  # (x, y, z) sent in answer to REQUEST_MESSAGE 242
         self.boot_ns = time.monotonic_ns()
 
         self.lock = threading.Lock()
@@ -107,6 +111,21 @@ class FakeAutopilot:
         self.send(self.mav.distance_sensor_encode(self.boot_ms(), min_cm, max_cm, current_cm,
                                                   mavlink.MAV_DISTANCE_SENSOR_LASER, 0, orientation, 0))
 
+    def send_extended_sys_state(self, landed_state):
+        self.send(self.mav.extended_sys_state_encode(0, landed_state))
+
+    def send_home(self, x, y, z):
+        self.send(self.mav.home_position_encode(0, 0, 0, x, y, z, [1, 0, 0, 0], 0, 0, 0))
+
+    def _on_param_request_read(self, m):
+        entry = self.params.get(m.param_id)
+        if entry is None:
+            return
+        value, ptype = entry
+        if self.px4_bytewise and ptype <= mavlink.MAV_PARAM_TYPE_INT32:
+            value = struct.unpack("<f", struct.pack("<i", int(value)))[0]
+        self.send(self.mav.param_value_encode(m.param_id.encode(), value, ptype, len(self.params), 0))
+
     def _heartbeat_loop(self):
         while not self._stop.wait(self._heartbeat_period):
             if self.heartbeats:
@@ -149,6 +168,10 @@ class FakeAutopilot:
         self.send(self.mav.command_ack_encode(m.command, result, 0, 0, ts, tc))
 
     def _on_command_long(self, m):
+        if m.command == mavlink.MAV_CMD_REQUEST_MESSAGE and m.param1 == 242 and self.home is not None:
+            self._ack(m, ACCEPTED)
+            self.send_home(*self.home)
+            return
         replies = self.results.get(m.command)
         reply = replies.pop(0) if replies else ACCEPTED
         if reply == DROP:

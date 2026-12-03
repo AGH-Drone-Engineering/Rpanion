@@ -27,6 +27,9 @@ CLOCK_WINDOW_NS = 5 * _NS
 # a smaller step back is reordering between messages, not a reboot
 REBOOT_STEP_NS = 1 * _NS
 MODE_CONFIRM_TIMEOUT_S = 3.0
+HOME_WAIT_S = 2.0
+LANDED_MAX_AGE_S = 2.0
+MISSION_STATE_COMPLETE = 5
 
 # SET_POSITION_TARGET_LOCAL_NED: position and yaw. Yaw is never ignored: ArduCopter then turns
 # the nose towards the target.
@@ -184,6 +187,12 @@ class FlightController:
         self._rf_last_ns: Optional[int] = None
         self._rf_streak_ns: Optional[int] = None
         self._mission_seq: Optional[int] = None
+        self._mission_state = 0
+        self._mission_len: Optional[int] = None
+        self._landed_state: Optional[int] = None
+        self._landed_ns: Optional[int] = None
+        self._home: Optional[Tuple[float, float, float]] = None
+        self._params = {}
         self._clock = ClockSync()
         self._positions = History(_lerp)
         self._attitudes = History(_slerp)
@@ -223,6 +232,11 @@ class FlightController:
                     None if msg.battery_remaining < 0 else msg.battery_remaining / 100.0)
             elif mtype == "MISSION_CURRENT":
                 self._mission_seq = msg.seq
+                self._mission_state = msg.mission_state
+            elif mtype == "EXTENDED_SYS_STATE":
+                self._landed_state, self._landed_ns = msg.landed_state, recv_ns
+            elif mtype == "HOME_POSITION":
+                self._home = (msg.x, msg.y, msg.z)
 
     def _boot_ns(self, time_boot_ms: int, recv_ns: int) -> int:
         boot_ns = time_boot_ms * 1_000_000
@@ -272,7 +286,14 @@ class FlightController:
             # last heartbeat values are stale after the link is lost
             if not self._connected_locked():
                 return FcState(connected=False, armed=None, mode=None, battery=None)
-            return FcState(connected=True, armed=self._armed, mode=self._mode, battery=self._battery)
+            return FcState(connected=True, armed=self._armed, mode=self._mode, battery=self._battery,
+                           landed=self._landed_locked())
+
+    def _landed_locked(self) -> Optional[bool]:
+        if self._landed_ns is None or time.monotonic_ns() - self._landed_ns > LANDED_MAX_AGE_S * _NS:
+            return None
+        # MAV_LANDED_STATE: 1 on ground; 2 in air, 3 takeoff, 4 landing
+        return {1: True, 2: False, 3: False, 4: False}.get(self._landed_state)
 
     @property
     def gps(self) -> Optional[GeoPoint]:
@@ -311,13 +332,42 @@ class FlightController:
     def mission_progress(self) -> Optional[int]:
         """Index in the uploaded item list of the current mission item; None before MISSION_CURRENT."""
         with self._cond:
-            seq = self._mission_seq
-        return seq - 1 if seq else None
+            seq, state, count = self._mission_seq, self._mission_state, self._mission_len
+        if seq is None or state == MISSION_STATE_COMPLETE:
+            return None
+        try:
+            index = self._link.backend.mission_index(seq)
+        except FcError:
+            return None
+        return index if index is not None and (count is None or index < count) else None
 
     @property
     def pilot_override(self) -> bool:
         with self._cond:
             return self._overridden
+
+    # -- parameters and home --
+
+    def _param(self, name: str) -> float:
+        """Parameter value, read once per connection."""
+        with self._cond:
+            if name in self._params:
+                return self._params[name]
+        value = self._link.read_param(name)
+        with self._cond:
+            self._params[name] = value
+        return value
+
+    def _home_ned(self) -> Tuple[float, float, float]:
+        """Home in local NED from HOME_POSITION; requested once when it has not arrived."""
+        with self._cond:
+            if self._home is not None:
+                return self._home
+        self._link.request_message(242)  # HOME_POSITION
+        with self._cond:
+            if not self._cond.wait_for(lambda: self._home is not None, timeout=HOME_WAIT_S):
+                raise FcError("no HOME_POSITION from the autopilot", FcReason.NO_TELEMETRY)
+            return self._home
 
     # -- checks --
 
@@ -394,7 +444,10 @@ class FlightController:
     def upload_mission(self, items: Iterable) -> None:
         """Replaces the autopilot mission with `items` (rpanion_drone.mission)."""
         self._require()
-        self._link.upload_mission(list(items))
+        items = list(items)
+        self._link.upload_mission(items)
+        with self._cond:
+            self._mission_len = len(items)
 
     # -- motion (EXTERNAL only) --
 
