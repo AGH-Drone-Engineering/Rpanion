@@ -8,7 +8,7 @@ from unittest import mock
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
-from rpanion_drone import Drone, FcError, mavlink_link
+from rpanion_drone import Drone, FcError, FcState, mavlink_link
 from rpanion_drone.fc import FlightController
 
 from .fake_autopilot import DROP, FOREIGN, OTHER_COMMAND, FakeAutopilot, FcCase, in_progress
@@ -54,6 +54,7 @@ class DetectionTest(FcCase):
         self.ap.heartbeat(sysid=7, compid=2)
         self.assertFalse(self.ap.wait_for(lambda: self.fc.state.connected, 0.3))
         self.assertIsNone(self.fc.state.mode)
+        self.assertIsNone(self.fc.state.armed)
         with self.assertRaisesRegex(FcError, "no autopilot heartbeat"):
             self.fc.arm()
         self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
@@ -94,8 +95,12 @@ class DetectionTest(FcCase):
 
         with mock.patch.object(fc_module, "CONNECTION_TIMEOUT_S", 0.3):
             self.start()
+            self.ap.armed = True
+            self.ap.send(self.ap.mav.sys_status_encode(0, 0, 0, 0, 15800, -1, 70, 0, 0, 0, 0, 0, 0))
+            self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.battery is not None))
             self.ap.heartbeats = False
             self.assertTrue(self.ap.wait_for(lambda: not self.fc.state.connected))
+            self.assertEqual(self.fc.state, FcState(connected=False, armed=None, mode=None, battery=None))
             with self.assertRaisesRegex(FcError, "not connected"):
                 self.fc.arm()
 

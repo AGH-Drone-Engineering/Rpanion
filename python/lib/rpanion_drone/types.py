@@ -88,9 +88,11 @@ class Battery:
 
 @dataclass(frozen=True)
 class FcState:
+    """armed, mode and battery are None while not connected."""
+
     connected: bool
-    armed: bool
-    mode: Optional[FlightMode]  # None before the first autopilot heartbeat
+    armed: Optional[bool]
+    mode: Optional[FlightMode]
     battery: Optional[Battery]
 
 
