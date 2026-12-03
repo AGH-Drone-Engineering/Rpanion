@@ -261,7 +261,10 @@ class FlightController:
 
     def _on_heartbeat(self, msg, recv_ns: int) -> None:
         self._heartbeat_ns = recv_ns
-        self._armed = bool(msg.base_mode & 128)  # MAV_MODE_FLAG_SAFETY_ARMED
+        armed = bool(msg.base_mode & 128)  # MAV_MODE_FLAG_SAFETY_ARMED
+        if armed != self._armed:
+            self._armed = armed
+            self._cond.notify_all()
         try:
             mode = self._link.backend.decode_mode(msg.custom_mode)
         except FcError:
@@ -416,6 +419,8 @@ class FlightController:
         if mode not in FlightMode.SETTABLE:
             raise FcError("mode {0} cannot be set".format(mode), FcReason.REJECTED)
         self._require()
+        if mode == FlightMode.EXTERNAL and self.pose is None:
+            raise FcError("no pose from the autopilot, EXTERNAL needs position and attitude", FcReason.NO_TELEMETRY)
         params = self._link.backend.set_mode_params(mode)
         self._change_mode(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *params)
 
@@ -427,15 +432,28 @@ class FlightController:
 
     def start_mission(self) -> None:
         """MAV_CMD_MISSION_START; ArduCopter switches to AUTO itself."""
+        self._require_armed()
         self._change_mode(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
 
-    def arm(self) -> None:
+    def _require_armed(self) -> None:
         self._require()
-        self._link.command_long(self._link.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1)
+        with self._cond:
+            if self._armed is not True:
+                raise FcError("vehicle is not armed", FcReason.REJECTED, "not armed")
+
+    def _arm_disarm(self, arm: bool) -> None:
+        self._require()
+        self._link.command_long(self._link.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1 if arm else 0)
+        with self._cond:
+            if not self._cond.wait_for(lambda: self._armed is arm, timeout=MODE_CONFIRM_TIMEOUT_S):
+                raise FcError("{0} accepted but not reported in the heartbeat".format("arm" if arm else "disarm"),
+                              FcReason.ARM_NOT_CONFIRMED)
+
+    def arm(self) -> None:
+        self._arm_disarm(True)
 
     def disarm(self) -> None:
-        self._require()
-        self._link.command_long(self._link.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0)
+        self._arm_disarm(False)
 
     def precision_loiter(self, on: bool) -> None:
         self._require()
@@ -455,6 +473,9 @@ class FlightController:
     def takeoff(self, alt: float) -> None:
         """Climb to `alt` metres above home."""
         self._require_external()
+        self._require_armed()
+        if self.state.landed is False:
+            raise FcError("vehicle is already in the air", FcReason.REJECTED, "already in the air")
         self._link.command_long(self._link.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt)
 
     def goto_local(self, north: float, east: float, down: float, yaw: Optional[float] = None) -> None:

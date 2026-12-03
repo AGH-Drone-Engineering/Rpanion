@@ -35,6 +35,8 @@ class FakeAutopilot:
         self.autopilot = autopilot
         self.mode = mode
         self.armed = False
+        self.arm_delay_s = 0.0  # seconds between the ACK and the armed flag in heartbeats
+        self.apply_arm = True
         self.request_type = request_type
         self.heartbeats = True
         self.apply_modes = True
@@ -199,7 +201,8 @@ class FakeAutopilot:
     def _accept(self, m):
         self._ack(m, ACCEPTED)
         if m.command == mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
-            self.armed = m.param1 == 1
+            if self.apply_arm:
+                threading.Timer(self.arm_delay_s, setattr, (self, "armed", m.param1 == 1)).start()
         elif m.command in (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_CMD_MISSION_START) and self.apply_modes:
             px4 = self.autopilot == mavlink.MAV_AUTOPILOT_PX4
             if m.command == mavlink.MAV_CMD_MISSION_START:
@@ -266,6 +269,11 @@ class FcCase(unittest.TestCase):
         if wait:
             self.assertTrue(self.ap.wait_for(lambda: self.fc.state.connected), "no autopilot heartbeat")
         return self.fc
+
+    def give_pose(self):
+        self.ap.send_position(0.0, 0.0, 0.0)
+        self.ap.send_attitude(0.0, 0.0, 0.0)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.pose is not None), "no pose")
 
     def commands(self):
         return [(m.command, m.confirmation) for m in self.ap.messages("COMMAND_LONG")]

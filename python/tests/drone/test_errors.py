@@ -57,11 +57,11 @@ class ErrorReasonTest(FcCase):
 
     def test_no_attitude(self):
         self.start()
-        self.fc.set_mode(FlightMode.EXTERNAL)
         self.assertEqual(self.reason(lambda: self.fc.goto_local(1, 1, -1)), FcReason.NO_TELEMETRY)
 
     def test_pilot_override(self):
         self.start(mode=LOITER)
+        self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.ap.mode = LOITER
         self.assertTrue(self.ap.wait_for(lambda: self.fc.pilot_override))

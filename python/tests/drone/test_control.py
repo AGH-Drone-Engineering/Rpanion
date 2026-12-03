@@ -20,6 +20,7 @@ GUIDED, AUTO, LOITER, RTL, LAND = 4, 3, 5, 6, 9
 class ModeTest(FcCase):
     def test_set_mode_command_and_confirmation(self):
         self.start(mode=LOITER)
+        self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
         cmd = self.ap.messages("COMMAND_LONG")[-1]
         self.assertEqual((cmd.command, cmd.param1, cmd.param2),
@@ -34,6 +35,7 @@ class ModeTest(FcCase):
 
     def test_land_rtl_start_mission(self):
         self.start()
+        self.fc.arm()
         self.fc.land()
         self.assertEqual(self.fc.state.mode, FlightMode.LAND)
         self.fc.rtl()
@@ -53,6 +55,7 @@ class ModeTest(FcCase):
 
     def test_unreported_mode_change_does_not_suspend_loss_detection(self):
         self.start(mode=LOITER)
+        self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.ap.apply_modes = False
         with mock.patch.object(fc_module, "MODE_CONFIRM_TIMEOUT_S", 0.3):
@@ -86,12 +89,14 @@ class PilotOverrideTest(FcCase):
 
     def test_own_mode_change_is_not_a_loss(self):
         self.start(mode=LOITER)
+        self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.fc.set_mode(FlightMode.LOITER)
         self.assertFalse(self.ap.wait_for(lambda: self.fc.pilot_override, 0.3))
 
     def test_late_heartbeat_with_the_old_mode_is_not_a_loss(self):
         self.start(mode=LOITER)
+        self.give_pose()
         self.ap.stale_heartbeats = 3
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.assertFalse(self.ap.wait_for(lambda: self.fc.pilot_override, 0.3))
@@ -99,6 +104,7 @@ class PilotOverrideTest(FcCase):
 
     def test_change_by_someone_else_stops_motion_only(self):
         self.start(mode=LOITER)
+        self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.fc.move(1, 0, 0)
         self.other_change(LOITER)
@@ -118,6 +124,7 @@ class PilotOverrideTest(FcCase):
 
     def test_own_mode_change_clears_the_loss(self):
         self.start(mode=LOITER)
+        self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.other_change(LOITER)
         self.assertTrue(self.fc.pilot_override)
@@ -127,6 +134,7 @@ class PilotOverrideTest(FcCase):
 
     def test_rtl_clears_the_loss(self):
         self.start(mode=LOITER)
+        self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.other_change(LOITER)
         self.fc.rtl()
@@ -134,6 +142,7 @@ class PilotOverrideTest(FcCase):
 
     def test_refused_mode_change_keeps_the_previous_expectation(self):
         self.start(mode=LOITER)
+        self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.ap.results[mavlink.MAV_CMD_DO_SET_MODE] = [mavlink.MAV_RESULT_DENIED]
         with self.assertRaises(FcError):
@@ -227,12 +236,14 @@ class MotionTest(FcCase):
 
     def test_takeoff(self):
         self.start()
+        self.fc.arm()
         self.fc.takeoff(12.5)
         cmd = self.ap.messages("COMMAND_LONG")[-1]
         self.assertEqual((cmd.command, cmd.param7), (mavlink.MAV_CMD_NAV_TAKEOFF, 12.5))
 
     def test_takeoff_refused_by_the_autopilot(self):
         self.start()
+        self.fc.arm()
         self.ap.results[mavlink.MAV_CMD_NAV_TAKEOFF] = [mavlink.MAV_RESULT_FAILED]
         with self.assertRaisesRegex(FcError, "FAILED"):
             self.fc.takeoff(5)
