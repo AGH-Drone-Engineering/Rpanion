@@ -53,6 +53,7 @@ class FakeAutopilot:
         self.px4_bytewise = False  # integer parameters are sent as the float with the same bit pattern
         self.home_delay = 0.0  # seconds between the ACK and HOME_POSITION
         self.home = None  # (x, y, z) sent in answer to REQUEST_MESSAGE 242
+        self.setpoint_times = []  # monotonic receive time of each SET_POSITION_TARGET_LOCAL_NED
         self.boot_ns = time.monotonic_ns()
 
         self.lock = threading.Lock()
@@ -154,6 +155,19 @@ class FakeAutopilot:
                 if handler is not None:
                     handler(m)
 
+    def _on_set_position_target_local_ned(self, m):
+        with self.lock:
+            self.setpoint_times.append(time.monotonic())
+
+    def _offboard_refused(self, m):
+        """PX4 denies OFFBOARD without a setpoint in the last 0.5 s."""
+        if (self.autopilot != mavlink.MAV_AUTOPILOT_PX4 or m.command != mavlink.MAV_CMD_DO_SET_MODE
+                or int(m.param2) != 6):
+            return False
+        with self.lock:
+            last = self.setpoint_times[-1] if self.setpoint_times else None
+        return last is None or time.monotonic() - last > 0.5
+
     def messages(self, mtype):
         with self.lock:
             return [m for m in self.received if m.get_type() == mtype]
@@ -186,7 +200,10 @@ class FakeAutopilot:
         elif isinstance(reply, tuple):
             threading.Thread(target=self._progress, args=(m,) + reply[1:], daemon=True).start()
         elif reply == ACCEPTED:
-            self._accept(m)
+            if self._offboard_refused(m):
+                self._ack(m, mavlink.MAV_RESULT_DENIED)
+            else:
+                self._accept(m)
         else:
             self._ack(m, reply)
 

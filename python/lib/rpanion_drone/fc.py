@@ -1,6 +1,7 @@
 """d.fc: ArduCopter through MAVLink (mavlink_link).
 
-Nothing here acts without a call from the script. Telemetry rates are set on the autopilot
+Nothing here acts without a call from the script, except the PX4 OFFBOARD setpoint stream
+(setpoints.py), which resends the script's target. Telemetry rates are set on the autopilot
 (SRn_* up to ArduCopter 4.6, MAVn_* from 4.7); the facade does not request streams.
 """
 
@@ -15,6 +16,7 @@ import time
 from typing import Callable, Iterable, List, Optional, Tuple
 
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL, Link
+from .setpoints import Setpoint, SetpointLoop
 from .types import Battery, FcError, FcReason, FcState, FlightMode, GeoPoint, PilotOverride, Pose, Stamp
 
 log = logging.getLogger("rpanion_drone.fc")
@@ -203,9 +205,14 @@ class FlightController:
         self._pending_acked = False
         self._overridden = False
 
+        self._closed = False
+        self._setpoints = SetpointLoop(self._send_setpoint)
         self._link = Link(url, lock_path, self._on_message)
 
     def close(self) -> None:
+        with self._cond:
+            self._closed = True
+        self._setpoints.stop()
         self._link.close()
 
     # -- telemetry (receive thread) --
@@ -277,6 +284,9 @@ class FlightController:
         elif self._expected is not None and mode != self._expected and not self._overridden:
             log.warning("flight mode changed to %s by someone else", mode)
             self._overridden = True
+        # kept while a switch into EXTERNAL is pending: heartbeats still show the old mode
+        if mode != FlightMode.EXTERNAL and self._pending != FlightMode.EXTERNAL:
+            self._setpoints.stop()
 
     # -- state --
 
@@ -382,35 +392,57 @@ class FlightController:
                 raise FcError("flight controller not connected", FcReason.NOT_CONNECTED)
         return target
 
+    def _check_external_locked(self) -> None:
+        if self._overridden:
+            raise PilotOverride("flight mode was changed by someone else; call set_mode() to take control again")
+        if self._mode != FlightMode.EXTERNAL:
+            raise FcError("flight mode is {0}, EXTERNAL is required".format(self._mode), FcReason.WRONG_MODE)
+
     def _require_external(self) -> Tuple[int, int]:
         target = self._require()
         with self._cond:
-            if self._overridden:
-                raise PilotOverride("flight mode was changed by someone else; call set_mode() to take control again")
-            if self._mode != FlightMode.EXTERNAL:
-                raise FcError("flight mode is {0}, EXTERNAL is required".format(self._mode), FcReason.WRONG_MODE)
+            self._check_external_locked()
             if self._expected is None and self._pending is None:
                 self._expected = FlightMode.EXTERNAL
         return target
 
+    def _require_pose(self) -> Pose:
+        pose = self.pose
+        if pose is None:
+            raise FcError("no pose from the autopilot, EXTERNAL needs position and attitude", FcReason.NO_TELEMETRY)
+        return pose
+
     # -- modes and arming --
 
-    def _change_mode(self, mode: FlightMode, command: int, *params: float) -> None:
+    def _change_mode(self, mode: FlightMode, command: int, *params: float, stream: Optional[Setpoint] = None) -> None:
+        """`stream`: PX4 OFFBOARD target, sent before the command (PX4 refuses OFFBOARD without setpoints)."""
         self._require()
         with self._cond:
+            # a failed switch into EXTERNAL while EXTERNAL is confirmed keeps the stream and its target
+            previous = None
+            if (stream is not None and self._pending is None and self._expected == FlightMode.EXTERNAL
+                    and self._mode == FlightMode.EXTERNAL and not self._overridden):
+                previous = self._setpoints.target
+            if stream is not None:
+                self._start_stream_locked(stream)
             self._pending, self._pending_acked = mode, False
         try:
             self._link.command_long(command, *params)
+            with self._cond:
+                self._pending_acked = True
+                self._overridden = False
+                if not self._cond.wait_for(lambda: self._pending is None, timeout=MODE_CONFIRM_TIMEOUT_S):
+                    raise FcError("mode {0} accepted but not reported in the heartbeat".format(mode),
+                                  FcReason.MODE_NOT_CONFIRMED)
         except BaseException:
             with self._cond:
                 self._pending = None
+                if stream is not None:
+                    if previous is not None and self._mode == FlightMode.EXTERNAL and not self._overridden:
+                        self._setpoints.set(previous)
+                    else:
+                        self._setpoints.stop()
             raise
-        with self._cond:
-            self._pending_acked = True
-            self._overridden = False
-            if not self._cond.wait_for(lambda: self._pending is None, timeout=MODE_CONFIRM_TIMEOUT_S):
-                self._pending = None
-                raise FcError("mode {0} accepted but not reported in the heartbeat".format(mode), FcReason.MODE_NOT_CONFIRMED)
 
     def set_mode(self, mode: FlightMode) -> None:
         """Returns when the autopilot heartbeat shows the mode. Also takes control again after PilotOverride."""
@@ -419,10 +451,13 @@ class FlightController:
         if mode not in FlightMode.SETTABLE:
             raise FcError("mode {0} cannot be set".format(mode), FcReason.REJECTED)
         self._require()
-        if mode == FlightMode.EXTERNAL and self.pose is None:
-            raise FcError("no pose from the autopilot, EXTERNAL needs position and attitude", FcReason.NO_TELEMETRY)
+        stream = None
+        if mode == FlightMode.EXTERNAL:
+            pose = self._require_pose()
+            if self._link.backend.uses_setpoint_loop:
+                stream = Setpoint(pose.north, pose.east, pose.down, pose.yaw)
         params = self._link.backend.set_mode_params(mode)
-        self._change_mode(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *params)
+        self._change_mode(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *params, stream=stream)
 
     def land(self) -> None:
         self.set_mode(FlightMode.LAND)
@@ -476,7 +511,13 @@ class FlightController:
         self._require_armed()
         if self.state.landed is False:
             raise FcError("vehicle is already in the air", FcReason.REJECTED, "already in the air")
-        self._link.command_long(self._link.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt)
+        if not self._link.backend.uses_setpoint_loop:
+            self._link.command_long(self._link.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt)
+            return
+        alt = float(alt)
+        pose = self._require_pose()
+        home_down = self._home_ned()[2]
+        self._stream(Setpoint(pose.north, pose.east, home_down - alt, pose.yaw))
 
     def goto_local(self, north: float, east: float, down: float, yaw: Optional[float] = None) -> None:
         """Position target in local NED (metres); yaw in radians from north, None keeps the current heading."""
@@ -487,14 +528,39 @@ class FlightController:
             if attitude is None:
                 raise FcError("no ATTITUDE received yet, pass yaw", FcReason.NO_TELEMETRY)
             yaw = quat_to_euler(attitude[1])[2]
+        if self._link.backend.uses_setpoint_loop:
+            self._stream(Setpoint(float(north), float(east), float(down), float(yaw)))
+            return
         self._setpoint(self._link.mavlink.MAV_FRAME_LOCAL_NED, north, east, down, yaw)
 
     def move(self, forward: float = 0.0, right: float = 0.0, up: float = 0.0,
              yaw: Optional[float] = None) -> None:
         """Offset from the current position in the body frame (metres); yaw turns relative to the current heading."""
         self._require_external()
+        if self._link.backend.uses_setpoint_loop:
+            forward, right, up = float(forward), float(right), float(up)
+            turn = 0.0 if yaw is None else float(yaw)
+            pose = self._require_pose()
+            c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+            self._stream(Setpoint(pose.north + forward * c - right * s, pose.east + forward * s + right * c,
+                                  pose.down - up, pose.yaw + turn))
+            return
         self._setpoint(self._link.mavlink.MAV_FRAME_BODY_OFFSET_NED, forward, right, -up,
                        0.0 if yaw is None else yaw)
+
+    def _start_stream_locked(self, target: Setpoint) -> None:
+        if self._closed:
+            raise FcError("flight controller is closed", FcReason.NOT_CONNECTED)
+        self._setpoints.start(target)
+
+    def _stream(self, target: Setpoint) -> None:
+        """New PX4 OFFBOARD target; starts the stream when EXTERNAL was set elsewhere."""
+        with self._cond:
+            self._check_external_locked()
+            self._start_stream_locked(target)
+
+    def _send_setpoint(self, target: Setpoint) -> None:
+        self._setpoint(self._link.mavlink.MAV_FRAME_LOCAL_NED, *target)
 
     def _setpoint(self, frame: int, x: float, y: float, z: float, yaw: float) -> None:
         ts, tc = self._link.target()

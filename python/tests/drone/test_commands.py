@@ -74,8 +74,15 @@ class CommandRulesTest(FcCase):
             self.start(autopilot=autopilot, mode=EXTERNAL_MODE[autopilot])
             self.arm_fake()
             self.assertIsNone(self.fc.state.landed)
-            self.fc.takeoff(3)
-            self.assertEqual(len(self.ap.messages("COMMAND_LONG")), 1)
+            if autopilot == mavlink.MAV_AUTOPILOT_PX4:
+                self.ap.home = (0.0, 0.0, 0.0)
+                self.give_pose()
+                self.fc.takeoff(3)
+                self.assertTrue(self.ap.wait_for(
+                    lambda: [m.z for m in self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")][-1:] == [-3.0]))
+            else:
+                self.fc.takeoff(3)
+                self.assertEqual([c for c, _ in self.commands()], [mavlink.MAV_CMD_NAV_TAKEOFF])
 
     def test_start_mission_needs_armed(self):
         for autopilot in self.each():
