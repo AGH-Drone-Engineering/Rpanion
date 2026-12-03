@@ -39,7 +39,8 @@ rpanion ALL=(ALL) NOPASSWD: \
   /usr/local/sbin/rpanion-system hostname *, \
   /usr/local/sbin/rpanion-system sshpassword, \
   /usr/bin/systemctl start rpanion-terminal, \
-  /usr/bin/systemctl stop --no-block rpanion-terminal
+  /usr/bin/systemctl stop --no-block rpanion-terminal, \
+  /usr/bin/systemctl restart --no-block rpanion-server
 rpanion ALL=(#1000) NOPASSWD: /usr/bin/tmux -N -S /run/rpanion-terminal/tmux.sock *
 SUDOERS
 if sudo visudo -cf "$SUDOERS_TMP" >/dev/null; then

@@ -42,6 +42,7 @@ const crypto = require('crypto');
 const RateLimit = require('express-rate-limit')
 const pppConnection = require('./pppConnection.js')
 const ResourceGuard = require('./resourceGuard.js')
+const { createSettingsReset } = require('./settingsReset.js')
 const createNetworkRouter = require('./routes/network.js')
 const createSystemRouter = require('./routes/system.js')
 const createVpnRouter = require('./routes/vpn.js')
@@ -95,6 +96,7 @@ const pppConnectionManager = new pppConnection(settings)
 // Must be wired synchronously after construction: PPP autostart runs after
 // async serial detection and already uses the guard.
 const resourceGuard = new ResourceGuard({ fcManager, pppManager: pppConnectionManager, networkManager })
+const settingsReset = createSettingsReset({ settingsPath: logpaths.settingsFile })
 fcManager.setStartGuard((request) => resourceGuard.checkTelemetryStart(request))
 pppConnectionManager.setStartGuard((request) => resourceGuard.checkPppStart(request))
 networkManager.setStaticAddressGuard((subnet) => resourceGuard.checkStaticIp(subnet))
@@ -1072,27 +1074,29 @@ app.post('/api/rebootcc', authenticateToken, function () {
   aboutPage.rebootCC()
 })
 
-app.post('/api/resetsettings', authenticateToken, function (req, res) {
-  // User wants to reset all settings to defaults
+app.post('/api/resetsettings', authenticateToken, async function (req, res) {
   try {
-    const fs = require('fs')
-    const settingsPath = logpaths.settingsFile
-    
-    // Delete the settings file
-    if (fs.existsSync(settingsPath)) {
-      fs.unlinkSync(settingsPath)
-      console.log('Settings file deleted:', settingsPath)
-    }
-    
-    // Create empty settings object
-    fs.writeFileSync(settingsPath, '{}')
+    const restarting = await settingsReset.reset()
     console.log('Settings reset to defaults')
-    
-    res.setHeader('Content-Type', 'application/json')
-    res.send(JSON.stringify({ success: true, message: 'Settings have been reset. Please restart the application for changes to take effect.' }))
+    if (restarting) {
+      res.on('finish', () => {
+        console.log('Restarting Rpanion-server after settings reset')
+        // The sudo process is killed with the service when the restart succeeds
+        settingsReset.restart().then((ok) => {
+          if (!ok && !isShuttingDown) console.error('Rpanion-server restart after settings reset failed')
+        })
+      })
+    }
+    res.json({
+      success: true,
+      restarting,
+      message: restarting
+        ? 'Settings have been reset. Rpanion-server is restarting.'
+        : 'Settings have been reset. Restart Rpanion-server for the changes to take effect.'
+    })
   } catch (error) {
     console.error('Error resetting settings:', error)
-    res.status(500).send(JSON.stringify({ error: 'Failed to reset settings: ' + error.message }))
+    res.status(500).json({ error: 'Failed to reset settings: ' + error.message })
   }
 })
 
