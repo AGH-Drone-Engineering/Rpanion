@@ -33,7 +33,7 @@ with Drone(calibration="cam.yaml") as d:
   | `EXTRA3` | `DISTANCE_SENSOR` | rangefinder as landing target distance |
 
   10 Hz is enough. 4.7 skips `SRn_*` lines in a parameter file without a warning; a firmware update converts stored values. Mission Planner or QGroundControl connected through the router override the rates while connected. Precision landing needs `PLND_*`.
-- **Someone else changes the mode** by RC or GCS after the script took control with its first `set_mode` or motion command: motion commands raise `ControlLost` until the script calls `set_mode`. The connection stays; reading, `landing_target`, `land`, `rtl` keep working. A script may wait for the pilot to switch to GUIDED, `d.fc.state.mode == FlightMode.EXTERNAL`, and then command motion.
+- **Someone else changes the mode** by RC or GCS after the script took control with its first `set_mode` or motion command: motion commands raise `PilotOverride` until the script calls `set_mode`. The connection stays; reading, `landing_target`, `land`, `rtl` keep working. A script may wait for the pilot to switch to GUIDED, `d.fc.state.mode == FlightMode.EXTERNAL`, and then command motion.
 - **Script dies:** the facade does nothing. The drone flies to the last target and hovers in GUIDED until the pilot or GCS takes over. `GUID_TIMEOUT` does not apply to position targets; `FS_GCS_*` reacts only to a GCS heartbeat from system 255.
 - **Security:** no access control; anyone on the drone's network can already send MAVLink through the router.
 
@@ -56,7 +56,7 @@ with Drone(calibration="cam.yaml") as d:
 | `gps` | `GeoPoint \| None` | latest global position |
 | `pose_at(stamp)` | `Pose \| None` | pose at a frame capture time given as `Stamp` or monotonic ns, interpolated; `None` outside the last 5 s |
 | `mission_progress` | `int \| None` | index of the current item in the uploaded list; `None` before the first `MISSION_CURRENT` and after the mission |
-| `control_lost` | `bool` | `True` after someone else changed the mode |
+| `pilot_override` | `bool` | `True` after the pilot (RC) or a GCS changed the mode |
 
 ## d.fc: modes and commands
 
@@ -64,7 +64,7 @@ Each waits for `COMMAND_ACK`; a timeout is retried 3 times at 1 s. Rejection: `F
 
 | Member | Description |
 |---|---|
-| `set_mode(mode: FlightMode)` | returns when a heartbeat shows the mode; clears `control_lost` |
+| `set_mode(mode: FlightMode)` | returns when a heartbeat shows the mode; clears `pilot_override` |
 | `arm()`, `disarm()` | |
 | `land()`, `rtl()` | `set_mode(LAND)`, `set_mode(RTL)` |
 | `start_mission()` | `MAV_CMD_MISSION_START`; the autopilot switches to AUTO |
@@ -73,7 +73,7 @@ Each waits for `COMMAND_ACK`; a timeout is retried 3 times at 1 s. Rejection: `F
 
 ## d.fc: motion
 
-Require `EXTERNAL`, otherwise `FcError`; `ControlLost` after a mode change by someone else. Yaw is always sent, so the drone does not turn towards the target.
+Require `EXTERNAL`, otherwise `FcError`; `PilotOverride` after a mode change by someone else. Yaw is always sent, so the drone does not turn towards the target.
 
 | Member | Description |
 |---|---|
@@ -133,7 +133,7 @@ Sends one `LANDING_TARGET` per call, in any mode; ArduPilot steers to it while l
 | `FcState` | `connected, armed, mode, battery` |
 | `Battery` | `voltage, percentage`; percentage 0..1, either may be `None` |
 | `FlightMode` | `EXTERNAL` = GUIDED, `AUTO`, `LOITER`, `RTL`, `LAND`, `OTHER(n)` |
-| Errors | `FcError`, `ControlLost` subclass of `FcError`, `CameraError`, `CalibrationError` subclass of `CameraError` |
+| Errors | `FcError`, `PilotOverride` subclass of `FcError`, `CameraError`, `CalibrationError` subclass of `CameraError` |
 
 ## Internals
 

@@ -100,7 +100,7 @@ class FcError(RuntimeError):
     """A flight controller command failed or was refused."""
 
 
-class ControlLost(FcError):
+class PilotOverride(FcError):
     """Someone else changed the flight mode. set_mode() takes control again."""
 
 

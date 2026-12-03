@@ -15,7 +15,7 @@ import time
 from typing import Callable, Iterable, List, Optional, Tuple
 
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL, Link
-from .types import Battery, ControlLost, FcError, FcState, FlightMode, GeoPoint, Pose, Stamp
+from .types import Battery, FcError, FcState, FlightMode, GeoPoint, PilotOverride, Pose, Stamp
 
 log = logging.getLogger("rpanion_drone.fc")
 
@@ -168,7 +168,7 @@ class FlightController:
     """Autopilot state, pose history and commands.
 
     Motion commands need EXTERNAL (GUIDED). After someone else changes the flight mode
-    they raise ControlLost until the script sets a mode itself.
+    they raise PilotOverride until the script sets a mode itself.
     """
 
     def __init__(self, url: str = DEFAULT_URL, lock_path: str = DEFAULT_LOCK_PATH):
@@ -192,7 +192,7 @@ class FlightController:
         self._expected: Optional[FlightMode] = None
         self._pending: Optional[FlightMode] = None
         self._pending_acked = False
-        self._lost = False
+        self._overridden = False
 
         self._link = Link(url, lock_path, self._on_message)
 
@@ -253,9 +253,9 @@ class FlightController:
             if self._pending_acked and mode == self._pending:
                 self._expected, self._pending = mode, None
                 self._cond.notify_all()
-        elif self._expected is not None and mode != self._expected and not self._lost:
+        elif self._expected is not None and mode != self._expected and not self._overridden:
             log.warning("flight mode changed to %s by someone else", mode)
-            self._lost = True
+            self._overridden = True
 
     # -- state --
 
@@ -312,9 +312,9 @@ class FlightController:
         return seq - 1 if seq else None
 
     @property
-    def control_lost(self) -> bool:
+    def pilot_override(self) -> bool:
         with self._cond:
-            return self._lost
+            return self._overridden
 
     # -- checks --
 
@@ -328,8 +328,8 @@ class FlightController:
     def _require_external(self) -> Tuple[int, int]:
         target = self._require()
         with self._cond:
-            if self._lost:
-                raise ControlLost("flight mode was changed by someone else; call set_mode() to take control again")
+            if self._overridden:
+                raise PilotOverride("flight mode was changed by someone else; call set_mode() to take control again")
             if self._mode != FlightMode.EXTERNAL:
                 raise FcError("flight mode is {0}, EXTERNAL is required".format(self._mode))
             if self._expected is None and self._pending is None:
@@ -350,13 +350,13 @@ class FlightController:
             raise
         with self._cond:
             self._pending_acked = True
-            self._lost = False
+            self._overridden = False
             if not self._cond.wait_for(lambda: self._pending is None, timeout=MODE_CONFIRM_TIMEOUT_S):
                 self._pending = None
                 raise FcError("mode {0} accepted but not reported in the heartbeat".format(mode))
 
     def set_mode(self, mode: FlightMode) -> None:
-        """Returns when the autopilot heartbeat shows the mode. Also takes control again after ControlLost."""
+        """Returns when the autopilot heartbeat shows the mode. Also takes control again after PilotOverride."""
         if not isinstance(mode, FlightMode):
             raise TypeError("mode must be a FlightMode")
         m = self._link.mavlink
