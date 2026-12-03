@@ -19,18 +19,17 @@ class StampTest(unittest.TestCase):
 
 
 class FlightModeTest(unittest.TestCase):
-    def test_arducopter_numbers(self):
-        self.assertEqual([m.number for m in (FlightMode.EXTERNAL, FlightMode.AUTO, FlightMode.LOITER,
-                                             FlightMode.RTL, FlightMode.LAND)], [4, 3, 5, 6, 9])
-
-    def test_from_number(self):
-        self.assertIs(FlightMode.from_number(4), FlightMode.EXTERNAL)
-        other = FlightMode.from_number(16)
-        self.assertEqual((other.name, other.number), ("OTHER", 16))
-        self.assertEqual(other, FlightMode.from_number(16))
-        self.assertNotEqual(other, FlightMode.from_number(17))
-        self.assertEqual(str(other), "OTHER(16)")
+    def test_other_mode(self):
+        other = FlightMode.other("CIRCLE")
+        self.assertEqual((other.name, other.fc_name), ("OTHER", "CIRCLE"))
+        self.assertEqual(other, FlightMode.other("CIRCLE"))
+        self.assertNotEqual(other, FlightMode.other("DRIFT"))
+        self.assertEqual(str(other), "OTHER(CIRCLE)")
         self.assertEqual(str(FlightMode.EXTERNAL), "EXTERNAL")
+
+    def test_settable(self):
+        self.assertEqual(FlightMode.SETTABLE, {FlightMode.EXTERNAL, FlightMode.AUTO, FlightMode.LOITER,
+                                               FlightMode.RTL, FlightMode.LAND})
 
 
 if __name__ == "__main__":

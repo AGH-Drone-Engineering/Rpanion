@@ -75,8 +75,8 @@ class DetectionTest(FcCase):
         self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
     def test_non_ardupilot_autopilot_is_refused(self):
-        self.start(autopilot=mavlink.MAV_AUTOPILOT_PX4)
-        with self.assertRaisesRegex(FcError, "only ArduPilot"):
+        self.start(autopilot=mavlink.MAV_AUTOPILOT_GENERIC)
+        with self.assertRaisesRegex(FcError, "only ArduPilot and PX4"):
             self.fc.arm()
 
     def test_state_from_the_heartbeat(self):
@@ -86,9 +86,9 @@ class DetectionTest(FcCase):
         self.ap.armed = True
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.assertEqual(self.fc.state.mode, FlightMode.LOITER)
-        self.ap.mode = 2
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.from_number(2)))
-        self.assertEqual(str(self.fc.state.mode), "OTHER(2)")
+        self.ap.mode = 7
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.other("CIRCLE")))
+        self.assertEqual(str(self.fc.state.mode), "OTHER(CIRCLE)")
 
     def test_not_connected_two_seconds_after_the_last_heartbeat(self):
         from rpanion_drone import fc as fc_module

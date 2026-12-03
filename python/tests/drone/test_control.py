@@ -7,6 +7,7 @@ from unittest import mock
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
+from rpanion_drone.backends import ArduPilotBackend
 from rpanion_drone import PilotOverride, FcError, FlightMode
 from rpanion_drone import fc as fc_module
 from rpanion_drone.fc import TYPE_MASK_POSITION_YAW
@@ -25,12 +26,6 @@ class ModeTest(FcCase):
                          (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, GUIDED))
         # returns after the heartbeat shows the mode
         self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
-
-    def test_other_mode_by_number(self):
-        self.start()
-        self.fc.set_mode(FlightMode.from_number(16))
-        self.assertEqual(self.ap.messages("COMMAND_LONG")[-1].param2, 16)
-        self.assertEqual(self.fc.state.mode, FlightMode.from_number(16))
 
     def test_set_mode_needs_a_flight_mode(self):
         self.start()
@@ -87,7 +82,7 @@ class ModeTest(FcCase):
 class PilotOverrideTest(FcCase):
     def other_change(self, mode):
         self.ap.mode = mode
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.from_number(mode)))
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == ArduPilotBackend().decode_mode(mode)))
 
     def test_own_mode_change_is_not_a_loss(self):
         self.start(mode=LOITER)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import enum
 import time
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, Optional, Tuple
+from typing import Any, ClassVar, Dict, FrozenSet, Optional, Tuple
 
 import numpy as np
 
@@ -53,32 +53,37 @@ class GeoPoint:
 
 @dataclass(frozen=True)
 class FlightMode:
-    """ArduCopter flight mode; modes without a name here are OTHER with the raw number."""
+    """Flight mode with names common to ArduCopter and PX4.
+
+    Modes without a common name are OTHER with the autopilot's own mode name in `fc_name`.
+    """
 
     name: str
-    number: int
+    fc_name: Optional[str] = None
 
     EXTERNAL: ClassVar["FlightMode"]
     AUTO: ClassVar["FlightMode"]
     LOITER: ClassVar["FlightMode"]
     RTL: ClassVar["FlightMode"]
     LAND: ClassVar["FlightMode"]
+    POSITION: ClassVar["FlightMode"]
+    ALTITUDE: ClassVar["FlightMode"]
+    STABILIZED: ClassVar["FlightMode"]
+    ACRO: ClassVar["FlightMode"]
+    SETTABLE: ClassVar[FrozenSet["FlightMode"]]
 
     @classmethod
-    def from_number(cls, number: int) -> "FlightMode":
-        return _MODES.get(number) or cls("OTHER", number)
+    def other(cls, fc_name: str) -> "FlightMode":
+        return cls("OTHER", fc_name)
 
     def __str__(self) -> str:
-        return self.name if self.name != "OTHER" else "OTHER({0})".format(self.number)
+        return self.name if self.name != "OTHER" else "OTHER({0})".format(self.fc_name)
 
 
-FlightMode.EXTERNAL = FlightMode("EXTERNAL", 4)  # GUIDED
-FlightMode.AUTO = FlightMode("AUTO", 3)
-FlightMode.LOITER = FlightMode("LOITER", 5)
-FlightMode.RTL = FlightMode("RTL", 6)
-FlightMode.LAND = FlightMode("LAND", 9)
-_MODES = {m.number: m for m in (FlightMode.EXTERNAL, FlightMode.AUTO, FlightMode.LOITER, FlightMode.RTL,
-                                FlightMode.LAND)}
+for _name in ("EXTERNAL", "AUTO", "LOITER", "RTL", "LAND", "POSITION", "ALTITUDE", "STABILIZED", "ACRO"):
+    setattr(FlightMode, _name, FlightMode(_name))
+FlightMode.SETTABLE = frozenset((FlightMode.EXTERNAL, FlightMode.AUTO, FlightMode.LOITER, FlightMode.RTL,
+                                 FlightMode.LAND))
 
 
 @dataclass(frozen=True)

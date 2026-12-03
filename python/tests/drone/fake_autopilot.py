@@ -1,4 +1,4 @@
-"""ArduCopter stand-in on an ephemeral localhost UDP port, written with pymavlink."""
+"""ArduCopter or PX4 stand-in on an ephemeral localhost UDP port, written with pymavlink."""
 
 import logging
 import os
@@ -177,7 +177,11 @@ class FakeAutopilot:
         if m.command == mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
             self.armed = m.param1 == 1
         elif m.command in (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_CMD_MISSION_START) and self.apply_modes:
-            new = int(m.param2) if m.command == mavlink.MAV_CMD_DO_SET_MODE else 3
+            px4 = self.autopilot == mavlink.MAV_AUTOPILOT_PX4
+            if m.command == mavlink.MAV_CMD_MISSION_START:
+                new = 4 << 16 | 4 << 24 if px4 else 3
+            else:
+                new = int(m.param2) << 16 | int(m.param3) << 24 if px4 else int(m.param2)
             for _ in range(self.stale_heartbeats):
                 self.heartbeat()
             self.mode = new

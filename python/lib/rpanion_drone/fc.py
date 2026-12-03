@@ -247,7 +247,10 @@ class FlightController:
     def _on_heartbeat(self, msg, recv_ns: int) -> None:
         self._heartbeat_ns = recv_ns
         self._armed = bool(msg.base_mode & 128)  # MAV_MODE_FLAG_SAFETY_ARMED
-        mode = FlightMode.from_number(msg.custom_mode)
+        try:
+            mode = self._link.backend.decode_mode(msg.custom_mode)
+        except FcError:
+            mode = None  # unsupported autopilot
         self._mode = mode
         if self._pending is not None:
             if self._pending_acked and mode == self._pending:
@@ -359,8 +362,11 @@ class FlightController:
         """Returns when the autopilot heartbeat shows the mode. Also takes control again after PilotOverride."""
         if not isinstance(mode, FlightMode):
             raise TypeError("mode must be a FlightMode")
-        m = self._link.mavlink
-        self._change_mode(mode, m.MAV_CMD_DO_SET_MODE, m.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, mode.number)
+        if mode not in FlightMode.SETTABLE:
+            raise FcError("mode {0} cannot be set".format(mode), FcReason.REJECTED)
+        self._require()
+        params = self._link.backend.set_mode_params(mode)
+        self._change_mode(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *params)
 
     def land(self) -> None:
         self.set_mode(FlightMode.LAND)

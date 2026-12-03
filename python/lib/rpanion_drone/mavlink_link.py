@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Callable, Iterator, NamedTuple, Optional, Sequence, Tuple
 
+from .backends import Backend, backend_for
 from .types import FcError, FcReason
 
 log = logging.getLogger("rpanion_drone.mavlink")
@@ -31,7 +32,6 @@ FIRST_HEARTBEAT_WAIT = 2.0
 
 # MAV_TYPE values accepted as a multicopter
 MULTICOPTER_TYPES = frozenset((2, 3, 4, 13, 14, 15, 29, 35))
-MAV_AUTOPILOT_ARDUPILOTMEGA = 3
 MAV_AUTOPILOT_INVALID = 8
 
 
@@ -102,6 +102,7 @@ class Link:
         self._lock = threading.Lock()
         self._waiters: list = []
         self._autopilot: Optional[Autopilot] = None
+        self._backend: Optional[Tuple[int, Backend]] = None
         self._detected = threading.Event()
         self._statustext: Optional[Tuple[str, float]] = None
         self._stop = threading.Event()
@@ -145,6 +146,17 @@ class Link:
     @property
     def autopilot(self) -> Optional[Autopilot]:
         return self._autopilot
+
+    @property
+    def backend(self) -> Backend:
+        """Backend of the detected autopilot; FcError when none was seen or its type is not supported."""
+        ap = self._autopilot
+        if ap is None:
+            raise FcError("no autopilot heartbeat", FcReason.NOT_CONNECTED)
+        cached = self._backend
+        if cached is None or cached[0] != ap.autopilot:
+            cached = self._backend = (ap.autopilot, backend_for(ap.autopilot))
+        return cached[1]
 
     def close(self) -> None:
         if self._stop.is_set():
@@ -228,13 +240,11 @@ class Link:
     # -- autopilot --
 
     def target(self, wait: Optional[float] = None) -> Tuple[int, int]:
-        """(sysid, compid) of the autopilot; FcError when none was seen or it is not an ArduPilot multicopter."""
+        """(sysid, compid) of the autopilot; FcError when none was seen or it is not an ArduPilot or PX4 multicopter."""
         if not self._detected.wait(FIRST_HEARTBEAT_WAIT if wait is None else wait):
             raise FcError("no autopilot heartbeat", FcReason.NOT_CONNECTED)
         ap = self._autopilot
-        if ap.autopilot != MAV_AUTOPILOT_ARDUPILOTMEGA:
-            raise FcError("autopilot type {0} is not supported, only ArduPilot".format(ap.autopilot),
-                          FcReason.UNSUPPORTED_VEHICLE)
+        backend_for(ap.autopilot)
         if ap.type not in MULTICOPTER_TYPES:
             raise FcError("vehicle type {0} is not a multicopter".format(ap.type),
                           FcReason.UNSUPPORTED_VEHICLE)
