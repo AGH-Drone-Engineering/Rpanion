@@ -17,7 +17,7 @@ The **Terminal** page opens a shell of user `pi` in the browser. The shell runs 
 - The session outlives the browser tab, a lost connection and a restart of Rpanion-server. Opening the page again attaches to the running session.
 - Tabs are the windows of the tmux session `main`. They are shared by all browsers and SSH clients; each browser keeps its own selected tab.
 - Ending the shell of the last tab with `exit` ends the session; the next connection starts a new one.
-- Above the terminal: memory used by programs of user `pi` / total RAM, CPU use as % of all cores, and the number of programs killed because memory ran out since boot.
+- Above the terminal: memory used by the whole system / total RAM and CPU use of the whole system as % of all cores (same values as on the Overview page), and the number of programs killed because memory ran out since boot.
 
 ### Keys and mouse
 
@@ -95,7 +95,7 @@ CPU is not limited. The video process of Rpanion-server runs with `nice -n 10`, 
 
 ### Memory cgroup controller
 
-`MemorySwapMax`, `MemoryLow` and the memory display on the page need the kernel memory cgroup controller. Jetson and plain Debian enable it by default. The Raspberry Pi firmware passes `cgroup_disable=memory`; `deploy/configure_system.sh` appends `cgroup_enable=memory` to `/boot/firmware/cmdline.txt`; a reboot is required. `RPANION_SKIP_CMDLINE=1` skips the edit. Without it the page shows "Memory: unavailable". Whether Jetson memory allocated through nvmap/CUDA is counted is not verified.
+`MemorySwapMax`, `MemoryLow` and the "Killed when out of memory" counter need the kernel memory cgroup controller. Jetson and plain Debian enable it by default. The Raspberry Pi firmware passes `cgroup_disable=memory`; `deploy/configure_system.sh` appends `cgroup_enable=memory` to `/boot/firmware/cmdline.txt`; a reboot is required. `RPANION_SKIP_CMDLINE=1` skips the edit. Without it the page shows "Killed when out of memory: unavailable". Whether Jetson memory allocated through nvmap/CUDA is counted is not verified.
 
 ## Recommendations for programs run from the terminal
 

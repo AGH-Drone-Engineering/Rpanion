@@ -8,7 +8,7 @@ import Col from 'react-bootstrap/Col';
 
 const MB = 1024 * 1024;
 
-// CPU use of the slice in percent of one core, from two usage_usec samples
+// System CPU use in percent of one core, from two usageUsec samples
 function cpuPercent(previous, current) {
   if (!previous || !current || previous.usageUsec === null || current.usageUsec === null) return null;
   const elapsedMs = current.sampledAt - previous.sampledAt;
@@ -57,9 +57,9 @@ function SessionStats({ status }) {
   if (!status) return null;
 
   const { memory } = status;
-  const anonMb = memory.anonBytes === null ? null : Math.round(memory.anonBytes / MB);
-  const limitMb = memory.totalBytes ? Math.round(memory.totalBytes / MB) : null;
-  const memPercent = anonMb !== null && limitMb ? Math.min(100, (anonMb / limitMb) * 100) : 0;
+  const usedMb = memory.usedBytes === null ? null : Math.round(memory.usedBytes / MB);
+  const totalMb = memory.totalBytes ? Math.round(memory.totalBytes / MB) : null;
+  const memPercent = usedMb !== null && totalMb ? Math.min(100, (usedMb / totalMb) * 100) : 0;
   const cpuTotal = cpuTotalPercent(cpu, status.cpu.cores);
 
   return (
@@ -67,8 +67,8 @@ function SessionStats({ status }) {
       <Row className="g-3">
         <Col xs={6}>
           <div className="stat-line">
-            Memory{memory.controller
-              ? <span>: {anonMb}{limitMb !== null ? ` / ${limitMb}` : ''} MB</span>
+            Memory{usedMb !== null
+              ? <span>: {usedMb}{totalMb !== null ? ` / ${totalMb}` : ''} MB</span>
               : <span>: unavailable</span>}
           </div>
           <ProgressBar now={memPercent} variant={memPercent > 90 ? 'danger' : undefined} aria-label="Memory" />
