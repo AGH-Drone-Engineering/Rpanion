@@ -29,12 +29,13 @@ with Drone(calibration="cam.yaml") as d:
   |---|---|---|
   | `POSITION` | `LOCAL_POSITION_NED`, `GLOBAL_POSITION_INT` | `pose`, `gps`, `pose_at`, landing target |
   | `EXTRA1` | `ATTITUDE` | `pose`, `pose_at`, landing target |
-  | `EXT_STAT` | `SYS_STATUS`, `MISSION_CURRENT`, `EXTENDED_SYS_STATE` | battery, `mission_progress`, `state.landed` |
+  | `EXT_STAT` | `SYS_STATUS`, `MISSION_CURRENT` | battery, `mission_progress` |
   | `EXTRA3` | `DISTANCE_SENSOR` | rangefinder as landing target distance |
+  | none | `EXTENDED_SYS_STATE` | `state.landed` |
   | none | `HOME_POSITION` | `rtl(precision=True)`, `takeoff` on PX4 |
   | none | `STATUSTEXT` | `FcError.detail` |
 
-  10 Hz is enough. ArduPilot 4.7 skips `SRn_*` lines in a parameter file without a warning; a firmware update converts stored values. Mission Planner or QGroundControl connected through the router override the rates while connected. PX4 sends `EXTENDED_SYS_STATE` by default in the Onboard and Config MAVLink modes. `STATUSTEXT` is sent by the autopilot without a rate setting; `HOME_POSITION` is requested by the facade.
+  10 Hz is enough. ArduPilot 4.7 skips `SRn_*` lines in a parameter file without a warning; a firmware update converts stored values. Mission Planner or QGroundControl connected through the router override the rates while connected. PX4 sends `EXTENDED_SYS_STATE` by default in the Onboard and Config MAVLink modes. ArduCopter 4.6 sends it in no stream; a file `message-intervals-chan0.txt` with the line `245 200` in the root of the SD card makes it send the message every 200 ms on USB. Without the file `state.landed` is `None` on ArduCopter. `STATUSTEXT` is sent by the autopilot without a rate setting; `HOME_POSITION` is requested by the facade.
 - **Someone else changes the mode** by RC or GCS after the script took control with its first `set_mode` or motion command: motion commands raise `PilotOverride` until the script calls `set_mode`. The connection stays; reading, `land`, `rtl` keep working. A script may wait for the pilot to switch to `EXTERNAL`, `d.fc.state.mode == FlightMode.EXTERNAL`, and then command motion.
 - **Script dies in `EXTERNAL`:**
   - ArduPilot: the facade does nothing. The drone flies to the last target and hovers in GUIDED until the pilot or GCS takes over. `GUID_TIMEOUT` does not apply to position targets; `FS_GCS_*` reacts only to a GCS heartbeat from system 255.
@@ -123,30 +124,39 @@ The facade reads these parameters, once per connection, and never sets them. `Fc
 
 ### Target lost during precision landing
 
-The autopilot, not the facade, decides what happens when the target is no longer reported. The facade sends nothing for a lost target.
+The autopilot, not the facade, decides what happens when the target is no longer reported. The facade sends nothing for a lost target. Default values are those of ArduCopter 4.6.3 and PX4 1.18.0. The results below are from their SITL, with the target lost at 4 m.
 
 ArduPilot:
 
-| Parameter | Controls |
-|---|---|
-| `PLND_STRICT` | how strictly the vehicle keeps to the target after losing it: landing vertically, retrying the landing or not landing |
-| `PLND_TIMEOUT` | time the vehicle keeps descending after the target is lost, before the `PLND_STRICT` behaviour applies |
-| `PLND_RET_MAX` | number of landing retries |
-| `PLND_RET_BEHAVE` | where the vehicle goes for a retry |
-| `PLND_ALT_MIN` | altitude limit for retries, lower bound |
-| `PLND_ALT_MAX` | altitude limit for retries, upper bound |
-| `PLND_XY_DIST_MAX` | horizontal distance to the target |
+| Parameter | Default | Controls |
+|---|---|---|
+| `PLND_STRICT` | 1 | after losing the target: 0 lands vertically, 1 retries the landing, 2 hovers and does not land |
+| `PLND_TIMEOUT` | 4 s | time the vehicle keeps descending after the target is lost, before the `PLND_STRICT` behaviour applies |
+| `PLND_RET_MAX` | 4 | number of landing retries; 0 disables retries |
+| `PLND_RET_BEHAVE` | 0 | where a retry goes: 0 the last position where the target was seen, 1 towards the estimated target position |
+| `PLND_ALT_MIN` | 0.75 m | below this rangefinder height the vehicle keeps landing vertically without a retry |
+| `PLND_ALT_MAX` | 8 m | above this rangefinder height a lost target starts no retry |
+| `PLND_XY_DIST_MAX` | 2.5 m | the vehicle does not descend while the target is farther than this horizontally; 0 always descends |
+
+- `PLND_ALT_MIN` and `PLND_ALT_MAX` need a downward rangefinder. Without one and with either of them not 0 the vehicle never retries and lands vertically after losing the target.
+- Default values: the vehicle descended for `PLND_TIMEOUT`, climbed back to the height where the target was lost, did not see the target and landed vertically.
+- `PLND_STRICT = 0`: the vehicle landed vertically where it lost the target.
 
 PX4:
 
-| Parameter | Controls |
-|---|---|
-| `PLD_BTOUT` | time without a measurement after which the target counts as lost |
-| `PLD_HACC_RAD` | horizontal radius around the target inside which the descent continues |
-| `PLD_FAPPR_ALT` | altitude of the final approach above the target |
-| `PLD_SRCH_ALT` | altitude of the search for a lost target |
-| `PLD_SRCH_TOUT` | time limit of one search |
-| `PLD_MAX_SRCH` | number of searches |
+| Parameter | Default | Controls |
+|---|---|---|
+| `PLD_BTOUT` | 5 s | time without a measurement after which the target counts as lost |
+| `PLD_HACC_RAD` | 0.2 m | horizontal distance to the target below which the descent starts |
+| `PLD_FAPPR_ALT` | 0.1 m | height above the target of the final approach; there the target counts as lost after 0.5 s |
+| `PLD_SRCH_ALT` | 10 m | height above home of the search for a lost target |
+| `PLD_SRCH_TOUT` | 10 s | duration of one search; 0 lands without searching |
+| `PLD_MAX_SRCH` | 3 | number of searches; 0 lands without searching |
+
+- Default values: the vehicle kept descending towards the last target position for `PLD_BTOUT`, climbed to `PLD_SRCH_ALT`, searched for `PLD_SRCH_TOUT` and landed where it was.
+- `PLD_MAX_SRCH = 0`: the vehicle kept descending and landed without climbing.
+
+Closest behaviour on both, the vehicle lands without climbing after losing the target: ArduPilot `PLND_STRICT = 0`, PX4 `PLD_MAX_SRCH = 0`.
 
 ## Missions
 
@@ -190,7 +200,7 @@ PX4:
 
 ## Errors
 
-`FcError.reason` is an `FcReason`; `FcError.detail` is the autopilot's own text or `None`. For `REJECTED` and `MISSION_REJECTED` it is the last `STATUSTEXT` from the last 2 s, for example `PreArm: GPS not healthy`.
+`FcError.reason` is an `FcReason`; `FcError.detail` is the autopilot's own text or `None`. For `REJECTED` and `MISSION_REJECTED` it is the `STATUSTEXT` received after the command was sent, for example `PreArm: GPS not healthy`; the facade waits up to 0.5 s after the refusal for it, because ArduPilot sends the text after the refusal. Without one it is the last `STATUSTEXT` from the last 2 s.
 
 | `reason` | When |
 |---|---|

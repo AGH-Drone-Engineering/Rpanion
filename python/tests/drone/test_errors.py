@@ -80,6 +80,15 @@ class ErrorReasonTest(FcCase):
         self.assertEqual(cm.exception.reason, FcReason.REJECTED)
         self.assertEqual(cm.exception.detail, "PreArm: GPS not healthy")
 
+    def test_rejected_carries_a_statustext_sent_after_the_ack(self):
+        # ArduPilot queues STATUSTEXT and sends it after the COMMAND_ACK
+        self.start()
+        self.ap.results[mavlink.MAV_CMD_COMPONENT_ARM_DISARM] = [mavlink.MAV_RESULT_FAILED]
+        self.ap.reject_text = ("Arm: AUTO mode not armable", 0.05)
+        with self.assertRaises(FcError) as cm:
+            self.fc.arm()
+        self.assertEqual(cm.exception.detail, "Arm: AUTO mode not armable")
+
     def test_old_statustext_is_not_used(self):
         self.start()
         self.ap.results[mavlink.MAV_CMD_COMPONENT_ARM_DISARM] = [mavlink.MAV_RESULT_FAILED]

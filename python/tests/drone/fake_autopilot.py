@@ -42,6 +42,7 @@ class FakeAutopilot:
         self.apply_modes = True
         self.stale_heartbeats = 0  # heartbeats with the old mode sent after a mode change ACK
         self.results = {}  # command -> list of replies, consumed in order; ACCEPTED when empty
+        self.reject_text = None  # (text, delay_s): STATUSTEXT sent after a refusing COMMAND_ACK
         self.drop_mission_count = 0
         self.drop_items = set()  # seq of MISSION_ITEM_INT ignored once
         self.drop_final_ack = False  # the MISSION_ACK after the last item is not sent
@@ -225,6 +226,9 @@ class FakeAutopilot:
                 self._accept(m)
         else:
             self._ack(m, reply)
+            if self.reject_text is not None:
+                text, delay = self.reject_text
+                threading.Timer(delay, self.send_statustext, (text,)).start()
 
     def _progress(self, m, duration, accept):
         end = time.monotonic() + duration
@@ -290,7 +294,8 @@ class FcCase(unittest.TestCase):
         quiet = logging.NullHandler()
         logging.getLogger("rpanion_drone").addHandler(quiet)
         self.addCleanup(logging.getLogger("rpanion_drone").removeHandler, quiet)
-        for name, value in (("ACK_TIMEOUT", 0.2), ("MISSION_TIMEOUT", 0.2), ("FIRST_HEARTBEAT_WAIT", 0.5)):
+        for name, value in (("ACK_TIMEOUT", 0.2), ("MISSION_TIMEOUT", 0.2), ("FIRST_HEARTBEAT_WAIT", 0.5),
+                            ("STATUSTEXT_WAIT", 0.2)):
             patcher = mock.patch.object(mavlink_link, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)

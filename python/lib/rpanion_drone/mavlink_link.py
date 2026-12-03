@@ -30,6 +30,8 @@ ACK_TIMEOUT = 1.0
 RETRIES = 3
 MISSION_TIMEOUT = 1.0
 FIRST_HEARTBEAT_WAIT = 2.0
+# ArduPilot sends STATUSTEXT from a queue, after the COMMAND_ACK or MISSION_ACK it explains
+STATUSTEXT_WAIT = 0.5
 
 # MAV_TYPE values accepted as a multicopter
 MULTICOPTER_TYPES = frozenset((2, 3, 4, 13, 14, 15, 29, 35))
@@ -106,6 +108,7 @@ class Link:
         self._backend: Optional[Tuple[int, Backend]] = None
         self._detected = threading.Event()
         self._statustext: Optional[Tuple[str, float]] = None
+        self._text_cond = threading.Condition()
         self._stop = threading.Event()
         self._lock_fd = open_lock(lock_path)
         conn = None
@@ -206,7 +209,9 @@ class Link:
         if ap is None or src != (ap.sysid, ap.compid):
             return
         if mtype == "STATUSTEXT":
-            self._statustext = (msg.text.rstrip("\x00"), time.monotonic())
+            with self._text_cond:
+                self._statustext = (msg.text.rstrip("\x00"), time.monotonic())
+                self._text_cond.notify_all()
         try:
             self._on_message(msg, recv_ns)
         except Exception:
@@ -233,6 +238,13 @@ class Link:
         if last is None or time.monotonic() - last[1] > max_age_s:
             return None
         return last[0]
+
+    def _refusal_detail(self, since: float) -> Optional[str]:
+        """Waits up to STATUSTEXT_WAIT for a STATUSTEXT received after `since`, then last_statustext()."""
+        with self._text_cond:
+            self._text_cond.wait_for(lambda: self._statustext is not None and self._statustext[1] >= since,
+                                     timeout=STATUSTEXT_WAIT)
+        return self.last_statustext()
 
     @staticmethod
     def _for_us(msg) -> bool:
@@ -262,6 +274,7 @@ class Link:
         name = self._enum_name("MAV_CMD", command)
         m = self.mavlink
         in_progress = False
+        sent_at = time.monotonic()
         with self._subscribe(("COMMAND_ACK",)) as q:
             for confirmation in range(RETRIES + 1):
                 self.send(self.mav.command_long_encode(ts, tc, command, confirmation, *p))
@@ -283,7 +296,7 @@ class Link:
                         deadline = time.monotonic() + ACK_TIMEOUT
                         continue
                     raise FcError("{0}: {1}".format(name, self._enum_name("MAV_RESULT", ack.result)), FcReason.REJECTED,
-                                  detail=self.last_statustext())
+                                  detail=self._refusal_detail(sent_at))
                 if in_progress:
                     # a resend would start the command again
                     raise FcError("{0}: no COMMAND_ACK after IN_PROGRESS".format(name), FcReason.TIMEOUT)
@@ -351,6 +364,7 @@ class Link:
         msgs += [item.to_mission_item_int(mav, ts, tc, len(msgs) + i) for i, item in enumerate(items)]
         count = mav.mission_count_encode(ts, tc, len(msgs), m.MAV_MISSION_TYPE_MISSION)
         with self._subscribe(("MISSION_REQUEST", "MISSION_REQUEST_INT", "MISSION_ACK", "MISSION_COUNT")) as q:
+            sent_at = time.monotonic()
             self.send(count)
             last = None
             misses = 0
@@ -378,7 +392,7 @@ class Link:
                     if reply.type == m.MAV_MISSION_ACCEPTED:
                         return
                     raise FcError("mission upload: {0}".format(self._enum_name("MAV_MISSION_RESULT", reply.type)),
-                                  FcReason.MISSION_REJECTED, detail=self.last_statustext())
+                                  FcReason.MISSION_REJECTED, detail=self._refusal_detail(sent_at))
                 if not 0 <= reply.seq < len(msgs):
                     raise FcError("mission upload: autopilot requested item {0} of {1}".format(reply.seq, len(msgs)),
                                   FcReason.MISSION_REJECTED)
