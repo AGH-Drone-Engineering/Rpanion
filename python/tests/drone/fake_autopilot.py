@@ -50,10 +50,15 @@ class FakeAutopilot:
         self.mission_count = 0
         self.mission_items = {}
         self.params = {}  # name -> (value, MAV_PARAM_TYPE)
-        self.px4_bytewise = False  # integer parameters are sent as the float with the same bit pattern
+        # integer parameters are sent as the float with the same bit pattern
+        self.px4_bytewise = autopilot == mavlink.MAV_AUTOPILOT_PX4
+        if autopilot == mavlink.MAV_AUTOPILOT_PX4:
+            self.params["RTL_PLD_MD"] = (0, mavlink.MAV_PARAM_TYPE_INT32)
         self.home_delay = 0.0  # seconds between the ACK and HOME_POSITION
         self.home = None  # (x, y, z) sent in answer to REQUEST_MESSAGE 242
         self.setpoint_times = []  # monotonic receive time of each SET_POSITION_TARGET_LOCAL_NED
+        self.position = None  # (north, east, down) sent with ATTITUDE (self.attitude) after each heartbeat
+        self.attitude = (0.0, 0.0, 0.0)
         self.boot_ns = time.monotonic_ns()
 
         self.lock = threading.Lock()
@@ -121,6 +126,16 @@ class FakeAutopilot:
     def send_home(self, x, y, z):
         self.send(self.mav.home_position_encode(0, 0, 0, x, y, z, [1, 0, 0, 0], 0, 0, 0))
 
+    def configure_precision(self):
+        """Parameters the facade checks before a precision landing."""
+        if self.autopilot == mavlink.MAV_AUTOPILOT_PX4:
+            self.params["LTEST_SENS_ROT"] = (0, mavlink.MAV_PARAM_TYPE_INT32)
+            for axis in "XYZ":
+                self.params["LTEST_SENS_POS_" + axis] = (0.0, mavlink.MAV_PARAM_TYPE_REAL32)
+        else:
+            self.params["PLND_ENABLED"] = (1, mavlink.MAV_PARAM_TYPE_INT8)
+            self.params["PLND_TYPE"] = (1, mavlink.MAV_PARAM_TYPE_INT8)
+
     def _on_param_request_read(self, m):
         entry = self.params.get(m.param_id)
         if entry is None:
@@ -134,6 +149,10 @@ class FakeAutopilot:
         while not self._stop.wait(self._heartbeat_period):
             if self.heartbeats:
                 self.heartbeat()
+                position = self.position
+                if position is not None:
+                    self.send_position(*position)
+                    self.send_attitude(*self.attitude)
 
     # -- receiving --
 

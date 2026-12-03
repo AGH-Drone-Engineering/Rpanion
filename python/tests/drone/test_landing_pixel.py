@@ -25,7 +25,7 @@ class LandingTargetPixelTest(unittest.TestCase):
             self.addCleanup(p.stop)
         return d, fc
 
-    def test_forwards_angles_and_distance(self):
+    def test_landing_target_pixel_height(self):
         try:
             import cv2  # noqa: F401
         except ImportError:
@@ -33,11 +33,11 @@ class LandingTargetPixelTest(unittest.TestCase):
         K = np.array([[500.0, 0.0, 300.0], [0.0, 510.0, 250.0], [0.0, 0.0, 1.0]])
         cal = Calibration(K=K, D=np.zeros(5), size=(640, 480), source_size=(640, 480))
         d, fc = self.drone(info(cal))
-        self.assertEqual(d.landing_target_pixel(400.0, 100.0, 5.0), "altitude")
-        args = fc.landing_target.call_args[0]
+        self.assertEqual(d.landing_target_pixel(400.0, 100.0, height=5.0), "altitude")
+        args, kwargs = fc.landing_target.call_args
         self.assertAlmostEqual(args[0], np.arctan(100.0 / 500.0), places=9)
         self.assertAlmostEqual(args[1], np.arctan(-150.0 / 510.0), places=9)
-        self.assertEqual(args[2], 5.0)
+        self.assertEqual(kwargs, {"height": 5.0})
 
     def test_no_calibration(self):
         d, fc = self.drone(info())

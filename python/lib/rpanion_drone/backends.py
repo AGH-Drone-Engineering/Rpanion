@@ -1,8 +1,8 @@
-"""Per-autopilot differences: flight mode coding and mission numbering."""
+"""Per-autopilot differences: flight mode coding, mission numbering and precision landing parameters."""
 
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 from .types import FcError, FcReason, FlightMode
 
@@ -11,11 +11,22 @@ MAV_AUTOPILOT_PX4 = 12
 
 _CUSTOM_MODE_ENABLED = 1  # MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
 
+ParamReader = Callable[[str], float]
+
+
+def _require_param(param: ParamReader, name: str, needed: float, purpose: str) -> None:
+    value = param(name)
+    if value != needed:
+        raise FcError("{0} needs {1}={2:g}, the autopilot has {3:g}".format(purpose, name, needed, value),
+                      FcReason.NOT_CONFIGURED, "{0}={1:g}".format(name, value))
+
 
 class Backend:
     name = ""
     mission_home_placeholder = False  # item 0 of an uploaded mission is a home placeholder
     uses_setpoint_loop = False
+    # LANDING_TARGET: tangents without a position, or a MAV_FRAME_LOCAL_NED position; no distance
+    landing_target_px4 = False
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         raise NotImplementedError
@@ -26,6 +37,17 @@ class Backend:
 
     def mission_index(self, seq: int) -> Optional[int]:
         """Index in the user's item list for an autopilot mission sequence number; None for the placeholder."""
+        raise NotImplementedError
+
+    def check_precision(self, param: ParamReader) -> None:
+        """FcError(NOT_CONFIGURED) when the autopilot would not use LANDING_TARGET."""
+        raise NotImplementedError
+
+    def check_rtl(self, param: ParamReader) -> None:
+        """FcError(NOT_CONFIGURED) when RTL would not end in a plain landing."""
+
+    def camera_offset(self, param: ParamReader) -> Tuple[float, float, float]:
+        """Camera position in the body frame (FRD, metres) as configured on the autopilot."""
         raise NotImplementedError
 
 
@@ -61,6 +83,11 @@ class ArduPilotBackend(Backend):
     def mission_index(self, seq: int) -> Optional[int]:
         return seq - 1 if seq >= 1 else None
 
+    def check_precision(self, param: ParamReader) -> None:
+        _require_param(param, "PLND_ENABLED", 1, "precision landing")
+        # 1: MAVLink LANDING_TARGET
+        _require_param(param, "PLND_TYPE", 1, "precision landing")
+
 
 # PX4 custom_mode: main_mode << 16 | sub_mode << 24
 _PX4_MAIN = {1: FlightMode.STABILIZED, 2: FlightMode.ALTITUDE, 3: FlightMode.POSITION, 5: FlightMode.ACRO,
@@ -75,6 +102,7 @@ _PX4_SET = {FlightMode.EXTERNAL: (6, 0), FlightMode.AUTO: (4, 4), FlightMode.LOI
 class PX4Backend(Backend):
     name = "PX4"
     uses_setpoint_loop = True
+    landing_target_px4 = True
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         main = (custom_mode >> 16) & 0xFF
@@ -99,6 +127,26 @@ class PX4Backend(Backend):
 
     def mission_index(self, seq: int) -> Optional[int]:
         return seq
+
+    def check_precision(self, param: ParamReader) -> None:
+        _read_or_not_configured(param, "LTEST_SENS_ROT", "landing target estimator not available")
+
+    def check_rtl(self, param: ParamReader) -> None:
+        # other values make PX4 land with precision at the end of every RTL
+        _require_param(param, "RTL_PLD_MD", 0, "rtl()")
+
+    def camera_offset(self, param: ParamReader) -> Tuple[float, float, float]:
+        names = ("LTEST_SENS_POS_X", "LTEST_SENS_POS_Y", "LTEST_SENS_POS_Z")
+        return tuple(_read_or_not_configured(param, name, name + " not available") for name in names)
+
+
+def _read_or_not_configured(param: ParamReader, name: str, detail: str) -> float:
+    try:
+        return param(name)
+    except FcError as exc:
+        if exc.reason != FcReason.TIMEOUT:
+            raise
+        raise FcError("autopilot parameter {0} not found".format(name), FcReason.NOT_CONFIGURED, detail) from None
 
 
 def backend_for(autopilot: int) -> Backend:

@@ -62,11 +62,15 @@ class LoiterTime(MissionItem):
 
 @dataclass(frozen=True)
 class Land(MissionItem):
+    """`precision`: the facade accepts landing_target() while this item is current in AUTO."""
+
     lat: float = 0.0
     lon: float = 0.0
+    precision: bool = False
 
     def _fields(self):
-        return MAV_CMD_NAV_LAND, 0.0, 0.0, 0.0, 0.0, self.lat, self.lon, 0.0
+        # param2: PRECISION_LAND_MODE, 1 opportunistic
+        return MAV_CMD_NAV_LAND, 0.0, 1.0 if self.precision else 0.0, 0.0, 0.0, self.lat, self.lon, 0.0
 
 
 @dataclass(frozen=True)

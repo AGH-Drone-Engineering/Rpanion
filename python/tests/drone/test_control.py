@@ -1,7 +1,6 @@
-"""Modes, pilot_override, motion setpoints and LANDING_TARGET."""
+"""Modes, pilot_override and motion setpoints."""
 
 import math
-import time
 import unittest
 from unittest import mock
 
@@ -73,14 +72,6 @@ class ModeTest(FcCase):
         self.assertTrue(self.ap.wait_for(lambda: not self.fc.state.armed))
         self.assertEqual([m.param1 for m in self.ap.messages("COMMAND_LONG")], [1, 0])
 
-    def test_precision_loiter(self):
-        self.start(mode=LOITER)
-        self.fc.precision_loiter(True)
-        self.fc.precision_loiter(False)
-        cmds = self.ap.messages("COMMAND_LONG")
-        self.assertEqual([(c.command, c.param1, c.param2) for c in cmds],
-                         [(mavlink.MAV_CMD_DO_AUX_FUNCTION, 39, 2), (mavlink.MAV_CMD_DO_AUX_FUNCTION, 39, 0)])
-
 
 class PilotOverrideTest(FcCase):
     def other_change(self, mode):
@@ -116,8 +107,6 @@ class PilotOverrideTest(FcCase):
             with self.assertRaises(PilotOverride):
                 call()
         self.assertEqual(len(self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")), sent)
-        self.fc.landing_target(0.1, 0.2, distance=3.0)
-        self.assertTrue(self.ap.wait_for(lambda: self.ap.messages("LANDING_TARGET")))
         self.fc.arm()
         self.fc.land()
         self.assertFalse(self.fc.pilot_override)
@@ -247,160 +236,6 @@ class MotionTest(FcCase):
         self.ap.results[mavlink.MAV_CMD_NAV_TAKEOFF] = [mavlink.MAV_RESULT_FAILED]
         with self.assertRaisesRegex(FcError, "FAILED"):
             self.fc.takeoff(5)
-
-
-class LandingTargetTest(FcCase):
-    def sent(self, n=1):
-        self.assertTrue(self.ap.wait_for(lambda: len(self.ap.messages("LANDING_TARGET")) >= n))
-        return self.ap.messages("LANDING_TARGET")
-
-    def telemetry(self, alt=10.0, roll=0.0, pitch=0.0, yaw=0.0):
-        self.ap.send_altitude(alt)
-        self.ap.send_attitude(roll, pitch, yaw)
-        self.ap.wait_for(lambda: self.fc.gps is not None and self.fc._euler is not None)
-        time.sleep(0.05)
-
-    def rangefinder(self, duration, cm=300, orientation=mavlink.MAV_SENSOR_ROTATION_PITCH_270):
-        end = time.monotonic() + duration
-        while time.monotonic() < end:
-            self.ap.send_distance(cm, orientation)
-            time.sleep(0.1)
-        self.ap.send_distance(cm, orientation)
-        time.sleep(0.05)
-
-    def test_given_distance(self):
-        self.start(mode=LAND)
-        self.assertEqual(self.fc.landing_target(0.1, -0.2, distance=4.5), "given")
-        msg = self.sent()[0]
-        self.assertEqual(msg.frame, mavlink.MAV_FRAME_BODY_FRD)
-        self.assertAlmostEqual(msg.angle_x, 0.1, places=6)
-        self.assertAlmostEqual(msg.angle_y, -0.2, places=6)
-        self.assertAlmostEqual(msg.distance, 4.5, places=6)
-        self.assertEqual(msg.position_valid, 0)
-
-    def test_rangefinder_sends_zero(self):
-        self.start(mode=LAND)
-        self.telemetry()
-        self.rangefinder(0.6)
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "rangefinder")
-        self.assertEqual(self.sent()[0].distance, 0.0)
-
-    def test_rangefinder_streak_too_short(self):
-        self.start(mode=LAND)
-        self.telemetry()
-        self.rangefinder(0.2)
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
-        self.assertAlmostEqual(self.sent()[0].distance, 10.0, places=4)
-
-    def test_rangefinder_out_of_range_breaks_the_streak(self):
-        self.start(mode=LAND)
-        self.telemetry()
-        self.rangefinder(0.6)
-        self.ap.send_distance(1500)
-        self.ap.send_distance(300)
-        time.sleep(0.1)
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
-
-    def test_rangefinder_wrong_orientation(self):
-        self.start(mode=LAND)
-        self.telemetry()
-        self.rangefinder(0.7, orientation=mavlink.MAV_SENSOR_ROTATION_NONE)
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
-
-    def test_rangefinder_stale(self):
-        self.start(mode=LAND)
-        self.telemetry()
-        self.rangefinder(0.6)
-        time.sleep(0.6)
-        self.telemetry()
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
-
-    def test_rangefinder_gap_resets_the_streak(self):
-        self.start(mode=LAND)
-        self.telemetry()
-        self.rangefinder(0.6)
-        time.sleep(0.7)
-        self.ap.send_distance(300)
-        self.telemetry()
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
-        time.sleep(0.3)
-        self.ap.send_distance(300)
-        self.telemetry()
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
-
-    def test_altitude_level(self):
-        self.start(mode=LAND)
-        self.telemetry(alt=7.0, yaw=1.0)
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
-        self.assertAlmostEqual(self.sent()[0].distance, 7.0, places=4)
-
-    def check_altitude(self, expected, roll=0.0, pitch=0.0, ax=0.0, ay=0.0):
-        self.start(mode=LAND)
-        self.telemetry(alt=10.0, roll=roll, pitch=pitch, yaw=0.7)
-        self.fc.landing_target(ax, ay)
-        self.assertAlmostEqual(self.sent()[0].distance, expected, places=3)
-
-    # Down component of the unit target vector in NED: d = -sin(p)*vx + sin(r)*cos(p)*vy + cos(r)*cos(p)*vz,
-    # v = (-tan(ay), tan(ax), 1). Distance = 10 / d.
-
-    def test_altitude_nose_up(self):
-        # v = (0, 0, 1): d = cos(0.3)
-        self.check_altitude(10.0 / math.cos(0.3), pitch=0.3)
-
-    def test_altitude_pitch_down_target_ahead(self):
-        # the boresight tilts back by 0.3 and the target is 0.2 ahead: about 0.1 rad off vertical
-        self.check_altitude(10.0502, pitch=-0.3, ay=-0.2)
-
-    def test_altitude_pitch_up_target_ahead(self):
-        # boresight tilts forward by 0.3, target 0.2 further ahead: about 0.5 rad off vertical
-        self.check_altitude(11.3949, pitch=0.3, ay=-0.2)
-
-    def test_altitude_roll_right_target_right(self):
-        # right wing down tilts the boresight left by 0.3, target 0.2 right: about 0.1 rad off vertical
-        self.check_altitude(10.0502, roll=0.3, ax=0.2)
-
-    def test_altitude_roll_left_target_right(self):
-        self.check_altitude(11.3949, roll=-0.3, ax=0.2)
-
-    def test_altitude_floor(self):
-        self.start(mode=LAND)
-        self.telemetry(alt=0.0)
-        self.fc.landing_target(0.0, 0.0)
-        self.assertAlmostEqual(self.sent()[0].distance, 0.1, places=4)
-
-    def test_missing_altitude(self):
-        self.start(mode=LAND)
-        self.ap.send_attitude(0, 0, 0)
-        self.ap.wait_for(lambda: self.fc._euler is not None)
-        with self.assertRaisesRegex(FcError, "GLOBAL_POSITION_INT"):
-            self.fc.landing_target(0.0, 0.0)
-        self.assertEqual(self.ap.messages("LANDING_TARGET"), [])
-
-    def test_missing_attitude(self):
-        self.start(mode=LAND)
-        self.ap.send_altitude(5.0)
-        self.ap.wait_for(lambda: self.fc.gps is not None)
-        with self.assertRaisesRegex(FcError, "ATTITUDE"):
-            self.fc.landing_target(0.0, 0.0)
-
-    def test_stale_telemetry(self):
-        self.start(mode=LAND)
-        self.telemetry()
-        time.sleep(1.1)
-        with self.assertRaises(FcError):
-            self.fc.landing_target(0.0, 0.0)
-
-    def test_target_above_horizon(self):
-        self.start(mode=LAND)
-        self.telemetry(pitch=-1.5)
-        with self.assertRaisesRegex(FcError, "not below"):
-            self.fc.landing_target(0.0, 0.0)
-        self.assertEqual(self.ap.messages("LANDING_TARGET"), [])
-
-    def test_not_a_command(self):
-        self.start(mode=LOITER)
-        self.fc.landing_target(0.1, 0.1, distance=3.0)
-        self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
 
 if __name__ == "__main__":

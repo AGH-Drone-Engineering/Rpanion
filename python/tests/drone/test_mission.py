@@ -4,7 +4,7 @@ import unittest
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
-from rpanion_drone import FcError, Land, LoiterTime, ReturnToLaunch, Takeoff, Waypoint
+from rpanion_drone import FcError, FcReason, Land, LoiterTime, ReturnToLaunch, Takeoff, Waypoint
 
 from .fake_autopilot import FcCase
 
@@ -116,6 +116,33 @@ class Px4UploadTest(FcCase):
         self.assertEqual(items[0].command, mavlink.MAV_CMD_NAV_TAKEOFF)
         self.assertEqual(items[0].frame, mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT)
         self.assertEqual(sorted(items), list(range(len(ITEMS))))
+
+
+class PrecisionLandItemTest(FcCase):
+    def test_land_item_precision_param2(self):
+        for autopilot in (mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, mavlink.MAV_AUTOPILOT_PX4):
+            with self.subTest(autopilot=autopilot):
+                self.start(autopilot=autopilot)
+                self.ap.configure_precision()
+                self.fc.upload_mission([Land(), Land(1.0, 2.0, precision=True)])
+                lands = [m for m in self.ap.mission_items.values() if m.command == mavlink.MAV_CMD_NAV_LAND]
+                self.assertEqual([(m.param2, m.x, m.y) for m in sorted(lands, key=lambda m: m.seq)],
+                                 [(0.0, 0, 0), (1.0, 10000000, 20000000)])
+                self.fc.close()
+                self.ap.close()
+
+    def test_precision_land_item_not_configured(self):
+        self.start()
+        self.ap.params["PLND_ENABLED"] = (0, mavlink.MAV_PARAM_TYPE_INT8)
+        with self.assertRaises(FcError) as cm:
+            self.fc.upload_mission([Takeoff(5.0), Land(precision=True)])
+        self.assertEqual((cm.exception.reason, cm.exception.detail), (FcReason.NOT_CONFIGURED, "PLND_ENABLED=0"))
+        self.assertEqual(self.ap.messages("MISSION_COUNT"), [])
+
+    def test_plain_land_item_reads_no_parameters(self):
+        self.start()
+        self.fc.upload_mission(ITEMS)
+        self.assertEqual(self.ap.messages("PARAM_REQUEST_READ"), [])
 
 
 class ProgressTest(FcCase):
