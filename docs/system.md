@@ -89,7 +89,7 @@ Reboot and Shutdown, each with a confirmation. They run `sudo shutdown -r now` a
 
 ### Reset settings
 
-Replaces `/etc/rpanion-server/config/settings.json` with an empty file: flight controller, camera, PPP, NTRIP, cloud upload, Ethernet alias, adhoc Wi-Fi and log conversion settings return to defaults. Not affected: Web UI users, device name, SSH password, NetworkManager connections, logs and media. Takes effect after a reboot or `sudo systemctl restart rpanion-server`.
+Clears `/etc/rpanion-server/config/settings.json`: flight controller, camera, PPP, NTRIP, cloud upload, adhoc Wi-Fi and log conversion settings return to defaults. Not affected: Ethernet aliases, Web UI users, device name, SSH password, NetworkManager connections, logs and media. Rpanion-server then restarts through the sudoers rule `systemctl restart --no-block rpanion-server`; the restart stops telemetry, video and PPP and logs out all users. The page switches to the login screen once Rpanion-server is back. Without that rule the page asks for a manual restart.
 
 ## Resource conflict checks
 
@@ -120,5 +120,5 @@ Service: `rpanion-server.service`, user `rpanion`, port 3001, overridden by `POR
 | Device name or SSH change fails with a sudo error | helper or sudoers rules missing: reinstall the .deb or run `deploy/configure_system.sh` |
 | "Another device settings change is in progress" | wait and retry; one change at a time, 30 s lock |
 | Lost connection after renaming | the access point restarted with the new SSID; reconnect to it |
-| Settings unchanged after Reset settings | restart Rpanion-server |
+| "Restart Rpanion-server for the changes to take effect" after Reset settings | sudoers rule missing: reinstall the .deb or run `deploy/configure_system.sh`; meanwhile run `sudo systemctl restart rpanion-server` |
 | Server log | Logs & Media → Server log, last 1000 lines of `rpanion-server.service` |

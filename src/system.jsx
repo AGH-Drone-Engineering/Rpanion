@@ -8,6 +8,7 @@ import basePage from './basePage.jsx'
 import Section from './components/ui/Section.jsx'
 import DeviceNameSection from './components/device/DeviceNameSection.jsx'
 import SshPasswordSection from './components/device/SshPasswordSection.jsx'
+import { waitForServerRestart } from './serverRestart.js'
 
 class SystemPage extends basePage {
   constructor (props) {
@@ -89,10 +90,19 @@ class SystemPage extends basePage {
           resetMessage: data.message,
           showResetModal: false 
         });
-        // Show success message for a few seconds
-        setTimeout(() => {
-          this.setState({ resetMessage: "" });
-        }, 5000);
+        if (data.restarting) {
+          waitForServerRestart(this.state.token).then((back) => {
+            if (back) {
+              window.location.assign('/');
+            } else {
+              this.setState({ resetMessage: 'Rpanion-server did not come back within 60 s. Reload the page.' });
+            }
+          });
+        } else {
+          setTimeout(() => {
+            this.setState({ resetMessage: "" });
+          }, 5000);
+        }
       } else {
         this.setState({ 
           resetMessage: data.error || 'Failed to reset settings',
@@ -322,7 +332,7 @@ class SystemPage extends basePage {
               <li>PPP settings</li>
               <li>NTRIP settings</li>
             </ul>
-            <p className="text-danger"><strong>You will need to restart the application for changes to take effect.</strong></p>
+            <p className="text-danger"><strong>Rpanion-server restarts: telemetry, video and PPP stop, and you need to log in again.</strong></p>
           </Modal.Body>
 
           <Modal.Footer>
