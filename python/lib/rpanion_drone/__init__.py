@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Optional
 from .fc import FlightController
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL
 from .mission import Land, LoiterTime, MissionItem, ReturnToLaunch, Takeoff, Waypoint
-from .types import (Battery, Calibration, CalibrationError, CameraError, CameraInfo, ControlLost, FcError, FcState,
-                    FlightMode, GeoPoint, Pose, Source, Stamp, StreamInfo, VideoMode)
+from .types import (Battery, Calibration, CalibrationError, CameraError, CameraInfo, FcError, FcState, FlightMode,
+                    GeoPoint, PilotOverride, Pose, Source, Stamp, StreamInfo, VideoMode)
 
 if TYPE_CHECKING:
     from .camera import Camera
@@ -25,11 +25,11 @@ __all__ = [
     "CalibrationError",
     "CameraError",
     "CameraInfo",
-    "ControlLost",
     "FcError",
     "FcState",
     "FlightMode",
     "GeoPoint",
+    "PilotOverride",
     "Land",
     "LoiterTime",
     "MissionItem",
