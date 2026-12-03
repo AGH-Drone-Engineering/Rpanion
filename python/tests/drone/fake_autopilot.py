@@ -87,6 +87,9 @@ class FakeAutopilot:
         self.send(self.mav.heartbeat_encode(self.mav_type, self.autopilot, base_mode,
                                             self.mode if mode is None else mode, mavlink.MAV_STATE_ACTIVE), **kw)
 
+    def send_statustext(self, text, severity=3):
+        self.send(self.mav.statustext_encode(severity, text.encode()))
+
     def boot_ms(self):
         return (time.monotonic_ns() - self.boot_ns) // 1_000_000
 

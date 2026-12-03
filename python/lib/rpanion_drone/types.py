@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 import time
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Dict, Optional, Tuple
@@ -96,12 +97,40 @@ class FcState:
     battery: Optional[Battery]
 
 
+class FcReason(str, enum.Enum):
+    NOT_CONNECTED = "NOT_CONNECTED"
+    IN_USE = "IN_USE"
+    UNSUPPORTED_VEHICLE = "UNSUPPORTED_VEHICLE"
+    WRONG_MODE = "WRONG_MODE"
+    REJECTED = "REJECTED"
+    TIMEOUT = "TIMEOUT"
+    MODE_NOT_CONFIRMED = "MODE_NOT_CONFIRMED"
+    ARM_NOT_CONFIRMED = "ARM_NOT_CONFIRMED"
+    MISSION_REJECTED = "MISSION_REJECTED"
+    NO_TELEMETRY = "NO_TELEMETRY"
+    TARGET_NOT_BELOW = "TARGET_NOT_BELOW"
+    NO_RANGEFINDER = "NO_RANGEFINDER"
+    NOT_CONFIGURED = "NOT_CONFIGURED"
+    PILOT_OVERRIDE = "PILOT_OVERRIDE"
+
+
 class FcError(RuntimeError):
-    """A flight controller command failed or was refused."""
+    """A flight controller command failed or was refused.
+
+    `reason` is the autopilot-independent cause; `detail` is the FC's own text (last STATUSTEXT) or None.
+    """
+
+    def __init__(self, message: str, reason: FcReason, detail: Optional[str] = None):
+        super().__init__(message)
+        self.reason = reason
+        self.detail = detail
 
 
 class PilotOverride(FcError):
     """Someone else changed the flight mode. set_mode() takes control again."""
+
+    def __init__(self, message: str):
+        super().__init__(message, FcReason.PILOT_OVERRIDE)
 
 
 @dataclass(frozen=True)

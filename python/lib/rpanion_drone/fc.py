@@ -15,7 +15,7 @@ import time
 from typing import Callable, Iterable, List, Optional, Tuple
 
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL, Link
-from .types import Battery, FcError, FcState, FlightMode, GeoPoint, PilotOverride, Pose, Stamp
+from .types import Battery, FcError, FcReason, FcState, FlightMode, GeoPoint, PilotOverride, Pose, Stamp
 
 log = logging.getLogger("rpanion_drone.fc")
 
@@ -322,7 +322,7 @@ class FlightController:
         target = self._link.target()
         with self._cond:
             if not self._connected_locked():
-                raise FcError("flight controller not connected")
+                raise FcError("flight controller not connected", FcReason.NOT_CONNECTED)
         return target
 
     def _require_external(self) -> Tuple[int, int]:
@@ -331,7 +331,7 @@ class FlightController:
             if self._overridden:
                 raise PilotOverride("flight mode was changed by someone else; call set_mode() to take control again")
             if self._mode != FlightMode.EXTERNAL:
-                raise FcError("flight mode is {0}, EXTERNAL is required".format(self._mode))
+                raise FcError("flight mode is {0}, EXTERNAL is required".format(self._mode), FcReason.WRONG_MODE)
             if self._expected is None and self._pending is None:
                 self._expected = FlightMode.EXTERNAL
         return target
@@ -353,7 +353,7 @@ class FlightController:
             self._overridden = False
             if not self._cond.wait_for(lambda: self._pending is None, timeout=MODE_CONFIRM_TIMEOUT_S):
                 self._pending = None
-                raise FcError("mode {0} accepted but not reported in the heartbeat".format(mode))
+                raise FcError("mode {0} accepted but not reported in the heartbeat".format(mode), FcReason.MODE_NOT_CONFIRMED)
 
     def set_mode(self, mode: FlightMode) -> None:
         """Returns when the autopilot heartbeat shows the mode. Also takes control again after PilotOverride."""
@@ -404,7 +404,7 @@ class FlightController:
             with self._cond:
                 attitude = self._attitudes.last()
             if attitude is None:
-                raise FcError("no ATTITUDE received yet, pass yaw")
+                raise FcError("no ATTITUDE received yet, pass yaw", FcReason.NO_TELEMETRY)
             yaw = quat_to_euler(attitude[1])[2]
         self._setpoint(self._link.mavlink.MAV_FRAME_LOCAL_NED, north, east, down, yaw)
 
@@ -457,12 +457,12 @@ class FlightController:
     def _altitude_distance_locked(self, now: int, angle_x: float, angle_y: float) -> float:
         limit = TELEMETRY_MAX_AGE_S * _NS
         if self._gps is None or self._gps_ns is None or now - self._gps_ns >= limit:
-            raise FcError("no recent GLOBAL_POSITION_INT, pass distance")
+            raise FcError("no recent GLOBAL_POSITION_INT, pass distance", FcReason.NO_TELEMETRY)
         if self._euler is None or self._euler_ns is None or now - self._euler_ns >= limit:
-            raise FcError("no recent ATTITUDE, pass distance")
+            raise FcError("no recent ATTITUDE, pass distance", FcReason.NO_TELEMETRY)
         v = (-math.tan(angle_y), math.tan(angle_x), 1.0)
         norm = math.sqrt(sum(c * c for c in v))
         down = _body_to_ned_down(self._euler, tuple(c / norm for c in v))
         if down <= MIN_NED_DOWN:
-            raise FcError("target is not below the drone")
+            raise FcError("target is not below the drone", FcReason.TARGET_NOT_BELOW)
         return max(self._gps.alt_rel, MIN_ALTITUDE_M) / down

@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Callable, Iterator, NamedTuple, Optional, Sequence, Tuple
 
-from .types import FcError
+from .types import FcError, FcReason
 
 log = logging.getLogger("rpanion_drone.mavlink")
 
@@ -76,16 +76,17 @@ def open_lock(path: str) -> int:
                     os.close(fd)
                     raise
     except OSError as exc:
-        raise FcError("cannot open the d.fc lock {0}: {1}".format(path, exc)) from exc
+        raise FcError("cannot open the d.fc lock {0}: {1}".format(path, exc), FcReason.NOT_CONNECTED) from exc
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         pid = lock_holder(fd)
         os.close(fd)
-        raise FcError("d.fc is in use by another process (pid {0})".format(pid if pid is not None else "unknown"))
+        raise FcError("d.fc is in use by another process (pid {0})".format(pid if pid is not None else "unknown"),
+                      FcReason.IN_USE)
     except OSError as exc:
         os.close(fd)
-        raise FcError("cannot lock {0}: {1}".format(path, exc)) from exc
+        raise FcError("cannot lock {0}: {1}".format(path, exc), FcReason.NOT_CONNECTED) from exc
     return fd
 
 
@@ -102,6 +103,7 @@ class Link:
         self._waiters: list = []
         self._autopilot: Optional[Autopilot] = None
         self._detected = threading.Event()
+        self._statustext: Optional[Tuple[str, float]] = None
         self._stop = threading.Event()
         self._lock_fd = open_lock(lock_path)
         conn = None
@@ -112,7 +114,7 @@ class Link:
             try:
                 conn = mavutil.mavlink_connection(url, source_system=SYSTEM_ID, source_component=COMPONENT_ID)
             except (OSError, ValueError) as exc:
-                raise FcError("cannot open {0}: {1}".format(url, exc)) from exc
+                raise FcError("cannot open {0}: {1}".format(url, exc), FcReason.NOT_CONNECTED) from exc
             # MAVLink 2 for this connection only; the global pymavlink dialect stays as it is
             conn.mav = ardupilotmega.MAVLink(conn, SYSTEM_ID, COMPONENT_ID)
             conn.mav.robust_parsing = True
@@ -190,6 +192,8 @@ class Link:
         ap = self._autopilot
         if ap is None or src != (ap.sysid, ap.compid):
             return
+        if mtype == "STATUSTEXT":
+            self._statustext = (msg.text.rstrip("\x00"), time.monotonic())
         try:
             self._on_message(msg, recv_ns)
         except Exception:
@@ -211,6 +215,12 @@ class Link:
             with self._lock:
                 self._waiters.remove(entry)
 
+    def last_statustext(self, max_age_s: float = 2.0) -> Optional[str]:
+        last = self._statustext
+        if last is None or time.monotonic() - last[1] > max_age_s:
+            return None
+        return last[0]
+
     @staticmethod
     def _for_us(msg) -> bool:
         return msg.target_system in (0, SYSTEM_ID) and msg.target_component in (0, COMPONENT_ID)
@@ -220,12 +230,14 @@ class Link:
     def target(self, wait: Optional[float] = None) -> Tuple[int, int]:
         """(sysid, compid) of the autopilot; FcError when none was seen or it is not an ArduPilot multicopter."""
         if not self._detected.wait(FIRST_HEARTBEAT_WAIT if wait is None else wait):
-            raise FcError("no autopilot heartbeat")
+            raise FcError("no autopilot heartbeat", FcReason.NOT_CONNECTED)
         ap = self._autopilot
         if ap.autopilot != MAV_AUTOPILOT_ARDUPILOTMEGA:
-            raise FcError("autopilot type {0} is not supported, only ArduPilot".format(ap.autopilot))
+            raise FcError("autopilot type {0} is not supported, only ArduPilot".format(ap.autopilot),
+                          FcReason.UNSUPPORTED_VEHICLE)
         if ap.type not in MULTICOPTER_TYPES:
-            raise FcError("vehicle type {0} is not a multicopter".format(ap.type))
+            raise FcError("vehicle type {0} is not a multicopter".format(ap.type),
+                          FcReason.UNSUPPORTED_VEHICLE)
         return ap.sysid, ap.compid
 
     def _enum_name(self, enum: str, value: int) -> str:
@@ -259,11 +271,12 @@ class Link:
                         in_progress = True
                         deadline = time.monotonic() + ACK_TIMEOUT
                         continue
-                    raise FcError("{0}: {1}".format(name, self._enum_name("MAV_RESULT", ack.result)))
+                    raise FcError("{0}: {1}".format(name, self._enum_name("MAV_RESULT", ack.result)), FcReason.REJECTED,
+                                  detail=self.last_statustext())
                 if in_progress:
                     # a resend would start the command again
-                    raise FcError("{0}: no COMMAND_ACK after IN_PROGRESS".format(name))
-        raise FcError("{0}: no COMMAND_ACK after {1} attempts".format(name, RETRIES + 1))
+                    raise FcError("{0}: no COMMAND_ACK after IN_PROGRESS".format(name), FcReason.TIMEOUT)
+        raise FcError("{0}: no COMMAND_ACK after {1} attempts".format(name, RETRIES + 1), FcReason.TIMEOUT)
 
     def _read_mission_count(self, q: queue.Queue) -> Optional[int]:
         """MISSION_COUNT answer to MISSION_REQUEST_LIST, None when unanswered."""
@@ -307,10 +320,10 @@ class Link:
                             if stored == len(msgs):
                                 return
                             raise FcError("mission upload: no MISSION_ACK after the last item, autopilot reports {0} of {1} items"
-                                          .format("no count" if stored is None else stored, len(msgs)))
+                                          .format("no count" if stored is None else stored, len(msgs)), FcReason.TIMEOUT)
                         continue
                     if misses > RETRIES:
-                        raise FcError("mission upload: no reply from the autopilot")
+                        raise FcError("mission upload: no reply from the autopilot", FcReason.TIMEOUT)
                     self.send(count if last is None else msgs[last])
                     continue
                 if not self._for_us(reply) or reply.mission_type != m.MAV_MISSION_TYPE_MISSION:
@@ -318,9 +331,11 @@ class Link:
                 if reply.get_type() == "MISSION_ACK":
                     if reply.type == m.MAV_MISSION_ACCEPTED:
                         return
-                    raise FcError("mission upload: {0}".format(self._enum_name("MAV_MISSION_RESULT", reply.type)))
+                    raise FcError("mission upload: {0}".format(self._enum_name("MAV_MISSION_RESULT", reply.type)),
+                                  FcReason.MISSION_REJECTED, detail=self.last_statustext())
                 if not 0 <= reply.seq < len(msgs):
-                    raise FcError("mission upload: autopilot requested item {0} of {1}".format(reply.seq, len(msgs)))
+                    raise FcError("mission upload: autopilot requested item {0} of {1}".format(reply.seq, len(msgs)),
+                                  FcReason.MISSION_REJECTED)
                 # MISSION_REQUEST and MISSION_REQUEST_INT are both answered with MISSION_ITEM_INT
                 self.send(msgs[reply.seq])
                 last = reply.seq
