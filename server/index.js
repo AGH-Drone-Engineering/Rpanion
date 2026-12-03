@@ -1119,8 +1119,9 @@ app.post('/api/FCModify', authenticateToken, [check('device'), check('baud').isI
   })
 })
 
-app.post('/api/FCReboot', authenticateToken, function () {
-  fcManager.rebootFC()
+app.post('/api/FCReboot', authenticateToken, function (req, res) {
+  const error = fcManager.rebootFC()
+  res.status(error ? 409 : 200).json({ error })
 })
 
 app.post('/api/addudpoutput', authenticateToken, [check('newoutputIP').isIP(), check('newoutputPort').isInt({ min: 1, max: 65535 }), check('desc').optional().isString().trim().isLength({ max: 64 })], function (req, res) {

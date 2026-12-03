@@ -813,6 +813,20 @@ describe('Flight Controller Functions', function () {
       await start(FC, BYID)
     })
 
+    it('sends the FC reboot only while the FC is connected', function () {
+      const FC = new FCManagerClass(fakeSettings())
+      assert.strictEqual(FC.rebootFC(), 'Flight controller not connected')
+
+      let sent = 0
+      FC.m = { ...fakeMav(), status: 0, targetSystem: null, sendReboot: () => { sent++ } }
+      assert.strictEqual(FC.rebootFC(), 'Flight controller not connected')
+      FC.m.status = 1
+      assert.strictEqual(FC.rebootFC(), 'Flight controller not connected')
+      FC.m.targetSystem = 1
+      assert.strictEqual(FC.rebootFC(), null)
+      assert.strictEqual(sent, 1)
+    })
+
     it('keeps the saved device when the link cannot be opened at server start', async function () {
       present = true
       const fake = fakeSettings({ 'flightcontroller.active': true, 'flightcontroller.activeDevice': SAVED })

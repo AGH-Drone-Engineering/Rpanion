@@ -150,7 +150,9 @@ class FCPage extends basePage {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${this.state.token}`
       }
-    });
+    }).then(response => response.json()).then(data => {
+      if (data.error) this.setState({ error: data.error });
+    }).catch(err => this.setState({ error: err.message }));
   }
 
   addUdpOutput = () => {
@@ -244,7 +246,7 @@ class FCPage extends basePage {
     return (
       <div>
         <Section title="Status" actions={
-          <Button size="sm" disabled={!locked} onClick={this.handleFCReboot}>Reboot Flight Controller</Button>
+          <Button size="sm" disabled={fcState(fc.conStatus) !== 'ok'} onClick={this.handleFCReboot}>Reboot Flight Controller</Button>
         }>
           <p>{this.renderStatusDot()}</p>
           <dl className="kv kv-rows">

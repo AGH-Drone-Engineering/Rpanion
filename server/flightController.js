@@ -332,12 +332,15 @@ class FCDetails {
     }
   }
 
+  // Returns an error message, or null when the command was sent
   rebootFC () {
-    // command the flight controller to reboot
-    if (this.m !== null) {
-      console.log('Rebooting FC')
-      this.m.sendReboot()
+    // targetSystem is set by the FC heartbeat
+    if (this.m === null || this.m.conStatusInt() !== 1 || this.m.targetSystem === null) {
+      return 'Flight controller not connected'
     }
+    console.log('Rebooting FC')
+    this.m.sendReboot()
+    return null
   }
 
   sendStatusText (severity, text) {
