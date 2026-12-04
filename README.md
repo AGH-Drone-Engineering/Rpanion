@@ -62,6 +62,8 @@ with Drone() as d:
     d.fc.land()
 ```
 
+**[ROS 2](ros/README.md)**: ROS 2 Jazzy with MAVROS in Docker; camera frames from the vision buffer.
+
 **[Terminal](docs/terminal.md)**
 - Shell as `pi` in the browser, in tabs; programs keep running when the browser is closed or the session is broken (tmux).
 - Session logs. Memory limits: a program that uses too much memory is stopped before the flight services.
