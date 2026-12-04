@@ -31,7 +31,7 @@ ACK_TIMEOUT = 1.0
 RETRIES = 3
 MISSION_TIMEOUT = 1.0
 FIRST_HEARTBEAT_WAIT = 2.0
-# ArduPilot sends STATUSTEXT from a queue, after the COMMAND_ACK or MISSION_ACK it explains
+# STATUSTEXT follows the ACK it explains
 STATUSTEXT_WAIT = 0.5
 
 # MAV_TYPE values accepted as a multicopter

@@ -79,6 +79,7 @@ class FakeAutopilot:
         self.url = "udpout:127.0.0.1:%d" % self.port
         self._heartbeat_period = heartbeat_period
         self._stop = threading.Event()
+        self._timers = []
         self._threads = [threading.Thread(target=self._rx_loop, daemon=True),
                          threading.Thread(target=self._heartbeat_loop, daemon=True)]
         for t in self._threads:
@@ -86,6 +87,10 @@ class FakeAutopilot:
 
     def close(self):
         self._stop.set()
+        with self.lock:
+            timers, self._timers = self._timers, []
+        for timer in timers:
+            timer.cancel()
         for t in self._threads:
             t.join(2.0)
         self.sock.close()
@@ -100,6 +105,13 @@ class FakeAutopilot:
             self.sock.sendto(msg.pack(mav), self.peer)
         except OSError:
             pass  # closed by the test
+
+    def after(self, delay, fn, *args):
+        timer = threading.Timer(delay, fn, args)
+        timer.daemon = True
+        with self.lock:
+            self._timers = [t for t in self._timers if t.is_alive()] + [timer]
+        timer.start()
 
     def heartbeat(self, mode=None, **kw):
         base_mode = mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | (mavlink.MAV_MODE_FLAG_SAFETY_ARMED if self.armed else 0)
@@ -224,7 +236,7 @@ class FakeAutopilot:
     def _on_command_long(self, m):
         if m.command == mavlink.MAV_CMD_REQUEST_MESSAGE and m.param1 == 242 and self.home is not None:
             self._ack(m, ACCEPTED)
-            threading.Timer(self.home_delay, self.send_home, self.home).start()
+            self.after(self.home_delay, self.send_home, *self.home)
             return
         replies = self.results.get(m.command)
         reply = replies.pop(0) if replies else ACCEPTED
@@ -245,7 +257,7 @@ class FakeAutopilot:
             self._ack(m, reply)
             if self.reject_text is not None:
                 text, delay = self.reject_text
-                threading.Timer(delay, self.send_statustext, (text,)).start()
+                self.after(delay, self.send_statustext, text)
 
     def _progress(self, m, duration, accept):
         end = time.monotonic() + duration
@@ -259,7 +271,7 @@ class FakeAutopilot:
         self._ack(m, ACCEPTED)
         if m.command == mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
             if self.apply_arm:
-                threading.Timer(self.arm_delay_s, setattr, (self, "armed", m.param1 == 1)).start()
+                self.after(self.arm_delay_s, setattr, self, "armed", m.param1 == 1)
         elif m.command in (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_CMD_MISSION_START) and self.apply_modes:
             px4 = self.autopilot == mavlink.MAV_AUTOPILOT_PX4
             if m.command == mavlink.MAV_CMD_MISSION_START:

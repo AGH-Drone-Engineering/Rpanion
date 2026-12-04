@@ -145,6 +145,7 @@ Sends one `LANDING_TARGET` per call. Outside an active precision landing the cal
 - The top of the buffer image must point to the nose; set the rotation on the Camera page.
 - ArduPilot applies `PLND_YAW_ALIGN`, `PLND_CAM_POS_*` and `PLND_LAG`; do not correct for them in the script.
 - PX4: the facade takes the camera at the centre of the drone. PX4 uses the position without a landing target estimator; `LTEST_*` parameters have no effect.
+- PX4 uses the `LANDING_TARGET` time, taken from the Pi monotonic clock, only after MAVLink `TIMESYNC` has converged on the facade's link; before that it uses the time of reception. Another component on the same link that answers `TIMESYNC` with a different clock shifts the target times.
 
 ### Required parameters
 
@@ -154,6 +155,10 @@ The facade reads these parameters, once per connection, and never sets them. `Fc
 |---|---|---|
 | `land(precision=True)`, `rtl(precision=True)`, `upload_mission` with `Land(precision=True)` | `PLND_ENABLED = 1`, `PLND_TYPE = 1` | none |
 | `rtl()`, `rtl(precision=True)` | none | `RTL_PLD_MD = 0`; other values make PX4 land with precision at the end of every RTL |
+
+PX4 builds that include `vision_target_estimator`, for example the PX4 SITL build, need `VTE_EN = 0`; the facade does not read it. With `VTE_EN = 1` that module publishes its own target position, also from the mission land position, and in SITL the drone landed 1.2 to 10.6 m from the target. Default PX4 builds for flight controller boards do not include it.
+
+Recommended on PX4: `PLD_MAX_SRCH = 0`. The drone then lands without climbing to search after losing the target, as ArduPilot does with `PLND_STRICT = 0`. For a target that is never seen, see [Target lost during precision landing](#target-lost-during-precision-landing).
 
 ### Target lost during precision landing
 
@@ -191,6 +196,8 @@ PX4:
 
 Closest behaviour on both, the vehicle lands without climbing after losing the target: ArduPilot `PLND_STRICT = 0`, PX4 `PLD_MAX_SRCH = 0`.
 
+Target never seen: ArduPilot `LAND` lands vertically where the precision landing started. PX4 `AUTO.PRECLAND` waits over the start point, climbs to `PLD_SRCH_ALT`, searches for `PLD_SRCH_TOUT` and lands at the start point. `PLD_MAX_SRCH = 0` does not prevent this first search; `PLD_SRCH_TOUT = 0` does. In SITL the PX4 drone landed 2.4 to 3.4 m from the target with the default values.
+
 ## Missions
 
 `d.fc.upload_mission([...])`. Positions: degrees, altitude above home. ArduPilot gets a home placeholder at sequence 0; `mission_progress` counts from the first item on both autopilots. The last upload wins, also one from Mission Planner or QGroundControl.
@@ -202,6 +209,8 @@ Closest behaviour on both, the vehicle lands without climbing after losing the t
 | `LoiterTime(seconds, lat=0, lon=0, alt=0)` | lat and lon 0: position of the previous item; alt 0: altitude of the previous item |
 | `Land(lat=0, lon=0, precision=False)` | lat and lon 0: position of the previous item; `precision=True`: the facade accepts `landing_target` while the item is current in `AUTO` |
 | `ReturnToLaunch()` | |
+
+After the last item of a mission that does not land, ArduPilot stays in `AUTO` and PX4 switches to `AUTO.LOITER`: `state.mode` is `LOITER`.
 
 ArduPilot takes lat, lon and alt 0 as the current position and altitude. PX4 takes them as 0 N 0 E and home altitude, so the facade fills them in at upload: `Takeoff` with the current position from `GLOBAL_POSITION_INT`, `Land` and `LoiterTime` with the values of the previous item. On PX4 `upload_mission` raises `FcError(MISSION_REJECTED)` for a `Takeoff` without a current GPS position and for a `Land` or `LoiterTime` with lat and lon 0 as the first item or after `ReturnToLaunch`.
 
@@ -279,6 +288,8 @@ ArduPilot takes lat, lon and alt 0 as the current position and altitude. PX4 tak
 | Mission `Land(precision=True)` | `PRECISION_LAND_MODE` in the item | the facade switches to `AUTO.PRECLAND` 2 m from the land position |
 | Kill switch or motor emergency stop | `pilot_override` at the autopilot's disarm, `DISARM_DELAY`/2 later; not during a landing the script ordered | `pilot_override` at the next heartbeat |
 | Disarm reason | not sent | `Disarmed by <reason>` while a GCS is connected on the link |
+| Precision landing, target never seen | lands vertically | searches at `PLD_SRCH_ALT`, then lands at the start point; `PLD_SRCH_TOUT = 0` lands without the search |
+| Mission ends without a landing | stays in `AUTO` | switches to `LOITER` |
 
 ## Types
 
