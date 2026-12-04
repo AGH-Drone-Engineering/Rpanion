@@ -102,10 +102,10 @@ The facade watches the autopilot from the script's first `set_mode`, `land`, `rt
 - PX4 reports flight termination, which the kill switch causes, also while the drone is still armed;
 - a mode command of the script is waiting for its heartbeat and the heartbeat shows a third mode or a disarm; the call raises `PilotOverride`.
 
-A disarm at the end of a landing the script ordered is the normal end of the flight. Such landings are `land()`, `rtl()`, and a mission at a `Land` or `ReturnToLaunch` item or after its last item. The disarm still sets `pilot_override` when:
+A disarm at the end of a landing the script ordered is the normal end of the flight. Such landings are `land()`, `rtl()`, and a mission at a `Land` or `ReturnToLaunch` item, or after the last item when the mission ends with one of them. The disarm still sets `pilot_override` when:
 
 - PX4 sends `Disarmed by <reason>` with a reason other than `landing`;
-- otherwise, the drone moved down faster than 0.4 m/s from 0.5 s before the last armed heartbeat until the disarmed heartbeat, or no vertical speed arrived in that time. The vertical speed comes from `LOCAL_POSITION_NED` and `GLOBAL_POSITION_INT`.
+- otherwise, the drone moved down faster than 0.4 m/s from 0.5 s before the last armed heartbeat until 0.5 s after the disarmed heartbeat, or no vertical speed arrived in that time. The vertical speed comes from `LOCAL_POSITION_NED` and `GLOBAL_POSITION_INT`.
 
 `pilot_override` stays `False` when:
 
@@ -121,8 +121,9 @@ Limitations:
 - A kill or disarm just above the ground during a landing the script ordered can read as the end of the landing.
 - A pilot who selects the mode the drone is already in is not detected. With ArduCopter an RC mode switch acts only when its position changes.
 - After a mission ends, a switch from `AUTO` to `LOITER` is not reported on either autopilot.
-- Detection takes up to 1 s, the heartbeat period. On PX4 a landing disarm without `Disarmed by` text is decided 0.5 s after the disarmed heartbeat.
+- Detection takes up to 1 s, the heartbeat period. A disarm at the end of a landing the script ordered is decided 0.5 s after the disarmed heartbeat, at once when PX4 sent `Disarmed by` text. `arm()` and mode commands wait for that decision.
 - After a link loss PX4 may have run a failsafe and returned to `EXTERNAL`; `pilot_override` stays `False`.
+- A link loss during the descent of a landing the script ordered makes the normal end of that landing count as an override, because the last speed received before the loss is the descent speed.
 - An unordered disarm on the ground counts as an override, also the autopilot's automatic disarm after arming without takeoff: ArduCopter after 10 s in GUIDED, PX4 after `COM_DISARM_PRFLT`.
 
 ## Precision landing

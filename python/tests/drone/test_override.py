@@ -116,6 +116,38 @@ class DisarmTest(OverrideCase):
                     self.fc.close()
                     self.ap.close()
 
+    def test_fall_after_the_disarmed_heartbeat(self):
+        # an in-air disarm in RTL: the first fall sample can follow the disarmed heartbeat
+        for autopilot in self.each():
+            self.flying(autopilot)
+            self.fc.rtl()
+            time.sleep(0.3)
+            self.disarm_fake()
+            self.ap.vz = 5.0
+            self.assert_override(True)
+
+    def test_descent_before_the_disarm_counts_after_it(self):
+        # samples after the disarm must not prune the window start
+        for autopilot in self.each():
+            self.flying(autopilot)
+            self.fc.land()
+            self.ap.vz = 1.0
+            time.sleep(0.3)
+            self.ap.vz = 0.0
+            self.disarm_fake()
+            self.assert_override(True)
+
+    def test_mode_command_after_an_undecided_disarm(self):
+        # the earlier disarm is decided before the command, not reported against it
+        for autopilot in self.each():
+            self.flying(autopilot)
+            self.fc.land()
+            self.ap.vz = 1.0
+            time.sleep(0.3)
+            self.disarm_fake()
+            self.fc.set_mode(FlightMode.LOITER)
+            self.assert_override(False)
+
     def test_no_speed_sample_in_the_window(self):
         for autopilot in self.each():
             self.flying(autopilot, vz=None)
@@ -280,6 +312,13 @@ class MissionTest(OverrideCase):
             self.current(3 if autopilot == ARDU else 2, MISSION_COMPLETE)
             self.disarm_fake()
             self.assert_override(False)
+
+    def test_disarm_after_a_mission_ending_with_a_waypoint(self):
+        for autopilot in self.each():
+            self.mission(autopilot, [Takeoff(5), Waypoint(1, 2, 5)])
+            self.current(2 if autopilot == ARDU else 1, MISSION_COMPLETE)
+            self.disarm_fake()
+            self.assert_override(True)
 
     def test_disarm_at_a_waypoint(self):
         for autopilot in self.each():

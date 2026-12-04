@@ -36,10 +36,11 @@ MISSION_STATE_COMPLETE = 5
 MAV_STATE_FLIGHT_TERMINATION = 8
 
 # Disarm at the end of a landing the script ordered: an override when the vehicle moved down faster
-# than DESCENT_LIMIT_MS between (last armed heartbeat - DESCENT_MARGIN_S) and the disarmed heartbeat
+# than DESCENT_LIMIT_MS between (last armed heartbeat - DESCENT_MARGIN_S) and
+# (disarmed heartbeat + DISARM_TEXT_WAIT_S)
 DESCENT_LIMIT_MS = 0.4
 DESCENT_MARGIN_S = 0.5
-# PX4 "Disarmed by <reason>" STATUSTEXT may follow the disarmed heartbeat
+# the first fall sample and PX4 "Disarmed by <reason>" STATUSTEXT may follow the disarmed heartbeat
 DISARM_TEXT_WAIT_S = 0.5
 DISARM_TEXT_PREFIX = "Disarmed by "
 DESCENT_SAMPLES_MAX = 1000
@@ -239,8 +240,8 @@ class FlightController:
         self._last_armed_ns: Optional[int] = None
         self._landing = False  # at the last armed heartbeat
         self._disarming = False  # disarm() waits for its heartbeat
-        # PX4 landing disarm waiting for its STATUSTEXT: (window start ns, deadline ns, override reason by speed)
-        self._disarm_undecided: Optional[Tuple[int, int, Optional[str]]] = None
+        # landing disarm waiting for later samples or STATUSTEXT: (window start ns, window end ns)
+        self._disarm_undecided: Optional[Tuple[int, int]] = None
 
         self._closed = False
         self._setpoints = SetpointLoop(self._send_setpoint)
@@ -300,9 +301,13 @@ class FlightController:
 
     def _add_descent_locked(self, recv_ns: int, down_ms: float) -> None:
         self._descent.append((recv_ns, down_ms))
-        # kept from DESCENT_MARGIN_S before the last armed heartbeat, also across a link gap
-        keep_from = (self._last_armed_ns if self._armed and self._last_armed_ns is not None else recv_ns)
-        cut = keep_from - int(DESCENT_MARGIN_S * _NS)
+        # kept from DESCENT_MARGIN_S before the last armed heartbeat, also across a link gap,
+        # and from the window start of an undecided disarm
+        if self._disarm_undecided is not None:
+            cut = self._disarm_undecided[0]
+        else:
+            keep_from = (self._last_armed_ns if self._armed and self._last_armed_ns is not None else recv_ns)
+            cut = keep_from - int(DESCENT_MARGIN_S * _NS)
         while self._descent[0][0] < cut:
             self._descent.popleft()
 
@@ -376,13 +381,14 @@ class FlightController:
                 self._override_locked("flight mode changed to {0}".format(mode))
 
     def _landing_locked(self) -> bool:
-        """A landing the script ordered: LAND, RTL, or AUTO at a Land or ReturnToLaunch item or after the mission."""
+        """A landing the script ordered: LAND, RTL, or AUTO at a Land or ReturnToLaunch item
+        or after a mission ending with one."""
         if self._expected in (FlightMode.LAND, FlightMode.RTL):
             return True
         if self._expected != FlightMode.AUTO:
             return False
         if self._mission_state == MISSION_STATE_COMPLETE:
-            return True
+            return self._mission_len is not None and self._mission_len - 1 in self._landing_items
         if self._mission_seq is None:
             return False
         try:
@@ -399,26 +405,25 @@ class FlightController:
             self._override_locked("disarmed by someone else")
             return
         since = self._last_armed_ns - int(DESCENT_MARGIN_S * _NS)
-        speeds = [v for t, v in self._descent if since <= t <= recv_ns]
-        if not speeds:
-            by_speed = "disarmed, no vertical speed received"
-        elif max(speeds) > DESCENT_LIMIT_MS:
-            by_speed = "disarmed while descending at {0:.1f} m/s".format(max(speeds))
-        else:
-            by_speed = None
-        self._disarm_undecided = (since, recv_ns + int(DISARM_TEXT_WAIT_S * _NS), by_speed)
-        self._decide_disarm_locked(recv_ns, force=not self._link.backend.disarm_statustext)
+        self._disarm_undecided = (since, recv_ns + int(DISARM_TEXT_WAIT_S * _NS))
+        self._decide_disarm_locked(recv_ns)
 
     def _decide_disarm_locked(self, now_ns: int, force: bool = False) -> None:
         undecided = self._disarm_undecided
         if undecided is None:
             return
-        since, deadline, by_speed = undecided
+        since, until = undecided
         text = self._disarm_text
-        if text is not None and text[0] >= since:
+        if text is not None and text[0] >= since and self._link.backend.disarm_statustext:
             reason = None if text[1] == "landing" else "disarmed by " + text[1]
-        elif force or now_ns >= deadline:
-            reason = by_speed
+        elif force or now_ns >= until:
+            speeds = [v for t, v in self._descent if since <= t <= until]
+            if not speeds:
+                reason = "disarmed, no vertical speed received"
+            elif max(speeds) > DESCENT_LIMIT_MS:
+                reason = "disarmed while descending at {0:.1f} m/s".format(max(speeds))
+            else:
+                reason = None
         else:
             return
         self._disarm_undecided = None
@@ -572,6 +577,8 @@ class FlightController:
         """`stream`: PX4 OFFBOARD target, sent before the command (PX4 refuses OFFBOARD without setpoints)."""
         self._require()
         with self._cond:
+            # an earlier disarm is reported before this command, not as an override during it
+            self._settle_disarm_locked()
             # a failed switch into EXTERNAL while EXTERNAL is confirmed keeps the stream and its target
             previous = None
             if (stream is not None and self._pending is None and self._expected == FlightMode.EXTERNAL
@@ -714,16 +721,19 @@ class FlightController:
                 raise FcError("{0} accepted but not reported in the heartbeat".format("arm" if arm else "disarm"),
                               FcReason.ARM_NOT_CONFIRMED)
 
+    def _settle_disarm_locked(self) -> None:
+        """Waits until a landing disarm is decided, at most until its window ends."""
+        undecided = self._disarm_undecided
+        if undecided is not None:
+            self._cond.wait_for(lambda: self._disarm_undecided is None,
+                                timeout=max(undecided[1] - time.monotonic_ns(), 0) / _NS)
+            self._decide_disarm_locked(time.monotonic_ns(), force=True)
+
     def arm(self) -> None:
         """PilotOverride while pilot_override is set: set_mode() first."""
         self._require()
         with self._cond:
-            undecided = self._disarm_undecided
-            if undecided is not None:
-                # PX4 landing disarm waiting for its STATUSTEXT
-                self._cond.wait_for(lambda: self._disarm_undecided is None,
-                                    timeout=max(undecided[1] - time.monotonic_ns(), 0) / _NS)
-                self._decide_disarm_locked(time.monotonic_ns(), force=True)
+            self._settle_disarm_locked()
             self._raise_if_overridden_locked()
         self._arm_disarm(True)
 
