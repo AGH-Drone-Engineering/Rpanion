@@ -23,7 +23,7 @@ with Drone(calibration="cam.yaml") as d:
 - **Running:** `python3 script.py` in any directory on the drone.
 - **Units:** metres and radians. Local frame NED, north-east-down, from the EKF origin; yaw clockwise from north. Missions: degrees and metres above home.
 - **One `d.fc` per drone:** the first process that uses `d.fc` holds the lock; another one gets `FcError` with its PID. `d.camera` has no limit.
-- **Autopilot parameters** are set by the user; the facade never sets them and never changes stream rates. It reads the parameters listed under [Required parameters](#required-parameters). It requests `HOME_POSITION` once with `MAV_CMD_REQUEST_MESSAGE` when it needs it. Stream rate parameters: ArduPilot `MAVn_*` from 4.7 with USB as `MAV1`, `SRn_*` up to 4.6 with USB as `SR0`; PX4 `MAV_n_*`.
+- **Autopilot parameters** are set by the user; the facade never sets them. It reads the parameters listed under [Required parameters](#required-parameters). It requests `HOME_POSITION` once with `MAV_CMD_REQUEST_MESSAGE` when it needs it. It changes one stream rate: on ArduPilot it requests `EXTENDED_SYS_STATE` every 200 ms with `MAV_CMD_SET_MESSAGE_INTERVAL`. Stream rate parameters: ArduPilot `MAVn_*` from 4.7 with USB as `MAV1`, `SRn_*` up to 4.6 with USB as `SR0`; PX4 `MAV_n_*`.
 
   | Stream | Messages | Needed for |
   |---|---|---|
@@ -31,11 +31,11 @@ with Drone(calibration="cam.yaml") as d:
   | `EXTRA1` | `ATTITUDE` | `pose`, `pose_at`, landing target |
   | `EXT_STAT` | `SYS_STATUS`, `MISSION_CURRENT` | battery, `mission_progress` |
   | `EXTRA3` | `DISTANCE_SENSOR` | rangefinder as landing target distance |
-  | none | `EXTENDED_SYS_STATE` | `state.landed` |
+  | none; ArduPilot: requested by the facade | `EXTENDED_SYS_STATE` | `state.landed` |
   | none | `HOME_POSITION` | `rtl(precision=True)`, `takeoff` on PX4 |
   | none | `STATUSTEXT` | `FcError.detail`, PX4 disarm reason for `pilot_override` |
 
-  10 Hz is enough. ArduPilot 4.7 skips `SRn_*` lines in a parameter file without a warning; a firmware update converts stored values. Mission Planner or QGroundControl connected through the router override the rates while connected. PX4 sends `EXTENDED_SYS_STATE` by default in every MAVLink mode except Iridium, for example 5 Hz in Onboard and 1 Hz in Normal. ArduCopter 4.6 sends it in no stream; a file `message-intervals-chan0.txt` with the line `245 200` in the root of the SD card makes it send the message every 200 ms on USB. Without the file `state.landed` is `None` on ArduCopter. `STATUSTEXT` is sent by the autopilot without a rate setting. PX4 sends it on a link only while a GCS heartbeat arrives on that link, for example from QGroundControl through the router. `HOME_POSITION` is requested by the facade.
+  10 Hz is enough. ArduPilot 4.7 skips `SRn_*` lines in a parameter file without a warning; a firmware update converts stored values. Mission Planner or QGroundControl connected through the router override the rates while connected. PX4 sends `EXTENDED_SYS_STATE` by default in every MAVLink mode except Iridium, for example 5 Hz in Onboard and 1 Hz in Normal. ArduCopter 4.6 sends it in no stream. The facade asks ArduPilot for it every 200 ms on the facade's link, once per connection and again after an autopilot reboot; without the message `state.landed` is `None`. `STATUSTEXT` is sent by the autopilot without a rate setting. PX4 sends it on a link only while a GCS heartbeat arrives on that link, for example from QGroundControl through the router. `HOME_POSITION` is requested by the facade.
 - **Someone else takes control:** see [Pilot override](#pilot-override). Motion commands and `arm()` raise `PilotOverride` until the script calls `set_mode`, `land`, `rtl` or `start_mission`. The connection stays; reading, `land`, `rtl` keep working. A script may wait for the pilot to switch to `EXTERNAL`, `d.fc.state.mode == FlightMode.EXTERNAL`, and then call `set_mode(FlightMode.EXTERNAL)`.
 - **Script dies in `EXTERNAL`:**
   - ArduPilot: the facade does nothing. The drone flies to the last target and hovers in GUIDED until the pilot or GCS takes over. `GUID_TIMEOUT` does not apply to position targets; `FS_GCS_*` reacts only to a GCS heartbeat from system 255.
@@ -85,7 +85,7 @@ Precision landing is active from `land(precision=True)` or `rtl(precision=True)`
 
 Require `EXTERNAL`, otherwise `FcError(WRONG_MODE)`; `PilotOverride` while `pilot_override` is `True`. Yaw is always sent, so the drone does not turn towards the target.
 
-On PX4 `EXTERNAL` is OFFBOARD. `set_mode(EXTERNAL)` starts a thread that sends `SET_POSITION_TARGET_LOCAL_NED` at 10 Hz, first with the current position and heading. The motion commands only replace the target. The stream stops when the mode is not `EXTERNAL`, when `pilot_override` becomes `True`, on `land`, `rtl`, any other `set_mode` and `close()`. Together with the switch to `AUTO.PRECLAND` at a mission `Land(precision=True)` item it is the only transmission the facade makes without a call from the script. `move` is computed from the pose at the call.
+On PX4 `EXTERNAL` is OFFBOARD. `set_mode(EXTERNAL)` starts a thread that sends `SET_POSITION_TARGET_LOCAL_NED` at 10 Hz, first with the current position and heading. The motion commands only replace the target. The stream stops when the mode is not `EXTERNAL`, when `pilot_override` becomes `True`, on `land`, `rtl`, any other `set_mode` and `close()`. Apart from it, the facade transmits without a call from the script only the switch to `AUTO.PRECLAND` at a mission `Land(precision=True)` item and, on ArduPilot, the `EXTENDED_SYS_STATE` interval request. `move` is computed from the pose at the call.
 
 | Member | Description |
 |---|---|

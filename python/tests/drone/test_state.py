@@ -103,5 +103,45 @@ class LandedTest(FcCase):
         self.assertIsNone(self.fc.state.landed)
 
 
+
+class LandedIntervalTest(FcCase):
+    """ArduCopter 4.6 sends EXTENDED_SYS_STATE in no stream group: the facade asks for 5 Hz."""
+
+    def requests(self):
+        with self.ap.lock:
+            return [(m.param1, m.param2) for m in self.ap.interval_requests]
+
+    def test_requested_once_on_ardupilot(self):
+        self.start()
+        self.assertTrue(self.ap.wait_for(lambda: self.requests() == [(245.0, 200000.0)], 1.0))
+        time.sleep(1.0)
+        self.assertEqual(self.requests(), [(245.0, 200000.0)])
+        cmd = self.ap.interval_requests[0]
+        self.assertEqual((cmd.command, cmd.target_system, cmd.target_component),
+                         (mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, 1, 1))
+
+    def test_not_requested_on_px4(self):
+        self.start(autopilot=PX4)
+        time.sleep(1.0)
+        self.assertEqual(self.requests(), [])
+
+    def test_requested_again_after_a_reboot(self):
+        self.start()
+        self.ap.position = (0.0, 0.0, 0.0)
+        self.assertTrue(self.ap.wait_for(lambda: len(self.requests()) == 1, 1.0))
+        time.sleep(1.2)
+        self.ap.boot_ns = time.monotonic_ns()
+        self.assertTrue(self.ap.wait_for(lambda: len(self.requests()) == 2, 1.0))
+        time.sleep(0.5)
+        self.assertEqual(len(self.requests()), 2)
+
+    def test_retried_without_ack(self):
+        self.start(wait=False)
+        self.ap.results[mavlink.MAV_CMD_SET_MESSAGE_INTERVAL] = ["drop"]
+        self.ap.heartbeats = True
+        self.assertTrue(self.ap.wait_for(lambda: len(self.requests()) == 2, 2.0))
+        self.assertEqual([m.confirmation for m in self.ap.interval_requests], [0, 1])
+
+
 if __name__ == "__main__":
     unittest.main()

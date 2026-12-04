@@ -32,6 +32,8 @@ class Backend:
     disarm_statustext = False  # STATUSTEXT "Disarmed by <reason>"
     # the facade switches to the precision landing near a Land(precision=True) item
     mission_precland_switch = False
+    # EXTENDED_SYS_STATE is in no stream group: the facade requests it with SET_MESSAGE_INTERVAL
+    requests_landed_interval = False
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         raise NotImplementedError
@@ -75,6 +77,7 @@ _ARDU_SET = {FlightMode.EXTERNAL: 4, FlightMode.AUTO: 3, FlightMode.LOITER: 5, F
 class ArduPilotBackend(Backend):
     name = "ArduPilot"
     mission_home_placeholder = True
+    requests_landed_interval = True
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         mode = _ARDU_COMMON.get(custom_mode)

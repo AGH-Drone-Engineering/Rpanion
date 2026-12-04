@@ -3,7 +3,8 @@
 Nothing here acts without a call from the script, except the PX4 OFFBOARD setpoint stream
 (setpoints.py), which resends the script's target, and the PX4 switch to AUTO.PRECLAND at a
 Land(precision=True) item of the script's mission. Telemetry rates are set on the autopilot
-(SRn_* up to ArduCopter 4.6, MAVn_* from 4.7); the facade does not request streams.
+(SRn_* up to ArduCopter 4.6, MAVn_* from 4.7); the facade requests only EXTENDED_SYS_STATE on
+ArduPilot, once per connection and after an autopilot reboot.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ REBOOT_STEP_NS = 1 * _NS
 MODE_CONFIRM_TIMEOUT_S = 3.0
 HOME_WAIT_S = 2.0
 LANDED_MAX_AGE_S = 2.0
+MSG_ID_EXTENDED_SYS_STATE = 245
+LANDED_INTERVAL_US = 200_000
 MISSION_STATE_NOT_STARTED = 2
 MISSION_STATE_COMPLETE = 5
 MAV_STATE_FLIGHT_TERMINATION = 8
@@ -255,6 +258,7 @@ class FlightController:
         # landing disarm waiting for later samples or STATUSTEXT: (window start ns, window end ns)
         self._disarm_undecided: Optional[Tuple[int, int]] = None
 
+        self._landed_interval_requested = False
         self._closed = False
         self._setpoints = SetpointLoop(self._send_setpoint)
         self._link = Link(url, lock_path, self._on_message)
@@ -331,7 +335,29 @@ class FlightController:
             log.warning("autopilot time went back (reboot), pose history cleared")
             self._positions.clear()
             self._attitudes.clear()
+            self._request_landed_interval_locked()
         return boot_ns
+
+    def _request_landed_interval_locked(self) -> bool:
+        """False when the autopilot is not known yet."""
+        link = getattr(self, "_link", None)  # the first message can arrive before __init__ sets it
+        if link is None:
+            return False
+        try:
+            if not link.backend.requests_landed_interval or self._closed:
+                return True
+        except FcError:
+            return False
+        # command_long waits for the COMMAND_ACK from the receive thread
+        threading.Thread(target=self._request_landed_interval, name="rpanion-fc-interval", daemon=True).start()
+        return True
+
+    def _request_landed_interval(self) -> None:
+        try:
+            self._link.command_long(self._link.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL, MSG_ID_EXTENDED_SYS_STATE,
+                                    LANDED_INTERVAL_US)
+        except (FcError, OSError) as exc:
+            log.warning("EXTENDED_SYS_STATE interval request failed, state.landed stays None: %s", exc)
 
     def _on_distance_sensor(self, msg, recv_ns: int) -> None:
         if msg.orientation != 25:  # MAV_SENSOR_ROTATION_PITCH_270
@@ -348,6 +374,8 @@ class FlightController:
 
     def _on_heartbeat(self, msg, recv_ns: int) -> None:
         self._heartbeat_ns = recv_ns
+        if not self._landed_interval_requested:
+            self._landed_interval_requested = self._request_landed_interval_locked()
         armed = bool(msg.base_mode & 128)  # MAV_MODE_FLAG_SAFETY_ARMED
         was_armed = self._armed
         if armed != was_armed:

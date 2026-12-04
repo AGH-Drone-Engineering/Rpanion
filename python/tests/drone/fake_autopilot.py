@@ -67,6 +67,8 @@ class FakeAutopilot:
 
         self.lock = threading.Lock()
         self.received = []
+        # SET_MESSAGE_INTERVAL from the facade, kept out of `received`
+        self.interval_requests = []
         self.raw = []
         self.peer = None
         self.mav = mavlink.MAVLink(None, sysid, 1)
@@ -180,7 +182,11 @@ class FakeAutopilot:
             msgs = self.mav.parse_buffer(data) or []
             with self.lock:
                 self.raw.append(data)
-                self.received.extend(msgs)
+                for m in msgs:
+                    if m.get_type() == "COMMAND_LONG" and m.command == mavlink.MAV_CMD_SET_MESSAGE_INTERVAL:
+                        self.interval_requests.append(m)
+                    else:
+                        self.received.append(m)
             for m in msgs:
                 handler = getattr(self, "_on_" + m.get_type().lower(), None)
                 if handler is not None:
