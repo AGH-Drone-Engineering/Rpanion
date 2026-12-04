@@ -36,6 +36,7 @@ HOME_WAIT_S = 2.0
 LANDED_MAX_AGE_S = 2.0
 MSG_ID_EXTENDED_SYS_STATE = 245
 LANDED_INTERVAL_US = 200_000
+MISSION_STATE_NO_MISSION = 1
 MISSION_STATE_NOT_STARTED = 2
 MISSION_STATE_COMPLETE = 5
 MAV_STATE_FLIGHT_TERMINATION = 8
@@ -553,7 +554,8 @@ class FlightController:
         MISSION_CURRENT, before the start and after the end."""
         with self._cond:
             seq, state, count, armed = self._mission_seq, self._mission_state, self._mission_len, self._armed
-        if seq is None or not armed or state in (MISSION_STATE_NOT_STARTED, MISSION_STATE_COMPLETE):
+        if seq is None or not armed or state in (MISSION_STATE_NO_MISSION, MISSION_STATE_NOT_STARTED,
+                                                 MISSION_STATE_COMPLETE):
             return None
         try:
             index = self._link.backend.mission_index(seq)
@@ -798,7 +800,7 @@ class FlightController:
                                   only_if=lambda: self._precland_item_locked() == index):
                     log.info("mission item %d: switched to the precision landing", index)
                     self._begin_precision()
-        except FcError as exc:
+        except (FcError, OSError) as exc:
             log.warning("mission item %d: switch to the precision landing failed: %s", index, exc)
 
     def start_mission(self) -> None:

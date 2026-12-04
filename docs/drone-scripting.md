@@ -63,7 +63,7 @@ with Drone(calibration="cam.yaml") as d:
 | `pose` | `Pose \| None` | latest position and attitude; on PX4 it can jump when the autopilot resets the local frame origin |
 | `gps` | `GeoPoint \| None` | latest global position from the EKF, not the raw GPS fix |
 | `pose_at(stamp)` | `Pose \| None` | pose at a frame capture time given as `Stamp` or monotonic ns, interpolated; `None` outside the last 5 s |
-| `mission_progress` | `int \| None` | index of the current item in the uploaded list, 0 for the first item on both autopilots; `None` while disarmed, before the first `MISSION_CURRENT`, while the autopilot reports the mission not started and when it reports the mission complete |
+| `mission_progress` | `int \| None` | index of the current item in the uploaded list, 0 for the first item on both autopilots; `None` while disarmed, before the first `MISSION_CURRENT`, while the autopilot reports no mission or the mission not started, and when it reports the mission complete |
 | `pilot_override` | `bool` | `True` after someone else took control, see [Pilot override](#pilot-override); cleared when a heartbeat shows the mode of `set_mode`, `land`, `rtl` or `start_mission` |
 
 ## d.fc: modes and commands
@@ -274,6 +274,7 @@ ArduPilot takes lat, lon and alt 0 as the current position and altitude. PX4 tak
 | Telemetry rates | `SRn_*` or `MAVn_*` | `MAV_n_*` |
 | `EXTERNAL` | GUIDED, one message per command | OFFBOARD, setpoint stream at 10 Hz |
 | Mission home placeholder | inserted at sequence 0 | none |
+| `mission_progress` after another mode interrupted the mission | `None`, the autopilot reports the mission not started | the current item, the autopilot reports the mission paused |
 | Mission lat, lon, alt 0 | the autopilot uses the current position | the facade fills in the current position for `Takeoff` and the previous item for `Land` and `LoiterTime` |
 | Mission `Land(precision=True)` | `PRECISION_LAND_MODE` in the item | the facade switches to `AUTO.PRECLAND` 2 m from the land position |
 | Kill switch or motor emergency stop | `pilot_override` at the autopilot's disarm, `DISARM_DELAY`/2 later; not during a landing the script ordered | `pilot_override` at the next heartbeat |

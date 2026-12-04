@@ -291,9 +291,11 @@ class ProgressTest(FcCase):
             with self.subTest(autopilot=autopilot):
                 self.start(autopilot=autopilot)
                 self.fc.upload_mission(ITEMS)
-                self.current(1, state=2)  # MISSION_STATE_NOT_STARTED
-                self.assertTrue(self.ap.wait_for(lambda: self.fc._mission_state == 2))
-                self.assertIsNone(self.fc.mission_progress)
+                # PX4 SITL after an upload: the old seq with MISSION_STATE_NO_MISSION
+                for state in (1, 2):  # NO_MISSION, NOT_STARTED
+                    self.current(1, state=state)
+                    self.assertTrue(self.ap.wait_for(lambda: self.fc._mission_state == state))
+                    self.assertIsNone(self.fc.mission_progress)
                 self.current(1, state=3)  # MISSION_STATE_ACTIVE
                 self.assertTrue(self.ap.wait_for(lambda: self.fc.mission_progress is not None))
                 self.fc.close()
