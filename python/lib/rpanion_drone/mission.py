@@ -1,7 +1,7 @@
 """Mission items for FlightController.upload_mission().
 
 Positions are in MAV_FRAME_GLOBAL_RELATIVE_ALT_INT: degrees and metres above home.
-Latitude and longitude 0 mean the current position.
+Latitude and longitude 0 mean the current position; on PX4 the facade fills them in at upload.
 """
 
 from __future__ import annotations
@@ -17,17 +17,24 @@ MAV_CMD_NAV_LAND = 21
 MAV_CMD_NAV_TAKEOFF = 22
 
 
+# (command, param1..param4, lat, lon, alt)
+Fields = Tuple[int, float, float, float, float, float, float, float]
+
+
+def encode(mav, target_system: int, target_component: int, seq: int, fields: Fields):
+    """MISSION_ITEM_INT built with `mav`, a pymavlink MAVLink instance."""
+    command, p1, p2, p3, p4, lat, lon, alt = fields
+    return mav.mission_item_int_encode(
+        target_system, target_component, seq, MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, command, 0, 1,
+        p1, p2, p3, p4, int(round(lat * 1e7)), int(round(lon * 1e7)), float(alt), 0)
+
+
 class MissionItem:
-    # (command, param1..param4, lat, lon, alt)
-    def _fields(self) -> Tuple[int, float, float, float, float, float, float, float]:
+    def _fields(self) -> Fields:
         raise NotImplementedError
 
     def to_mission_item_int(self, mav, target_system: int, target_component: int, seq: int):
-        """MISSION_ITEM_INT built with `mav`, a pymavlink MAVLink instance."""
-        command, p1, p2, p3, p4, lat, lon, alt = self._fields()
-        return mav.mission_item_int_encode(
-            target_system, target_component, seq, MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, command, 0, 1,
-            p1, p2, p3, p4, int(round(lat * 1e7)), int(round(lon * 1e7)), float(alt), 0)
+        return encode(mav, target_system, target_component, seq, self._fields())
 
 
 @dataclass(frozen=True)
@@ -62,7 +69,8 @@ class LoiterTime(MissionItem):
 
 @dataclass(frozen=True)
 class Land(MissionItem):
-    """`precision`: the facade accepts landing_target() while this item is current in AUTO."""
+    """`precision`: the facade accepts landing_target() while this item is current in AUTO; on PX4 it
+    switches to AUTO.PRECLAND near the land coordinates."""
 
     lat: float = 0.0
     lon: float = 0.0

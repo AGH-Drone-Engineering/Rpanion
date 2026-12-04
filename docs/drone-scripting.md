@@ -63,7 +63,7 @@ with Drone(calibration="cam.yaml") as d:
 | `pose` | `Pose \| None` | latest position and attitude; on PX4 it can jump when the autopilot resets the local frame origin |
 | `gps` | `GeoPoint \| None` | latest global position from the EKF, not the raw GPS fix |
 | `pose_at(stamp)` | `Pose \| None` | pose at a frame capture time given as `Stamp` or monotonic ns, interpolated; `None` outside the last 5 s |
-| `mission_progress` | `int \| None` | index of the current item in the uploaded list, 0 for the first item on both autopilots; `None` before the first `MISSION_CURRENT` and when the autopilot reports the mission complete |
+| `mission_progress` | `int \| None` | index of the current item in the uploaded list, 0 for the first item on both autopilots; `None` while disarmed, before the first `MISSION_CURRENT`, while the autopilot reports the mission not started and when it reports the mission complete |
 | `pilot_override` | `bool` | `True` after someone else took control, see [Pilot override](#pilot-override); cleared when a heartbeat shows the mode of `set_mode`, `land`, `rtl` or `start_mission` |
 
 ## d.fc: modes and commands
@@ -79,13 +79,13 @@ Each waits for `COMMAND_ACK`; a timeout is retried 3 times at 1 s. Rejection: `F
 | `start_mission()` | requires `armed`, otherwise `FcError(REJECTED)`; `MAV_CMD_MISSION_START`; the autopilot switches to AUTO |
 | `upload_mission(items)` | replaces the mission, see [Missions](#missions) |
 
-Precision landing is active from `land(precision=True)` or `rtl(precision=True)` until the drone is on the ground, is disarmed, `pilot_override` becomes `True`, or the script calls another mode command. In a mission it is active in `AUTO` while `mission_progress` is a `Land(precision=True)` item.
+Precision landing is active from `land(precision=True)` or `rtl(precision=True)` until the drone is on the ground, is disarmed, `pilot_override` becomes `True`, or the script calls another mode command. In a mission it is active in `AUTO` while `mission_progress` is a `Land(precision=True)` item. On PX4 the facade then switches to `AUTO.PRECLAND` itself, see [Missions](#missions); from there it is active as after `land(precision=True)`.
 
 ## d.fc: motion
 
 Require `EXTERNAL`, otherwise `FcError(WRONG_MODE)`; `PilotOverride` while `pilot_override` is `True`. Yaw is always sent, so the drone does not turn towards the target.
 
-On PX4 `EXTERNAL` is OFFBOARD. `set_mode(EXTERNAL)` starts a thread that sends `SET_POSITION_TARGET_LOCAL_NED` at 10 Hz, first with the current position and heading. The motion commands only replace the target. The stream stops when the mode is not `EXTERNAL`, when `pilot_override` becomes `True`, on `land`, `rtl`, any other `set_mode` and `close()`. It is the only transmission the facade makes without a call from the script. `move` is computed from the pose at the call.
+On PX4 `EXTERNAL` is OFFBOARD. `set_mode(EXTERNAL)` starts a thread that sends `SET_POSITION_TARGET_LOCAL_NED` at 10 Hz, first with the current position and heading. The motion commands only replace the target. The stream stops when the mode is not `EXTERNAL`, when `pilot_override` becomes `True`, on `land`, `rtl`, any other `set_mode` and `close()`. Together with the switch to `AUTO.PRECLAND` at a mission `Land(precision=True)` item it is the only transmission the facade makes without a call from the script. `move` is computed from the pose at the call.
 
 | Member | Description |
 |---|---|
@@ -102,7 +102,7 @@ The facade watches the autopilot from the script's first `set_mode`, `land`, `rt
 - PX4 reports flight termination, which the kill switch causes, also while the drone is still armed;
 - a mode command of the script is waiting for its heartbeat and the heartbeat shows a third mode or a disarm; the call raises `PilotOverride`.
 
-A disarm at the end of a landing the script ordered is the normal end of the flight. Such landings are `land()`, `rtl()`, and a mission at a `Land` or `ReturnToLaunch` item, or after the last item when the mission ends with one of them. The disarm still sets `pilot_override` when:
+A disarm at the end of a landing the script ordered is the normal end of the flight. Such landings are `land()`, `rtl()`, the PX4 switch to `AUTO.PRECLAND` at a `Land(precision=True)` item, and a mission at a `Land` or `ReturnToLaunch` item, or after the last item when the mission ends with one of them. The facade's own switch to `AUTO.PRECLAND` does not set `pilot_override`. The disarm still sets `pilot_override` when:
 
 - PX4 sends `Disarmed by <reason>` with a reason other than `landing`;
 - otherwise, the drone moved down faster than 0.4 m/s from 0.5 s before the last armed heartbeat until 0.5 s after the disarmed heartbeat, or no vertical speed arrived in that time. The vertical speed comes from `LOCAL_POSITION_NED` and `GLOBAL_POSITION_INT`.
@@ -197,11 +197,18 @@ Closest behaviour on both, the vehicle lands without climbing after losing the t
 
 | Item | Notes |
 |---|---|
-| `Takeoff(alt)` | |
+| `Takeoff(alt)` | climbs at the current position |
 | `Waypoint(lat, lon, alt, hold=0)` | `hold` in seconds |
-| `LoiterTime(seconds, lat=0, lon=0, alt=0)` | 0: current position / altitude |
-| `Land(lat=0, lon=0, precision=False)` | 0: current position; `precision=True` sets `PRECISION_LAND_MODE` to opportunistic and the facade accepts `landing_target` while the item is current in `AUTO` |
+| `LoiterTime(seconds, lat=0, lon=0, alt=0)` | lat and lon 0: position of the previous item; alt 0: altitude of the previous item |
+| `Land(lat=0, lon=0, precision=False)` | lat and lon 0: position of the previous item; `precision=True`: the facade accepts `landing_target` while the item is current in `AUTO` |
 | `ReturnToLaunch()` | |
+
+ArduPilot takes lat, lon and alt 0 as the current position and altitude. PX4 takes them as 0 N 0 E and home altitude, so the facade fills them in at upload: `Takeoff` with the current position from `GLOBAL_POSITION_INT`, `Land` and `LoiterTime` with the values of the previous item. On PX4 `upload_mission` raises `FcError(MISSION_REJECTED)` for a `Takeoff` without a current GPS position and for a `Land` or `LoiterTime` with lat and lon 0 as the first item or after `ReturnToLaunch`.
+
+`Land(precision=True)`:
+
+- ArduPilot: the item has `PRECISION_LAND_MODE` opportunistic. The autopilot flies to the land position and lands on the target.
+- PX4: the item is a plain landing. When the drone is in `AUTO`, the item is current and the drone is less than 2 m horizontally from the land position, the facade switches to `AUTO.PRECLAND`, the same mode as `land(precision=True)`. `state.mode` is then `LAND`. The target must be in view from there. A mode command of the script and a pilot override before the switch cancel it.
 
 ## d.camera
 
@@ -245,7 +252,7 @@ Closest behaviour on both, the vehicle lands without climbing after losing the t
 | `TIMEOUT` | no `COMMAND_ACK`, no mission reply, no parameter reply, or `rtl(precision=True)` did not reach home in time |
 | `MODE_NOT_CONFIRMED` | mode accepted, heartbeat does not show it within 3 s |
 | `ARM_NOT_CONFIRMED` | arm or disarm accepted, heartbeat does not show it within 3 s |
-| `MISSION_REJECTED` | mission upload refused |
+| `MISSION_REJECTED` | mission upload refused; PX4: `Takeoff` without a current GPS position, `Land` or `LoiterTime` without lat and lon and without a previous item |
 | `NO_TELEMETRY` | data needed for the call is missing or older than 1 s: pose, attitude, global position; no `HOME_POSITION` within 2 s of the request |
 | `TARGET_NOT_BELOW` | the line of sight does not point below the drone |
 | `NO_RANGEFINDER` | PX4: `landing_target` without `height` and without a downward rangefinder |
@@ -264,6 +271,8 @@ Closest behaviour on both, the vehicle lands without climbing after losing the t
 | Telemetry rates | `SRn_*` or `MAVn_*` | `MAV_n_*` |
 | `EXTERNAL` | GUIDED, one message per command | OFFBOARD, setpoint stream at 10 Hz |
 | Mission home placeholder | inserted at sequence 0 | none |
+| Mission lat, lon, alt 0 | the autopilot uses the current position | the facade fills in the current position for `Takeoff` and the previous item for `Land` and `LoiterTime` |
+| Mission `Land(precision=True)` | `PRECISION_LAND_MODE` in the item | the facade switches to `AUTO.PRECLAND` 2 m from the land position |
 | Kill switch or motor emergency stop | `pilot_override` at the autopilot's disarm, `DISARM_DELAY`/2 later; not during a landing the script ordered | `pilot_override` at the next heartbeat |
 | Disarm reason | not sent | `Disarmed by <reason>` while a GCS is connected on the link |
 

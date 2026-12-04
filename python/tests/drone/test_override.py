@@ -267,6 +267,9 @@ class Px4DisarmTextTest(OverrideCase):
 class MissionTest(OverrideCase):
     def mission(self, autopilot, items):
         self.flying(autopilot)
+        self.ap.configure_precision()
+        self.ap.global_position = (47.0, 19.0)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.gps is not None))
         self.fc.upload_mission(items)
         self.fc.start_mission()
 
@@ -319,6 +322,24 @@ class MissionTest(OverrideCase):
             self.current(2 if autopilot == ARDU else 1, MISSION_COMPLETE)
             self.disarm_fake()
             self.assert_override(True)
+
+    def test_px4_precision_switch_is_a_script_landing(self):
+        # Land(precision=True): the facade switches PX4 to AUTO.PRECLAND; its landing disarm is no override
+        for vz, expected in ((0.0, False), (1.0, True)):
+            with self.subTest(vz=vz):
+                self.mission(PX4, [Takeoff(5), Waypoint(47.001, 19.0, 5), Land(47.001, 19.0, precision=True)])
+                self.current(2, MISSION_ACTIVE)
+                self.ap.global_position = (47.001, 19.0)
+                self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LAND))
+                self.assert_override(False)
+                self.ap.vz = vz
+                time.sleep(0.3)
+                self.disarm_fake()
+                try:
+                    self.assert_override(expected)
+                finally:
+                    self.fc.close()
+                    self.ap.close()
 
     def test_disarm_at_a_waypoint(self):
         for autopilot in self.each():

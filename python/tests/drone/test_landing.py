@@ -8,10 +8,10 @@ from unittest import mock
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
-from rpanion_drone import FcError, FcReason, FlightMode, Land, PilotOverride, Takeoff
+from rpanion_drone import FcError, FcReason, FlightMode, Land, PilotOverride, Takeoff, Waypoint
 from rpanion_drone import fc as fc_module
 
-from .fake_autopilot import FcCase
+from .fake_autopilot import FcCase, in_progress
 
 ARDU = mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
 PX4 = mavlink.MAV_AUTOPILOT_PX4
@@ -296,6 +296,9 @@ class PrecisionStateTest(LandingCase):
             self.begin(autopilot)
             self.ap.attitude = (0.0, 0.0, 0.0)
             self.ap.position = (0.0, 0.0, -5.0)
+            self.ap.global_position = (47.0, 19.0)
+            self.ap.armed = True
+            self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.gps is not None))
             self.fc.upload_mission([Takeoff(5.0), Land(), Land(precision=True)])
             first = 1 if autopilot == ARDU else 0
             self.ap.mode = AUTO_MODE[autopilot]
@@ -312,6 +315,95 @@ class PrecisionStateTest(LandingCase):
             self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
             self.assertEqual(self.error(lambda: self.fc.landing_target(0.0, 0.0, height=5.0)).reason,
                              FcReason.WRONG_MODE)
+
+
+class MissionPrecisionSwitchTest(LandingCase):
+    """PX4: AUTO.PRECLAND from the facade near a Land(precision=True) item; ArduPilot: no switch."""
+
+    LAND_AT = (47.001, 19.0)  # 111 m north of the start
+
+    def mission(self, autopilot=PX4, precision=True):
+        self.begin(autopilot)
+        self.ap.attitude = (0.0, 0.0, 0.0)
+        self.ap.position = (0.0, 0.0, -10.0)
+        self.ap.global_position = (47.0, 19.0)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.pose is not None and self.fc.gps is not None))
+        self.fc.set_mode(FlightMode.EXTERNAL)
+        self.fc.arm()
+        self.fc.upload_mission([Takeoff(10.0), Waypoint(47.0005, 19.0, 10.0), Land(*self.LAND_AT, precision=precision)])
+        self.fc.start_mission()
+        land_seq = 2 if autopilot == PX4 else 3
+        self.ap.send_mission_current(land_seq, 3)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.mission_progress == 2))
+        self.commands_before = len(self.mode_commands())
+
+    def north_of_land(self, metres):
+        self.ap.global_position = (self.LAND_AT[0] - metres / 111195.0, self.LAND_AT[1])
+        time.sleep(0.4)
+
+    def switched(self):
+        return self.mode_commands()[self.commands_before:]
+
+    def test_switch_within_the_radius(self):
+        self.mission()
+        self.north_of_land(fc_module.MISSION_PRECLAND_RADIUS_M + 1.0)
+        self.assertEqual(self.switched(), [])
+        self.assertEqual(self.fc.state.mode, FlightMode.AUTO)
+        self.north_of_land(fc_module.MISSION_PRECLAND_RADIUS_M - 0.5)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LAND))
+        self.assertEqual(self.switched(), [PRECLAND_PARAMS[PX4]])
+        self.assertFalse(self.fc.pilot_override)
+        self.assertTrue(self.fc._precision_active())
+        self.assertEqual(self.fc.landing_target(0.0, 0.0, height=10.0), "given")
+
+    def test_refused_switch_is_not_repeated(self):
+        self.mission()
+        self.ap.results[mavlink.MAV_CMD_DO_SET_MODE] = [mavlink.MAV_RESULT_DENIED]
+        self.north_of_land(0.0)
+        self.north_of_land(0.1)
+        self.assertEqual(self.switched(), [PRECLAND_PARAMS[PX4]])
+        self.assertEqual(self.fc.state.mode, FlightMode.AUTO)
+        self.assertFalse(self.fc._precision_active() and self.fc.state.mode != FlightMode.AUTO)
+
+    def test_plain_land_item(self):
+        self.mission(precision=False)
+        self.north_of_land(0.0)
+        self.assertEqual(self.switched(), [])
+        self.assertEqual(self.fc.state.mode, FlightMode.AUTO)
+
+    def test_no_switch_on_ardupilot(self):
+        self.mission(ARDU)
+        self.north_of_land(0.0)
+        self.assertEqual(self.switched(), [])
+        self.assertEqual(self.fc.state.mode, FlightMode.AUTO)
+
+    def test_no_switch_after_pilot_override(self):
+        self.mission()
+        self.ap.mode = LOITER_MODE[PX4]
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.pilot_override))
+        self.ap.mode = AUTO_MODE[PX4]
+        self.north_of_land(0.0)
+        self.assertEqual(self.switched(), [])
+
+    def test_no_switch_outside_the_land_item(self):
+        self.mission()
+        self.ap.send_mission_current(1, 3)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.mission_progress == 1))
+        self.north_of_land(0.0)
+        self.assertEqual(self.switched(), [])
+
+    def test_script_mode_command_wins(self):
+        # a set_mode() during the switch runs after it and keeps its mode
+        self.mission()
+        self.ap.results[mavlink.MAV_CMD_DO_SET_MODE] = [in_progress(0.5)]
+        self.ap.global_position = self.LAND_AT
+        self.assertTrue(self.ap.wait_for(lambda: len(self.switched()) == 1))
+        self.fc.set_mode(FlightMode.LOITER)
+        time.sleep(0.8)
+        self.assertEqual(self.switched(), [PRECLAND_PARAMS[PX4], (4, 3)])
+        self.assertEqual(self.fc.state.mode, FlightMode.LOITER)
+        self.assertFalse(self.fc._precision_active())
+        self.assertFalse(self.fc.pilot_override)
 
 
 class ArduPilotLandingTargetTest(LandingCase):

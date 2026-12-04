@@ -1,7 +1,8 @@
 """d.fc: ArduCopter through MAVLink (mavlink_link).
 
 Nothing here acts without a call from the script, except the PX4 OFFBOARD setpoint stream
-(setpoints.py), which resends the script's target. Telemetry rates are set on the autopilot
+(setpoints.py), which resends the script's target, and the PX4 switch to AUTO.PRECLAND at a
+Land(precision=True) item of the script's mission. Telemetry rates are set on the autopilot
 (SRn_* up to ArduCopter 4.6, MAVn_* from 4.7); the facade does not request streams.
 """
 
@@ -13,7 +14,7 @@ import logging
 import math
 import threading
 import time
-from typing import Callable, FrozenSet, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL, Link
 from .mission import Land, ReturnToLaunch
@@ -32,6 +33,7 @@ REBOOT_STEP_NS = 1 * _NS
 MODE_CONFIRM_TIMEOUT_S = 3.0
 HOME_WAIT_S = 2.0
 LANDED_MAX_AGE_S = 2.0
+MISSION_STATE_NOT_STARTED = 2
 MISSION_STATE_COMPLETE = 5
 MAV_STATE_FLIGHT_TERMINATION = 8
 
@@ -54,6 +56,10 @@ TYPE_MASK_POSITION_YAW = 8 | 16 | 32 | 64 | 128 | 256 | 2048
 RTL_HOME_RADIUS_M = 2.0
 RTL_TIME_BASE_S = 30.0
 RTL_TIME_PER_M_S = 2.0
+
+# PX4 mission Land(precision=True): AUTO.PRECLAND below this horizontal distance from the land coordinates
+MISSION_PRECLAND_RADIUS_M = 2.0
+EARTH_RADIUS_M = 6378137.0
 
 # ArduPilot precland uses the rangefinder after >= 5 good readings; 0.5 s at 10 Hz
 RANGEFINDER_STREAK_S = 0.5
@@ -220,6 +226,9 @@ class FlightController:
         self._precision_items: FrozenSet[int] = frozenset()
         # indices of Land and ReturnToLaunch in the last upload
         self._landing_items: FrozenSet[int] = frozenset()
+        # PX4: Land(precision=True) index -> uploaded (lat, lon); the index switched to AUTO.PRECLAND
+        self._precland_at: Dict[int, Tuple[float, float]] = {}
+        self._precland_started: Optional[int] = None
         # (recv_ns, m/s down) from LOCAL_POSITION_NED and GLOBAL_POSITION_INT
         self._descent: collections.deque = collections.deque(maxlen=DESCENT_SAMPLES_MAX)
         self._disarm_text: Optional[Tuple[int, str]] = None
@@ -228,6 +237,8 @@ class FlightController:
         self._positions = History(_lerp)
         self._attitudes = History(_slerp)
 
+        # one mode command at a time: the script's and the facade's PX4 precision landing switch
+        self._mode_lock = threading.RLock()
         # mode set by the facade; it becomes expected after the ACK and the first heartbeat showing it
         self._expected: Optional[FlightMode] = None
         self._pending: Optional[FlightMode] = None
@@ -276,6 +287,8 @@ class FlightController:
                 self._gps_ns = recv_ns
                 # ArduCopter sends it without GPS, LOCAL_POSITION_NED not; PX4 the other way round
                 self._add_descent_locked(recv_ns, msg.vz / 100.0)
+                if self._precland_at:
+                    self._mission_precland_locked()
             elif mtype == "DISTANCE_SENSOR":
                 self._on_distance_sensor(msg, recv_ns)
             elif mtype == "SYS_STATUS":
@@ -498,10 +511,11 @@ class FlightController:
 
     @property
     def mission_progress(self) -> Optional[int]:
-        """Index in the uploaded item list of the current mission item; None before MISSION_CURRENT."""
+        """Index in the uploaded item list of the current mission item; None while disarmed, before
+        MISSION_CURRENT, before the start and after the end."""
         with self._cond:
-            seq, state, count = self._mission_seq, self._mission_state, self._mission_len
-        if seq is None or state == MISSION_STATE_COMPLETE:
+            seq, state, count, armed = self._mission_seq, self._mission_state, self._mission_len, self._armed
+        if seq is None or not armed or state in (MISSION_STATE_NOT_STARTED, MISSION_STATE_COMPLETE):
             return None
         try:
             index = self._link.backend.mission_index(seq)
@@ -573,41 +587,48 @@ class FlightController:
 
     # -- modes and arming --
 
-    def _change_mode(self, mode: FlightMode, command: int, *params: float, stream: Optional[Setpoint] = None) -> None:
-        """`stream`: PX4 OFFBOARD target, sent before the command (PX4 refuses OFFBOARD without setpoints)."""
+    def _change_mode(self, mode: FlightMode, command: int, *params: float, stream: Optional[Setpoint] = None,
+                     only_if: Optional[Callable[[], bool]] = None) -> bool:
+        """`stream`: PX4 OFFBOARD target, sent before the command (PX4 refuses OFFBOARD without setpoints).
+        `only_if`: checked under the lock before the command; False skips the command and returns False."""
         self._require()
-        with self._cond:
-            # an earlier disarm is reported before this command, not as an override during it
-            self._settle_disarm_locked()
-            # a failed switch into EXTERNAL while EXTERNAL is confirmed keeps the stream and its target
-            previous = None
-            if (stream is not None and self._pending is None and self._expected == FlightMode.EXTERNAL
-                    and self._mode == FlightMode.EXTERNAL and not self._overridden):
-                previous = self._setpoints.target
-            if stream is not None:
-                self._start_stream_locked(stream)
-            self._pending, self._pending_acked = mode, False
-            self._pending_from = frozenset((self._expected, self._mode))
-            self._pending_override = False
-        try:
-            self._link.command_long(command, *params)
+        with self._mode_lock:
             with self._cond:
-                self._pending_acked = True
-                if not self._cond.wait_for(lambda: self._pending is None or self._pending_override,
-                                           timeout=MODE_CONFIRM_TIMEOUT_S):
-                    raise FcError("mode {0} accepted but not reported in the heartbeat".format(mode),
-                                  FcReason.MODE_NOT_CONFIRMED)
-                if self._pending_override:
-                    raise PilotOverride("{0} while switching to {1}".format(self._override_reason, mode))
-        except BaseException:
-            with self._cond:
-                self._pending = None
+                # an earlier disarm is reported before this command, not as an override during it
+                self._settle_disarm_locked()
+                if only_if is not None and not only_if():
+                    return False
+                self._precision = False
+                # a failed switch into EXTERNAL while EXTERNAL is confirmed keeps the stream and its target
+                previous = None
+                if (stream is not None and self._pending is None and self._expected == FlightMode.EXTERNAL
+                        and self._mode == FlightMode.EXTERNAL and not self._overridden):
+                    previous = self._setpoints.target
                 if stream is not None:
-                    if previous is not None and self._mode == FlightMode.EXTERNAL and not self._overridden:
-                        self._setpoints.set(previous)
-                    else:
-                        self._setpoints.stop()
-            raise
+                    self._start_stream_locked(stream)
+                self._pending, self._pending_acked = mode, False
+                self._pending_from = frozenset((self._expected, self._mode))
+                self._pending_override = False
+            try:
+                self._link.command_long(command, *params)
+                with self._cond:
+                    self._pending_acked = True
+                    if not self._cond.wait_for(lambda: self._pending is None or self._pending_override,
+                                               timeout=MODE_CONFIRM_TIMEOUT_S):
+                        raise FcError("mode {0} accepted but not reported in the heartbeat".format(mode),
+                                      FcReason.MODE_NOT_CONFIRMED)
+                    if self._pending_override:
+                        raise PilotOverride("{0} while switching to {1}".format(self._override_reason, mode))
+            except BaseException:
+                with self._cond:
+                    self._pending = None
+                    if stream is not None:
+                        if previous is not None and self._mode == FlightMode.EXTERNAL and not self._overridden:
+                            self._setpoints.set(previous)
+                        else:
+                            self._setpoints.stop()
+                raise
+        return True
 
     def set_mode(self, mode: FlightMode) -> None:
         """Returns when the autopilot heartbeat shows the mode. Also takes control again after PilotOverride.
@@ -633,9 +654,11 @@ class FlightController:
                 stream = Setpoint(pose.north, pose.east, pose.down, pose.yaw)
         self._set_mode(mode, stream=stream)
 
-    def _set_mode(self, mode: FlightMode, precision: bool = False, stream: Optional[Setpoint] = None) -> None:
+    def _set_mode(self, mode: FlightMode, precision: bool = False, stream: Optional[Setpoint] = None,
+                  only_if: Optional[Callable[[], bool]] = None) -> bool:
         params = self._link.backend.set_mode_params(mode, precision)
-        self._change_mode(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *params, stream=stream)
+        return self._change_mode(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *params, stream=stream,
+                                 only_if=only_if)
 
     def land(self, precision: bool = False) -> None:
         """LAND. With `precision` landing_target() is accepted until landed, disarmed or another mode."""
@@ -702,10 +725,47 @@ class FlightController:
                 return True
             return self._mode == FlightMode.AUTO and progress is not None and progress in self._precision_items
 
+    def _precland_item_locked(self) -> Optional[int]:
+        """Index of the current Land(precision=True) item while the script's mission runs on PX4."""
+        if (self._closed or not self._armed or self._overridden or self._pending is not None
+                or self._mode != FlightMode.AUTO or self._expected != FlightMode.AUTO or self._mission_seq is None):
+            return None
+        try:
+            index = self._link.backend.mission_index(self._mission_seq)
+        except FcError:
+            return None
+        return index if index in self._precland_at else None
+
+    def _mission_precland_locked(self) -> None:
+        index = self._precland_item_locked()
+        if index is None or index == self._precland_started or self._gps is None:
+            return
+        lat, lon = self._precland_at[index]
+        north = math.radians(self._gps.lat - lat) * EARTH_RADIUS_M
+        east = math.radians(self._gps.lon - lon) * EARTH_RADIUS_M * math.cos(math.radians(lat))
+        if math.hypot(north, east) >= MISSION_PRECLAND_RADIUS_M:
+            return
+        self._precland_started = index
+        # mode commands block on the receive thread's COMMAND_ACK
+        threading.Thread(target=self._switch_to_precland, args=(index,), name="rpanion-fc-precland",
+                         daemon=True).start()
+
+    def _switch_to_precland(self, index: int) -> None:
+        try:
+            with self._mode_lock:
+                if self._set_mode(FlightMode.LAND, precision=True,
+                                  only_if=lambda: self._precland_item_locked() == index):
+                    log.info("mission item %d: switched to the precision landing", index)
+                    self._begin_precision()
+        except FcError as exc:
+            log.warning("mission item %d: switch to the precision landing failed: %s", index, exc)
+
     def start_mission(self) -> None:
         """MAV_CMD_MISSION_START; ArduCopter switches to AUTO itself."""
         self._end_precision()
         self._require_armed()
+        with self._cond:
+            self._precland_started = None
         self._change_mode(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
 
     def _require_armed(self) -> None:
@@ -751,17 +811,29 @@ class FlightController:
         """Replaces the autopilot mission with `items` (rpanion_drone.mission)."""
         self._require()
         items = list(items)
+        backend = self._link.backend
         precision = frozenset(i for i, item in enumerate(items) if isinstance(item, Land) and item.precision)
         if precision:
-            self._link.backend.check_precision(self._param)
+            backend.check_precision(self._param)
         landing = frozenset(i for i, item in enumerate(items) if isinstance(item, (Land, ReturnToLaunch)))
         with self._cond:
+            position = None
+            if (self._gps is not None and self._gps_ns is not None
+                    and time.monotonic_ns() - self._gps_ns < TELEMETRY_MAX_AGE_S * _NS
+                    and (self._gps.lat, self._gps.lon) != (0.0, 0.0)):
+                position = (self._gps.lat, self._gps.lon)
+        fields = backend.mission_fields(items, position)
+        with self._cond:
             self._precision_items = self._landing_items = frozenset()
-        self._link.upload_mission(items)
+            self._precland_at = {}
+        self._link.upload_mission(fields)
         with self._cond:
             self._mission_len = len(items)
             self._precision_items = precision
             self._landing_items = landing
+            self._precland_started = None
+            if backend.mission_precland_switch:
+                self._precland_at = {i: (fields[i][5], fields[i][6]) for i in precision}
 
     # -- motion (EXTERNAL only) --
 

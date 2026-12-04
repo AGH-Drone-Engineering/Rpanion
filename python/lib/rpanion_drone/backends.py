@@ -1,9 +1,11 @@
-"""Per-autopilot differences: flight mode coding, mission numbering and precision landing parameters."""
+"""Per-autopilot differences: flight mode coding, missions and precision landing parameters."""
 
 from __future__ import annotations
 
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from .mission import (MAV_CMD_NAV_LAND, MAV_CMD_NAV_LOITER_TIME, MAV_CMD_NAV_RETURN_TO_LAUNCH, MAV_CMD_NAV_TAKEOFF,
+                      Fields, MissionItem)
 from .types import FcError, FcReason, FlightMode
 
 MAV_AUTOPILOT_ARDUPILOTMEGA = 3
@@ -28,6 +30,8 @@ class Backend:
     # LANDING_TARGET: tangents without a position, or a MAV_FRAME_LOCAL_NED position; no distance
     landing_target_px4 = False
     disarm_statustext = False  # STATUSTEXT "Disarmed by <reason>"
+    # the facade switches to the precision landing near a Land(precision=True) item
+    mission_precland_switch = False
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         raise NotImplementedError
@@ -39,6 +43,10 @@ class Backend:
     def mission_index(self, seq: int) -> Optional[int]:
         """Index in the user's item list for an autopilot mission sequence number; None for the placeholder."""
         raise NotImplementedError
+
+    def mission_fields(self, items: Sequence[MissionItem], position: Optional[Tuple[float, float]]) -> List[Fields]:
+        """Fields to upload; `position`: current (lat, lon) or None."""
+        return [item._fields() for item in items]
 
     def check_precision(self, param: ParamReader) -> None:
         """FcError(NOT_CONFIGURED) when the autopilot would not use LANDING_TARGET."""
@@ -105,6 +113,7 @@ class PX4Backend(Backend):
     uses_setpoint_loop = True
     landing_target_px4 = True
     disarm_statustext = True
+    mission_precland_switch = True
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         main = (custom_mode >> 16) & 0xFF
@@ -129,6 +138,32 @@ class PX4Backend(Backend):
 
     def mission_index(self, seq: int) -> Optional[int]:
         return seq
+
+    def mission_fields(self, items: Sequence[MissionItem], position: Optional[Tuple[float, float]]) -> List[Fields]:
+        # PX4 flies to 0 N 0 E for lat/lon 0 and to home altitude for LoiterTime alt 0
+        out: List[Fields] = []
+        previous: Optional[Tuple[float, float, float]] = None
+        for i, item in enumerate(items):
+            command, p1, p2, p3, p4, lat, lon, alt = item._fields()
+            name = type(item).__name__
+            if command == MAV_CMD_NAV_TAKEOFF and lat == 0 and lon == 0:
+                if position is None:
+                    raise FcError("mission item {0} {1}: no current position".format(i, name), FcReason.MISSION_REJECTED,
+                                  "Takeoff needs the current position from GLOBAL_POSITION_INT, no GPS fix")
+                lat, lon = position
+            elif command in (MAV_CMD_NAV_LAND, MAV_CMD_NAV_LOITER_TIME):
+                if previous is None and (lat == lon == 0 or command == MAV_CMD_NAV_LOITER_TIME and alt == 0):
+                    raise FcError("mission item {0} {1}: no previous item to take the position from".format(i, name),
+                                  FcReason.MISSION_REJECTED, "{0} at item {1} needs lat and lon on PX4".format(name, i))
+                if lat == lon == 0:
+                    lat, lon = previous[0], previous[1]
+                if command == MAV_CMD_NAV_LOITER_TIME and alt == 0:
+                    alt = previous[2]
+            if command == MAV_CMD_NAV_LAND:
+                p2 = 0.0  # PRECISION_LAND_MODE: the facade switches to AUTO.PRECLAND itself
+            out.append((command, p1, p2, p3, p4, lat, lon, alt))
+            previous = None if command == MAV_CMD_NAV_RETURN_TO_LAUNCH else (lat, lon, alt)
+        return out
 
     def check_precision(self, param: ParamReader) -> None:
         _read_or_not_configured(param, "LTEST_SENS_ROT", "landing target estimator not available")

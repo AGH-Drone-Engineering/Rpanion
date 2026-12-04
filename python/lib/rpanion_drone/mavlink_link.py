@@ -16,6 +16,7 @@ import time
 from typing import Callable, Iterator, NamedTuple, Optional, Sequence, Tuple
 
 from .backends import Backend, backend_for
+from .mission import Fields, encode
 from .types import FcError, FcReason
 
 log = logging.getLogger("rpanion_drone.mavlink")
@@ -351,8 +352,8 @@ class Link:
                 pass
         return None
 
-    def upload_mission(self, items: Sequence) -> None:
-        """Upload `items` (rpanion_drone.mission), after a home placeholder at seq 0 when the autopilot needs one."""
+    def upload_mission(self, items: Sequence[Fields]) -> None:
+        """Upload mission item fields, after a home placeholder at seq 0 when the autopilot needs one."""
         ts, tc = self.target()
         m = self.mavlink
         mav = self.mav
@@ -361,7 +362,7 @@ class Link:
             # ArduPilot overwrites seq 0 with home
             msgs.append(mav.mission_item_int_encode(ts, tc, 0, m.MAV_FRAME_GLOBAL, m.MAV_CMD_NAV_WAYPOINT, 0, 1,
                                                     0, 0, 0, 0, 0, 0, 0, m.MAV_MISSION_TYPE_MISSION))
-        msgs += [item.to_mission_item_int(mav, ts, tc, len(msgs) + i) for i, item in enumerate(items)]
+        msgs += [encode(mav, ts, tc, len(msgs) + i, fields) for i, fields in enumerate(items)]
         count = mav.mission_count_encode(ts, tc, len(msgs), m.MAV_MISSION_TYPE_MISSION)
         with self._subscribe(("MISSION_REQUEST", "MISSION_REQUEST_INT", "MISSION_ACK", "MISSION_COUNT")) as q:
             sent_at = time.monotonic()

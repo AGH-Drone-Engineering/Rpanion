@@ -62,6 +62,7 @@ class FakeAutopilot:
         self.position = None  # (north, east, down) sent with ATTITUDE (self.attitude) after each heartbeat
         self.attitude = (0.0, 0.0, 0.0)
         self.vz = None  # m/s down, sent as LOCAL_POSITION_NED after each heartbeat
+        self.global_position = None  # (lat, lon) sent as GLOBAL_POSITION_INT after each heartbeat
         self.boot_ns = time.monotonic_ns()
 
         self.lock = threading.Lock()
@@ -120,6 +121,10 @@ class FakeAutopilot:
         self.send(self.mav.global_position_int_encode(self.boot_ms(), 0, 0, 0, int(relative_alt_m * 1000), 0, 0,
                                                       int(round(vz * 100)), 0))
 
+    def send_global(self, lat, lon, relative_alt_m=0.0):
+        self.send(self.mav.global_position_int_encode(self.boot_ms(), int(round(lat * 1e7)), int(round(lon * 1e7)), 0,
+                                                      int(relative_alt_m * 1000), 0, 0, 0, 0))
+
     def send_mission_current(self, seq, state):
         self.send(self.mav.mission_current_encode(seq, 0, state))
 
@@ -162,6 +167,8 @@ class FakeAutopilot:
                     self.send_position(*(position or (0.0, 0.0, 0.0)), vz=vz or 0.0)
                 if position is not None:
                     self.send_attitude(*self.attitude)
+                if self.global_position is not None:
+                    self.send_global(*self.global_position)
 
     # -- receiving --
 
