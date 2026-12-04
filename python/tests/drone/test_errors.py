@@ -61,6 +61,7 @@ class ErrorReasonTest(FcCase):
 
     def test_pilot_override(self):
         self.start(mode=LOITER)
+        self.ap.armed = True
         self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.ap.mode = LOITER

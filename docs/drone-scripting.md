@@ -27,20 +27,20 @@ with Drone(calibration="cam.yaml") as d:
 
   | Stream | Messages | Needed for |
   |---|---|---|
-  | `POSITION` | `LOCAL_POSITION_NED`, `GLOBAL_POSITION_INT` | `pose`, `gps`, `pose_at`, landing target |
+  | `POSITION` | `LOCAL_POSITION_NED`, `GLOBAL_POSITION_INT` | `pose`, `gps`, `pose_at`, landing target, vertical speed for `pilot_override` |
   | `EXTRA1` | `ATTITUDE` | `pose`, `pose_at`, landing target |
   | `EXT_STAT` | `SYS_STATUS`, `MISSION_CURRENT` | battery, `mission_progress` |
   | `EXTRA3` | `DISTANCE_SENSOR` | rangefinder as landing target distance |
   | none | `EXTENDED_SYS_STATE` | `state.landed` |
   | none | `HOME_POSITION` | `rtl(precision=True)`, `takeoff` on PX4 |
-  | none | `STATUSTEXT` | `FcError.detail` |
+  | none | `STATUSTEXT` | `FcError.detail`, PX4 disarm reason for `pilot_override` |
 
-  10 Hz is enough. ArduPilot 4.7 skips `SRn_*` lines in a parameter file without a warning; a firmware update converts stored values. Mission Planner or QGroundControl connected through the router override the rates while connected. PX4 sends `EXTENDED_SYS_STATE` by default in the Onboard and Config MAVLink modes. ArduCopter 4.6 sends it in no stream; a file `message-intervals-chan0.txt` with the line `245 200` in the root of the SD card makes it send the message every 200 ms on USB. Without the file `state.landed` is `None` on ArduCopter. `STATUSTEXT` is sent by the autopilot without a rate setting; `HOME_POSITION` is requested by the facade.
-- **Someone else changes the mode** by RC or GCS after the script took control with its first `set_mode` or motion command: motion commands raise `PilotOverride` until the script calls `set_mode`. The connection stays; reading, `land`, `rtl` keep working. A script may wait for the pilot to switch to `EXTERNAL`, `d.fc.state.mode == FlightMode.EXTERNAL`, and then command motion.
+  10 Hz is enough. ArduPilot 4.7 skips `SRn_*` lines in a parameter file without a warning; a firmware update converts stored values. Mission Planner or QGroundControl connected through the router override the rates while connected. PX4 sends `EXTENDED_SYS_STATE` by default in every MAVLink mode except Iridium, for example 5 Hz in Onboard and 1 Hz in Normal. ArduCopter 4.6 sends it in no stream; a file `message-intervals-chan0.txt` with the line `245 200` in the root of the SD card makes it send the message every 200 ms on USB. Without the file `state.landed` is `None` on ArduCopter. `STATUSTEXT` is sent by the autopilot without a rate setting. PX4 sends it on a link only while a GCS heartbeat arrives on that link, for example from QGroundControl through the router. `HOME_POSITION` is requested by the facade.
+- **Someone else takes control:** see [Pilot override](#pilot-override). Motion commands and `arm()` raise `PilotOverride` until the script calls `set_mode`, `land`, `rtl` or `start_mission`. The connection stays; reading, `land`, `rtl` keep working. A script may wait for the pilot to switch to `EXTERNAL`, `d.fc.state.mode == FlightMode.EXTERNAL`, and then call `set_mode(FlightMode.EXTERNAL)`.
 - **Script dies in `EXTERNAL`:**
   - ArduPilot: the facade does nothing. The drone flies to the last target and hovers in GUIDED until the pilot or GCS takes over. `GUID_TIMEOUT` does not apply to position targets; `FS_GCS_*` reacts only to a GCS heartbeat from system 255.
   - PX4: the setpoint stream stops with the script. After `COM_OF_LOSS_T` PX4 leaves OFFBOARD and applies its failsafe. `d.close()` and leaving the `with` block stop the stream the same way.
-- **Pilot sticks:** in PX4 moving the RC sticks can switch to `POSITION` and sets `pilot_override`, depending on `COM_RC_OVERRIDE`. In ArduPilot LOITER stays.
+- **Pilot sticks:** in PX4 moving the RC sticks can switch to `POSITION` and sets `pilot_override`, depending on `MAN_OVERRIDE_SPD`. In ArduPilot GUIDED and AUTO ignore the sticks.
 - **Blocking:** `set_mode`, `arm`, `disarm`, `land`, `rtl`, `upload_mission` and `start_mission` return after the autopilot confirmed the change; `rtl(precision=True)` returns when the drone is over home. `goto_local`, `move` and `landing_target` return after sending. `takeoff` on ArduPilot returns after `COMMAND_ACK` and can raise `REJECTED` or `TIMEOUT`; on PX4 it sets the setpoint target and returns. No call waits for the drone to reach its target or altitude. Properties return the latest value.
 - **Security:** no access control; anyone on the drone's network can already send MAVLink through the router.
 
@@ -64,7 +64,7 @@ with Drone(calibration="cam.yaml") as d:
 | `gps` | `GeoPoint \| None` | latest global position from the EKF, not the raw GPS fix |
 | `pose_at(stamp)` | `Pose \| None` | pose at a frame capture time given as `Stamp` or monotonic ns, interpolated; `None` outside the last 5 s |
 | `mission_progress` | `int \| None` | index of the current item in the uploaded list, 0 for the first item on both autopilots; `None` before the first `MISSION_CURRENT` and when the autopilot reports the mission complete |
-| `pilot_override` | `bool` | `True` after the pilot (RC) or a GCS changed the mode; cleared by `set_mode`, `land`, `rtl` and `start_mission` |
+| `pilot_override` | `bool` | `True` after someone else took control, see [Pilot override](#pilot-override); cleared when a heartbeat shows the mode of `set_mode`, `land`, `rtl` or `start_mission` |
 
 ## d.fc: modes and commands
 
@@ -73,25 +73,57 @@ Each waits for `COMMAND_ACK`; a timeout is retried 3 times at 1 s. Rejection: `F
 | Member | Description |
 |---|---|
 | `set_mode(mode: FlightMode)` | `EXTERNAL`, `AUTO`, `LOITER`, `RTL` or `LAND`; returns when a heartbeat shows the mode. Other modes: `FcError(REJECTED)`. `EXTERNAL` without `pose`: `FcError(NO_TELEMETRY)`. `LAND` and `RTL` are `land()` and `rtl()` |
-| `arm()`, `disarm()` | return when a heartbeat shows the new state, otherwise `FcError(ARM_NOT_CONFIRMED)` after 3 s |
+| `arm()`, `disarm()` | return when a heartbeat shows the new state, otherwise `FcError(ARM_NOT_CONFIRMED)` after 3 s. `arm()` raises `PilotOverride` while `pilot_override` is `True`; call `set_mode` first |
 | `land(precision=False)` | `LAND`; on PX4 `AUTO.LAND`. With `precision=True` the facade accepts `landing_target`, ArduPilot `LAND` and PX4 `AUTO.PRECLAND` |
-| `rtl(precision=False)` | `RTL`. With `precision=True` the call waits until the drone is less than 2 m horizontally from `HOME_POSITION`, then switches to `land(precision=True)`. The wait ends with `FcError(TIMEOUT)` after 30 s plus 2 s per metre of the distance to home at the call, with `PilotOverride` when someone else changes the mode and with `FcError(NOT_CONNECTED)` when the link is lost |
+| `rtl(precision=False)` | `RTL`. With `precision=True` the call waits until the drone is less than 2 m horizontally from `HOME_POSITION`, then switches to `land(precision=True)`. The wait ends with `FcError(TIMEOUT)` after 30 s plus 2 s per metre of the distance to home at the call, with `PilotOverride` when `pilot_override` becomes `True` and with `FcError(NOT_CONNECTED)` when the link is lost |
 | `start_mission()` | requires `armed`, otherwise `FcError(REJECTED)`; `MAV_CMD_MISSION_START`; the autopilot switches to AUTO |
 | `upload_mission(items)` | replaces the mission, see [Missions](#missions) |
 
-Precision landing is active from `land(precision=True)` or `rtl(precision=True)` until the drone is on the ground, is disarmed, someone else changes the mode, or the script calls another mode command. In a mission it is active in `AUTO` while `mission_progress` is a `Land(precision=True)` item.
+Precision landing is active from `land(precision=True)` or `rtl(precision=True)` until the drone is on the ground, is disarmed, `pilot_override` becomes `True`, or the script calls another mode command. In a mission it is active in `AUTO` while `mission_progress` is a `Land(precision=True)` item.
 
 ## d.fc: motion
 
-Require `EXTERNAL`, otherwise `FcError(WRONG_MODE)`; `PilotOverride` after a mode change by someone else. Yaw is always sent, so the drone does not turn towards the target.
+Require `EXTERNAL`, otherwise `FcError(WRONG_MODE)`; `PilotOverride` while `pilot_override` is `True`. Yaw is always sent, so the drone does not turn towards the target.
 
-On PX4 `EXTERNAL` is OFFBOARD. `set_mode(EXTERNAL)` starts a thread that sends `SET_POSITION_TARGET_LOCAL_NED` at 10 Hz, first with the current position and heading. The motion commands only replace the target. The stream stops when the mode is not `EXTERNAL`, on `land`, `rtl`, any other `set_mode` and `close()`. It is the only transmission the facade makes without a call from the script. `move` is computed from the pose at the call.
+On PX4 `EXTERNAL` is OFFBOARD. `set_mode(EXTERNAL)` starts a thread that sends `SET_POSITION_TARGET_LOCAL_NED` at 10 Hz, first with the current position and heading. The motion commands only replace the target. The stream stops when the mode is not `EXTERNAL`, when `pilot_override` becomes `True`, on `land`, `rtl`, any other `set_mode` and `close()`. It is the only transmission the facade makes without a call from the script. `move` is computed from the pose at the call.
 
 | Member | Description |
 |---|---|
 | `takeoff(alt)` | `alt` above home; requires `armed`, otherwise `FcError(REJECTED)`, and `FcError(REJECTED)` when `state.landed` is `False`. ArduPilot: sends `MAV_CMD_NAV_TAKEOFF` and waits for `COMMAND_ACK`. PX4: sets the setpoint target at the current north and east, altitude from `HOME_POSITION` |
 | `goto_local(north, east, down, yaw=None)` | point in the local frame; `yaw` absolute, `None` keeps the heading |
 | `move(forward=0, right=0, up=0, yaw=None)` | offset from the current position in the drone's frame; `yaw` relative, positive clockwise, `None` no turn |
+
+## Pilot override
+
+The facade watches the autopilot from the script's first `set_mode`, `land`, `rtl`, `start_mission` or motion command. From then on `pilot_override` becomes `True` when:
+
+- someone else changes the mode while the drone is armed, by RC, a GCS or an autopilot failsafe;
+- the drone is disarmed without `disarm()` from the script, also when the link was down at that moment. This includes a disarm by RC, a GCS, a kill switch, crash detection, a failsafe and the autopilot's automatic disarm after arming without takeoff;
+- PX4 reports flight termination, which the kill switch causes, also while the drone is still armed;
+- a mode command of the script is waiting for its heartbeat and the heartbeat shows a third mode or a disarm; the call raises `PilotOverride`.
+
+A disarm at the end of a landing the script ordered is the normal end of the flight. Such landings are `land()`, `rtl()`, and a mission at a `Land` or `ReturnToLaunch` item or after its last item. The disarm still sets `pilot_override` when:
+
+- PX4 sends `Disarmed by <reason>` with a reason other than `landing`;
+- otherwise, the drone moved down faster than 0.4 m/s from 0.5 s before the last armed heartbeat until the disarmed heartbeat, or no vertical speed arrived in that time. The vertical speed comes from `LOCAL_POSITION_NED` and `GLOBAL_POSITION_INT`.
+
+`pilot_override` stays `False` when:
+
+- the mode changes while the drone is disarmed;
+- PX4 switches from `AUTO` to `LOITER` after the last mission item;
+- PX4 shows `EXTERNAL` again after a landing disarm.
+
+While `pilot_override` is `True` motion commands and `arm()` raise `PilotOverride`, and the PX4 setpoint stream is stopped. `set_mode`, `land`, `rtl` and `start_mission` clear it when the heartbeat shows their mode.
+
+Limitations:
+
+- ArduCopter motor emergency stop is reported only when the autopilot disarms, `DISARM_DELAY`/2 seconds later, and never with `DISARM_DELAY` = 0. During a landing the script ordered it is not reported, because the drone is on the ground and still when it disarms.
+- A kill or disarm just above the ground during a landing the script ordered can read as the end of the landing.
+- A pilot who selects the mode the drone is already in is not detected. With ArduCopter an RC mode switch acts only when its position changes.
+- After a mission ends, a switch from `AUTO` to `LOITER` is not reported on either autopilot.
+- Detection takes up to 1 s, the heartbeat period. On PX4 a landing disarm without `Disarmed by` text is decided 0.5 s after the disarmed heartbeat.
+- After a link loss PX4 may have run a failsafe and returned to `EXTERNAL`; `pilot_override` stays `False`.
+- An unordered disarm on the ground counts as an override, also the autopilot's automatic disarm after arming without takeoff: ArduCopter after 10 s in GUIDED, PX4 after `COM_DISARM_PRFLT`.
 
 ## Precision landing
 
@@ -231,6 +263,8 @@ Closest behaviour on both, the vehicle lands without climbing after losing the t
 | Telemetry rates | `SRn_*` or `MAVn_*` | `MAV_n_*` |
 | `EXTERNAL` | GUIDED, one message per command | OFFBOARD, setpoint stream at 10 Hz |
 | Mission home placeholder | inserted at sequence 0 | none |
+| Kill switch or motor emergency stop | `pilot_override` at the autopilot's disarm, `DISARM_DELAY`/2 later; not during a landing the script ordered | `pilot_override` at the next heartbeat |
+| Disarm reason | not sent | `Disarmed by <reason>` while a GCS is connected on the link |
 
 ## Types
 

@@ -152,6 +152,7 @@ class RtlTest(LandingCase):
 
     def far_from_home(self, autopilot):
         self.begin(autopilot)
+        self.ap.armed = True
         self.ap.home = (0.0, 0.0, 0.0)
         self.stream_pose(10.0, 0.0, -10.0)
 
@@ -263,6 +264,7 @@ class PrecisionStateTest(LandingCase):
 
     def test_pilot_override_ends_precision(self):
         self.begin(ARDU)
+        self.ap.armed = True
         self.fc.land(precision=True)
         self.ap.mode = LOITER_MODE[ARDU]
         self.assertTrue(self.ap.wait_for(lambda: self.fc.pilot_override))

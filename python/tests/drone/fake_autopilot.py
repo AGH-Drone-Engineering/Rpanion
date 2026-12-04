@@ -35,6 +35,7 @@ class FakeAutopilot:
         self.autopilot = autopilot
         self.mode = mode
         self.armed = False
+        self.system_status = mavlink.MAV_STATE_ACTIVE
         self.arm_delay_s = 0.0  # seconds between the ACK and the armed flag in heartbeats
         self.apply_arm = True
         self.request_type = request_type
@@ -60,6 +61,7 @@ class FakeAutopilot:
         self.setpoint_times = []  # monotonic receive time of each SET_POSITION_TARGET_LOCAL_NED
         self.position = None  # (north, east, down) sent with ATTITUDE (self.attitude) after each heartbeat
         self.attitude = (0.0, 0.0, 0.0)
+        self.vz = None  # m/s down, sent as LOCAL_POSITION_NED after each heartbeat
         self.boot_ns = time.monotonic_ns()
 
         self.lock = threading.Lock()
@@ -99,7 +101,7 @@ class FakeAutopilot:
     def heartbeat(self, mode=None, **kw):
         base_mode = mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | (mavlink.MAV_MODE_FLAG_SAFETY_ARMED if self.armed else 0)
         self.send(self.mav.heartbeat_encode(self.mav_type, self.autopilot, base_mode,
-                                            self.mode if mode is None else mode, mavlink.MAV_STATE_ACTIVE), **kw)
+                                            self.mode if mode is None else mode, self.system_status), **kw)
 
     def send_statustext(self, text, severity=3):
         self.send(self.mav.statustext_encode(severity, text.encode()))
@@ -110,12 +112,16 @@ class FakeAutopilot:
     def send_attitude(self, roll, pitch, yaw, boot_ms=None):
         self.send(self.mav.attitude_encode(self.boot_ms() if boot_ms is None else boot_ms, roll, pitch, yaw, 0, 0, 0))
 
-    def send_position(self, north, east, down, boot_ms=None):
+    def send_position(self, north, east, down, boot_ms=None, vz=0.0):
         self.send(self.mav.local_position_ned_encode(self.boot_ms() if boot_ms is None else boot_ms,
-                                                     north, east, down, 0, 0, 0))
+                                                     north, east, down, 0, 0, vz))
 
-    def send_altitude(self, relative_alt_m):
-        self.send(self.mav.global_position_int_encode(self.boot_ms(), 0, 0, 0, int(relative_alt_m * 1000), 0, 0, 0, 0))
+    def send_altitude(self, relative_alt_m, vz=0.0):
+        self.send(self.mav.global_position_int_encode(self.boot_ms(), 0, 0, 0, int(relative_alt_m * 1000), 0, 0,
+                                                      int(round(vz * 100)), 0))
+
+    def send_mission_current(self, seq, state):
+        self.send(self.mav.mission_current_encode(seq, 0, state))
 
     def send_distance(self, current_cm, orientation=mavlink.MAV_SENSOR_ROTATION_PITCH_270, min_cm=20, max_cm=1200):
         self.send(self.mav.distance_sensor_encode(self.boot_ms(), min_cm, max_cm, current_cm,
@@ -151,8 +157,10 @@ class FakeAutopilot:
             if self.heartbeats:
                 self.heartbeat()
                 position = self.position
+                vz = self.vz
+                if position is not None or vz is not None:
+                    self.send_position(*(position or (0.0, 0.0, 0.0)), vz=vz or 0.0)
                 if position is not None:
-                    self.send_position(*position)
                     self.send_attitude(*self.attitude)
 
     # -- receiving --

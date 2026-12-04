@@ -54,6 +54,7 @@ class ModeTest(FcCase):
 
     def test_unreported_mode_change_does_not_suspend_loss_detection(self):
         self.start(mode=LOITER)
+        self.ap.armed = True
         self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.ap.apply_modes = False
@@ -74,6 +75,13 @@ class ModeTest(FcCase):
 
 
 class PilotOverrideTest(FcCase):
+    def start(self, **kw):
+        # mode changes by someone else count only while armed
+        fc = super().start(**kw)
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: fc.state.armed))
+        return fc
+
     def other_change(self, mode):
         self.ap.mode = mode
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == ArduPilotBackend().decode_mode(mode)))
@@ -107,7 +115,8 @@ class PilotOverrideTest(FcCase):
             with self.assertRaises(PilotOverride):
                 call()
         self.assertEqual(len(self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")), sent)
-        self.fc.arm()
+        with self.assertRaises(PilotOverride):
+            self.fc.arm()
         self.fc.land()
         self.assertFalse(self.fc.pilot_override)
 

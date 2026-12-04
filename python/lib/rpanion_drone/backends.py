@@ -27,6 +27,7 @@ class Backend:
     uses_setpoint_loop = False
     # LANDING_TARGET: tangents without a position, or a MAV_FRAME_LOCAL_NED position; no distance
     landing_target_px4 = False
+    disarm_statustext = False  # STATUSTEXT "Disarmed by <reason>"
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         raise NotImplementedError
@@ -103,6 +104,7 @@ class PX4Backend(Backend):
     name = "PX4"
     uses_setpoint_loop = True
     landing_target_px4 = True
+    disarm_statustext = True
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         main = (custom_mode >> 16) & 0xFF

@@ -135,6 +135,7 @@ class OffboardTest(FcCase):
 
     def test_stop_on_mode_change_by_someone_else(self):
         self.external()
+        self.ap.armed = True
         self.ap.mode = LOITER
         self.ap.heartbeat()
         changed = time.monotonic()
@@ -217,6 +218,7 @@ class OffboardTest(FcCase):
 
     def test_motion_in_offboard_set_elsewhere_starts_the_stream(self):
         self.px4(mode=OFFBOARD)
+        self.ap.armed = True
         self.fc.goto_local(1.0, 1.0, -1.0, 0.0)
         self.target(1.0, 1.0, -1.0, 0.0)
         self.ap.mode = LOITER
