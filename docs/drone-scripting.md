@@ -85,7 +85,7 @@ Precision landing is active from `land(precision=True)` or `rtl(precision=True)`
 
 Require `EXTERNAL`, otherwise `FcError(WRONG_MODE)`; `PilotOverride` while `pilot_override` is `True`. Yaw is always sent, so the drone does not turn towards the target.
 
-On PX4 `EXTERNAL` is OFFBOARD. `set_mode(EXTERNAL)` starts a thread that sends `SET_POSITION_TARGET_LOCAL_NED` at 10 Hz, first with the current position and heading. On the ground, disarmed or with `state.landed` `True`, the first target is 2 m below the current position: PX4 starts a takeoff when the target is above its position estimate, and the estimate drifts on the ground. The motors stay idle until `takeoff`, and PX4 disarms after `COM_DISARM_PRFLT` without one. The motion commands only replace the target. The stream stops when the mode is not `EXTERNAL`, when `pilot_override` becomes `True`, when no autopilot heartbeat arrives for 2 s, on `land`, `rtl`, any other `set_mode` and `close()`. After a link loss of 2 s or more PX4 stays in its failsafe mode; a motion command or `set_mode(EXTERNAL)` starts the stream again. Apart from it, the facade transmits without a call from the script only the switch to `AUTO.PRECLAND` at a mission `Land(precision=True)` item and, on ArduPilot, the `EXTENDED_SYS_STATE` interval request. `move` is computed from the pose at the call.
+On PX4 `EXTERNAL` is OFFBOARD. `set_mode(EXTERNAL)` starts a thread that sends `SET_POSITION_TARGET_LOCAL_NED` at 10 Hz, first with the current position and heading. On the ground, disarmed or with `state.landed` `True`, the first target is 2 m below the current position: PX4 starts a takeoff when the target is above its position estimate, and the estimate drifts on the ground. The motors stay idle until `takeoff`, and PX4 disarms after `COM_DISARM_PRFLT` without one. The motion commands only replace the target. The stream stops when the mode is not `EXTERNAL`, when `pilot_override` becomes `True`, when no autopilot heartbeat arrives for 3 s, two missed PX4 heartbeats, on `land`, `rtl`, any other `set_mode` and `close()`. After a link loss of 3 s or more PX4 stays in its failsafe mode; a motion command or `set_mode(EXTERNAL)` starts the stream again. Apart from it, the facade transmits without a call from the script only the switch to `AUTO.PRECLAND` at a mission `Land(precision=True)` item and, on ArduPilot, the `EXTENDED_SYS_STATE` interval request. `move` is computed from the pose at the call.
 
 | Member | Description |
 |---|---|
@@ -119,10 +119,11 @@ Limitations:
 
 - ArduCopter motor emergency stop is reported only when the autopilot disarms, `DISARM_DELAY`/2 seconds later, and never with `DISARM_DELAY` = 0. During a landing the script ordered it is not reported, because the drone is on the ground and still when it disarms.
 - A kill or disarm just above the ground during a landing the script ordered can read as the end of the landing.
+- On PX4 a pilot mode change in the last heartbeat period, up to 1 s, before the facade's switch to `AUTO.PRECLAND` at a mission `Land(precision=True)` item can be replaced by that switch. The facade does not send the switch again once a heartbeat shows another mode.
 - A pilot who selects the mode the drone is already in is not detected. With ArduCopter an RC mode switch acts only when its position changes.
 - After a mission ends, a switch from `AUTO` to `LOITER` is not reported on either autopilot.
 - Detection takes up to 1 s, the heartbeat period. A disarm at the end of a landing the script ordered is decided 0.5 s after the disarmed heartbeat, at once when PX4 sent `Disarmed by` text. `arm()` and mode commands wait for that decision.
-- After a link loss shorter than 2 s PX4 may have run a failsafe and returned to `EXTERNAL`; `pilot_override` stays `False`. After a longer loss the setpoint stream has stopped and PX4 stays in its failsafe mode; when the link returns the heartbeat shows that mode and `pilot_override` becomes `True`.
+- After a link loss shorter than 3 s PX4 may have run a failsafe and returned to `EXTERNAL`; `pilot_override` stays `False`. After a longer loss the setpoint stream has stopped and PX4 stays in its failsafe mode; when the link returns the heartbeat shows that mode and `pilot_override` becomes `True`.
 - A link loss during the descent of a landing the script ordered makes the normal end of that landing count as an override, because the last speed received before the loss is the descent speed.
 - An unordered disarm on the ground counts as an override, also the autopilot's automatic disarm after arming without takeoff: ArduCopter after 10 s in GUIDED, PX4 after `COM_DISARM_PRFLT`.
 
@@ -153,10 +154,10 @@ The facade reads these parameters, once per connection, and never sets them. `Fc
 
 | Call | ArduPilot | PX4 |
 |---|---|---|
-| `land(precision=True)`, `rtl(precision=True)`, `upload_mission` with `Land(precision=True)` | `PLND_ENABLED = 1`, `PLND_TYPE = 1` | none |
+| `land(precision=True)`, `rtl(precision=True)`, `upload_mission` with `Land(precision=True)` | `PLND_ENABLED = 1`, `PLND_TYPE = 1` | `VTE_EN = 0` when the parameter exists |
 | `rtl()`, `rtl(precision=True)` | none | `RTL_PLD_MD = 0`; other values make PX4 land with precision at the end of every RTL |
 
-PX4 builds that include `vision_target_estimator`, for example the PX4 SITL build, need `VTE_EN = 0`; the facade does not read it. With `VTE_EN = 1` that module publishes its own target position, also from the mission land position, and in SITL the drone landed 1.2 to 10.6 m from the target. Default PX4 builds for flight controller boards do not include it.
+`VTE_EN` exists on PX4 builds that include `vision_target_estimator`, for example the PX4 SITL build. With `VTE_EN = 1` that module publishes its own target position, also from the mission land position, and in SITL the drone landed 1.2 to 10.6 m from the target. Default PX4 builds for flight controller boards do not include it; PX4 then answers the read with `PARAM_ERROR` and the facade goes on.
 
 Recommended on PX4: `PLD_MAX_SRCH = 0`. The drone then lands without climbing to search after losing the target, as ArduPilot does with `PLND_STRICT = 0`. For a target that is never seen, see [Target lost during precision landing](#target-lost-during-precision-landing).
 
@@ -217,7 +218,7 @@ ArduPilot takes lat, lon and alt 0 as the current position and altitude. PX4 tak
 `Land(precision=True)`:
 
 - ArduPilot: the item has `PRECISION_LAND_MODE` opportunistic. The autopilot flies to the land position and lands on the target.
-- PX4: the item is a plain landing. When the drone is in `AUTO`, the item is current and the drone is less than 2 m horizontally from the land position, the facade switches to `AUTO.PRECLAND`, the same mode as `land(precision=True)`. `state.mode` is then `LAND`. The target must be in view from there. A mode command of the script and a pilot override before the switch cancel it.
+- PX4: the item is a plain landing. When the drone is in `AUTO`, the autopilot reports the mission active with this item current and the drone is less than 2 m horizontally from the land position, the facade switches to `AUTO.PRECLAND`, the same mode as `land(precision=True)`. `state.mode` is then `LAND`. The target must be in view from there. A mode command of the script and a pilot override before the switch cancel it.
 
 ## d.camera
 
@@ -273,7 +274,7 @@ ArduPilot takes lat, lon and alt 0 as the current position and altitude. PX4 tak
 | Situation | ArduPilot | PX4 |
 |---|---|---|
 | Script dies in `EXTERNAL` | hovers at the last target | failsafe after `COM_OF_LOSS_T` |
-| Link loss of 2 s or more in `EXTERNAL` | stays in GUIDED at the last target; `pilot_override` stays `False` | failsafe after `COM_OF_LOSS_T`, the setpoint stream stops; `pilot_override` is `True` when the link returns |
+| Link loss of 3 s or more in `EXTERNAL` | stays in GUIDED at the last target; `pilot_override` stays `False` | failsafe after `COM_OF_LOSS_T`, the setpoint stream stops; `pilot_override` is `True` when the link returns |
 | Target lost during precision landing | `PLND_*` | `PLD_*` |
 | `landing_target` without `height` and without a rangefinder | distance from altitude | `FcError(NO_RANGEFINDER)` |
 | `landing_target` message | angles and distance | target position in `MAV_FRAME_LOCAL_NED` |

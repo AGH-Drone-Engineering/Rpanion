@@ -27,6 +27,8 @@ log = logging.getLogger("rpanion_drone.fc")
 _NS = 1_000_000_000
 
 CONNECTION_TIMEOUT_S = 2.0
+# PX4 heartbeat 1 Hz: two missed heartbeats stop the OFFBOARD setpoint stream
+SETPOINT_LINK_TIMEOUT_S = 3.0
 HISTORY_NS = 5 * _NS
 CLOCK_WINDOW_NS = 5 * _NS
 # a smaller step back is reordering between messages, not a reboot
@@ -38,6 +40,7 @@ MSG_ID_EXTENDED_SYS_STATE = 245
 LANDED_INTERVAL_US = 200_000
 MISSION_STATE_NO_MISSION = 1
 MISSION_STATE_NOT_STARTED = 2
+MISSION_STATE_ACTIVE = 3
 MISSION_STATE_COMPLETE = 5
 MAV_STATE_FLIGHT_TERMINATION = 8
 
@@ -265,7 +268,7 @@ class FlightController:
 
         self._landed_interval_requested = False
         self._closed = False
-        self._setpoints = SetpointLoop(self._send_setpoint, alive=self._heard)
+        self._setpoints = SetpointLoop(self._send_setpoint, alive=lambda: self._heard(SETPOINT_LINK_TIMEOUT_S))
         self._link = Link(url, lock_path, self._on_message)
 
     def close(self) -> None:
@@ -492,10 +495,10 @@ class FlightController:
 
     # -- state --
 
-    def _heard(self) -> bool:
-        """Heartbeat within CONNECTION_TIMEOUT_S; without the lock, for the setpoint thread."""
+    def _heard(self, timeout_s: float = CONNECTION_TIMEOUT_S) -> bool:
+        """Heartbeat within timeout_s; without the lock, for the setpoint thread."""
         last = self._heartbeat_ns
-        return last is not None and time.monotonic_ns() - last < CONNECTION_TIMEOUT_S * _NS
+        return last is not None and time.monotonic_ns() - last < timeout_s * _NS
 
     def _connected_locked(self) -> bool:
         return self._heard()
@@ -581,6 +584,16 @@ class FlightController:
             self._params[name] = value
         return value
 
+    def _optional_param(self, name: str) -> Optional[float]:
+        """Parameter value, None when the autopilot reports it does not exist; read once per connection."""
+        with self._cond:
+            if name in self._params:
+                return self._params[name]
+        value = self._link.read_param(name, missing_ok=True)
+        with self._cond:
+            self._params[name] = value
+        return value
+
     def _home_ned(self) -> Tuple[float, float, float]:
         """Home in local NED from HOME_POSITION; requested once when it has not arrived."""
         with self._cond:
@@ -628,9 +641,11 @@ class FlightController:
     # -- modes and arming --
 
     def _change_mode(self, mode: FlightMode, command: int, *params: float, stream: Optional[Setpoint] = None,
-                     only_if: Optional[Callable[[], bool]] = None) -> bool:
+                     only_if: Optional[Callable[[], bool]] = None,
+                     keep_sending: Optional[Callable[[], bool]] = None) -> bool:
         """`stream`: PX4 OFFBOARD target, sent before the command (PX4 refuses OFFBOARD without setpoints).
-        `only_if`: checked under the lock before the command; False skips the command and returns False."""
+        `only_if`: checked under the lock before the command; False skips the command and returns False.
+        `keep_sending`: checked before each send of the command, see Link.command_long."""
         self._require()
         with self._mode_lock:
             with self._cond:
@@ -650,7 +665,7 @@ class FlightController:
                 self._pending_from = frozenset((self._expected, self._mode))
                 self._pending_override = False
             try:
-                self._link.command_long(command, *params)
+                self._link.command_long(command, *params, keep_sending=keep_sending)
                 with self._cond:
                     self._pending_acked = True
                     if not self._cond.wait_for(lambda: self._pending is None or self._pending_override,
@@ -698,17 +713,18 @@ class FlightController:
         self._set_mode(mode, stream=stream)
 
     def _set_mode(self, mode: FlightMode, precision: bool = False, stream: Optional[Setpoint] = None,
-                  only_if: Optional[Callable[[], bool]] = None) -> bool:
+                  only_if: Optional[Callable[[], bool]] = None,
+                  keep_sending: Optional[Callable[[], bool]] = None) -> bool:
         params = self._link.backend.set_mode_params(mode, precision)
         return self._change_mode(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *params, stream=stream,
-                                 only_if=only_if)
+                                 only_if=only_if, keep_sending=keep_sending)
 
     def land(self, precision: bool = False) -> None:
         """LAND. With `precision` landing_target() is accepted until landed, disarmed or another mode."""
         self._end_precision()
         self._require()
         if precision:
-            self._link.backend.check_precision(self._param)
+            self._link.backend.check_precision(self._param, self._optional_param)
         self._set_mode(FlightMode.LAND, precision)
         if precision:
             self._begin_precision()
@@ -726,7 +742,7 @@ class FlightController:
         if not precision:
             self._set_mode(FlightMode.RTL)
             return
-        backend.check_precision(self._param)
+        backend.check_precision(self._param, self._optional_param)
         pose = self._require_pose()
         home = self._home_ned()
         distance = math.hypot(pose.north - home[0], pose.east - home[1])
@@ -770,8 +786,10 @@ class FlightController:
 
     def _precland_item_locked(self) -> Optional[int]:
         """Index of the current Land(precision=True) item while the script's mission runs on PX4."""
+        # ACTIVE: PX4 reports the old seq with MISSION_STATE_NO_MISSION after an upload
         if (self._closed or not self._armed or self._overridden or self._pending is not None
-                or self._mode != FlightMode.AUTO or self._expected != FlightMode.AUTO or self._mission_seq is None):
+                or self._mode != FlightMode.AUTO or self._expected != FlightMode.AUTO or self._mission_seq is None
+                or self._mission_state != MISSION_STATE_ACTIVE):
             return None
         try:
             index = self._link.backend.mission_index(self._mission_seq)
@@ -797,11 +815,18 @@ class FlightController:
         try:
             with self._mode_lock:
                 if self._set_mode(FlightMode.LAND, precision=True,
-                                  only_if=lambda: self._precland_item_locked() == index):
+                                  only_if=lambda: self._precland_item_locked() == index,
+                                  keep_sending=self._precland_switch_valid):
                     log.info("mission item %d: switched to the precision landing", index)
                     self._begin_precision()
         except (FcError, OSError) as exc:
             log.warning("mission item %d: switch to the precision landing failed: %s", index, exc)
+
+    def _precland_switch_valid(self) -> bool:
+        """Before each send of the switch: no override and the last heartbeat shows AUTO or the landing."""
+        with self._cond:
+            return (not self._overridden and not self._pending_override
+                    and self._mode in (FlightMode.AUTO, FlightMode.LAND))
 
     def start_mission(self) -> None:
         """MAV_CMD_MISSION_START; ArduCopter switches to AUTO itself."""
@@ -857,7 +882,7 @@ class FlightController:
         backend = self._link.backend
         precision = frozenset(i for i, item in enumerate(items) if isinstance(item, Land) and item.precision)
         if precision:
-            backend.check_precision(self._param)
+            backend.check_precision(self._param, self._optional_param)
         landing = frozenset(i for i, item in enumerate(items) if isinstance(item, (Land, ReturnToLaunch)))
         with self._cond:
             position = None

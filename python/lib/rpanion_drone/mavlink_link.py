@@ -268,8 +268,11 @@ class Link:
         entry = self.mavlink.enums.get(enum, {}).get(value)
         return entry.name if entry is not None else str(value)
 
-    def command_long(self, command: int, *params: float) -> None:
-        """COMMAND_LONG until ACCEPTED; FcError on any other result or when no ACK comes."""
+    def command_long(self, command: int, *params: float, keep_sending: Optional[Callable[[], bool]] = None) -> None:
+        """COMMAND_LONG until ACCEPTED; FcError on any other result or when no ACK comes.
+
+        `keep_sending` is called before each send, also the first; False ends the call with FcError(REJECTED).
+        """
         ts, tc = self.target()
         p = [float(v) for v in params] + [0.0] * (7 - len(params))
         name = self._enum_name("MAV_CMD", command)
@@ -278,6 +281,9 @@ class Link:
         sent_at = time.monotonic()
         with self._subscribe(("COMMAND_ACK",)) as q:
             for confirmation in range(RETRIES + 1):
+                if keep_sending is not None and not keep_sending():
+                    raise FcError("{0}: not sent, the facade's condition for it no longer holds".format(name),
+                                  FcReason.REJECTED)
                 self.send(self.mav.command_long_encode(ts, tc, command, confirmation, *p))
                 deadline = time.monotonic() + ACK_TIMEOUT
                 while True:
@@ -303,13 +309,14 @@ class Link:
                     raise FcError("{0}: no COMMAND_ACK after IN_PROGRESS".format(name), FcReason.TIMEOUT)
         raise FcError("{0}: no COMMAND_ACK after {1} attempts".format(name, RETRIES + 1), FcReason.TIMEOUT)
 
-    def read_param(self, name: str) -> float:
-        """PARAM_VALUE for `name`; FcError(TIMEOUT) when unanswered."""
+    def read_param(self, name: str, missing_ok: bool = False) -> Optional[float]:
+        """PARAM_VALUE for `name`; FcError(TIMEOUT) when unanswered. With `missing_ok`, None when the
+        autopilot answers PARAM_ERROR DOES_NOT_EXIST (PX4)."""
         ts, tc = self.target()
         # PX4 sends integer parameters as the float with the same bit pattern
         bytewise = self.backend.name == "PX4"
         request = self.mav.param_request_read_encode(ts, tc, name.encode(), -1)
-        with self._subscribe(("PARAM_VALUE",)) as q:
+        with self._subscribe(("PARAM_VALUE", "PARAM_ERROR")) as q:
             for _ in range(RETRIES + 1):
                 self.send(request)
                 deadline = time.monotonic() + ACK_TIMEOUT
@@ -322,6 +329,11 @@ class Link:
                     except queue.Empty:
                         break
                     if reply.param_id.rstrip("\x00") != name:
+                        continue
+                    if reply.get_type() == "PARAM_ERROR":
+                        if (missing_ok and self._for_us(reply)
+                                and reply.error == self.mavlink.MAV_PARAM_ERROR_DOES_NOT_EXIST):
+                            return None
                         continue
                     value = reply.param_value
                     m = self.mavlink

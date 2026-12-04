@@ -40,6 +40,8 @@ class FakeAutopilot:
         self.apply_arm = True
         self.request_type = request_type
         self.heartbeats = True
+        self.skip_heartbeats = 0  # heartbeat ticks left out, with their telemetry
+        self.late_s = 0.0  # delay of the next heartbeat after the skipped ones
         self.apply_modes = True
         self.stale_heartbeats = 0  # heartbeats with the old mode sent after a mode change ACK
         self.results = {}  # command -> list of replies, consumed in order; ACCEPTED when empty
@@ -54,6 +56,8 @@ class FakeAutopilot:
         self.params = {}  # name -> (value, MAV_PARAM_TYPE)
         # integer parameters are sent as the float with the same bit pattern
         self.px4_bytewise = autopilot == mavlink.MAV_AUTOPILOT_PX4
+        # PX4 answers a read of an unknown parameter with PARAM_ERROR DOES_NOT_EXIST
+        self.param_errors = autopilot == mavlink.MAV_AUTOPILOT_PX4
         if autopilot == mavlink.MAV_AUTOPILOT_PX4:
             self.params["RTL_PLD_MD"] = (0, mavlink.MAV_PARAM_TYPE_INT32)
         self.home_delay = 0.0  # seconds between the ACK and HOME_POSITION
@@ -161,6 +165,9 @@ class FakeAutopilot:
     def _on_param_request_read(self, m):
         entry = self.params.get(m.param_id)
         if entry is None:
+            if self.param_errors:
+                self.send(self.mav.param_error_encode(m.get_srcSystem(), m.get_srcComponent(), m.param_id.encode(),
+                                                      -1, mavlink.MAV_PARAM_ERROR_DOES_NOT_EXIST))
             return
         value, ptype = entry
         if self.px4_bytewise and ptype <= mavlink.MAV_PARAM_TYPE_INT32:
@@ -169,6 +176,12 @@ class FakeAutopilot:
 
     def _heartbeat_loop(self):
         while not self._stop.wait(self._heartbeat_period):
+            if self.skip_heartbeats:
+                self.skip_heartbeats -= 1
+                continue
+            if self.late_s:
+                self._stop.wait(self.late_s)
+                self.late_s = 0.0
             if self.heartbeats:
                 self.heartbeat()
                 position = self.position

@@ -119,6 +119,21 @@ class DetectionTest(FcCase):
 
 
 class CommandAckTest(FcCase):
+    def test_keep_sending_is_checked_before_each_send(self):
+        self.start()
+        with self.assertRaises(FcError):
+            self.fc._link.command_long(ARM, 1, keep_sending=lambda: False)
+        self.assertEqual(self.commands(), [])
+        self.ap.results[ARM] = ["drop"] * 4
+        sends = []
+
+        def first_only():
+            sends.append(1)
+            return len(sends) == 1
+        with self.assertRaises(FcError):
+            self.fc._link.command_long(ARM, 1, keep_sending=first_only)
+        self.assertEqual(self.commands(), [(ARM, 0)])
+
     def test_accepted(self):
         self.start()
         self.fc.arm()

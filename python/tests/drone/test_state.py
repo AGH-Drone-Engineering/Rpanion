@@ -40,6 +40,15 @@ class ParamTest(FcCase):
         self.assertEqual(cm.exception.reason, FcReason.TIMEOUT)
         self.assertEqual(len(self.ap.messages("PARAM_REQUEST_READ")), 4)
 
+    def test_missing_param_on_px4(self):
+        self.start(autopilot=PX4)
+        started = time.monotonic()
+        self.assertIsNone(self.fc._link.read_param("VTE_EN", missing_ok=True))
+        self.assertLess(time.monotonic() - started, 0.15)
+        self.assertIsNone(self.fc._optional_param("VTE_EN"))
+        self.assertIsNone(self.fc._optional_param("VTE_EN"))
+        self.assertEqual(len(self.ap.messages("PARAM_REQUEST_READ")), 2)
+
     def test_param_is_cached(self):
         self.start()
         self.ap.params["A"] = (3.0, mavlink.MAV_PARAM_TYPE_REAL32)

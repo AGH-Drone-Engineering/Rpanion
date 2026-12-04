@@ -282,21 +282,36 @@ class LinkLossTest(OffboardCase):
         self.ap.heartbeats = True
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.connected))
 
-    def test_stream_stops_two_seconds_after_the_last_heartbeat(self):
+    def test_stream_stops_three_seconds_after_the_last_heartbeat(self):
         self.external()
         self.ap.heartbeats = False
         lost = time.monotonic()
-        time.sleep(fc_module.CONNECTION_TIMEOUT_S - 0.4)
+        time.sleep(fc_module.SETPOINT_LINK_TIMEOUT_S - 0.4)
         self.assertEqual(len(loop_threads()), 1)
         self.assertTrue(self.ap.wait_for(lambda: loop_threads() == [], 1.0))
         with self.ap.lock:
             last = self.ap.setpoint_times[-1]
-        self.assertLess(last - lost, fc_module.CONNECTION_TIMEOUT_S + 0.2)
+        self.assertLess(last - lost, fc_module.SETPOINT_LINK_TIMEOUT_S + 0.2)
         self.assert_silent()
+
+    def test_one_missed_1hz_heartbeat_keeps_the_stream(self):
+        # PX4 sends its heartbeat at 1 Hz: one lost packet and 0.5 s of link jitter make a 2.5 s gap
+        self.start(autopilot=PX4, mode=POSCTL, heartbeat_period=1.0)
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
+        self.pose(1.0, 2.0, -3.0)
+        self.fc.set_mode(FlightMode.EXTERNAL)
+        time.sleep(0.5)
+        self.ap.late_s = 0.5
+        self.ap.skip_heartbeats = 1
+        time.sleep(3.5)
+        self.assertEqual(len(loop_threads()), 1)
+        sent = len(self.setpoints())
+        self.assertTrue(self.ap.wait_for(lambda: len(self.setpoints()) >= sent + 3, 1.0))
 
     def test_px4_failsafe_mode_after_reconnect_is_an_override(self):
         self.external()
-        self.gap(fc_module.CONNECTION_TIMEOUT_S + 0.5, mode=4 << 16 | 5 << 24)  # AUTO.RTL
+        self.gap(fc_module.SETPOINT_LINK_TIMEOUT_S + 0.5, mode=4 << 16 | 5 << 24)  # AUTO.RTL
         self.assertTrue(self.ap.wait_for(lambda: self.fc.pilot_override))
         with self.assertRaises(FcError):
             self.fc.goto_local(0.0, 0.0, -3.0, 0.0)
@@ -304,7 +319,7 @@ class LinkLossTest(OffboardCase):
 
     def test_reconnect_in_offboard_needs_a_new_command(self):
         self.external()
-        self.gap(fc_module.CONNECTION_TIMEOUT_S + 0.5)
+        self.gap(fc_module.SETPOINT_LINK_TIMEOUT_S + 0.5)
         self.assertFalse(self.fc.pilot_override)
         self.assert_silent()
         self.fc.set_mode(FlightMode.EXTERNAL)
@@ -312,7 +327,7 @@ class LinkLossTest(OffboardCase):
 
     def test_short_gap_keeps_the_stream(self):
         self.external()
-        self.gap(1.0)
+        self.gap(2.3)
         self.assertEqual(len(loop_threads()), 1)
         sent = len(self.setpoints())
         self.assertTrue(self.ap.wait_for(lambda: len(self.setpoints()) >= sent + 3, 1.0))

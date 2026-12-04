@@ -11,7 +11,7 @@ from pymavlink.dialects.v20 import ardupilotmega as mavlink
 from rpanion_drone import FcError, FcReason, FlightMode, Land, PilotOverride, Takeoff, Waypoint
 from rpanion_drone import fc as fc_module
 
-from .fake_autopilot import FcCase, in_progress
+from .fake_autopilot import DROP, FcCase, in_progress
 
 ARDU = mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
 PX4 = mavlink.MAV_AUTOPILOT_PX4
@@ -100,12 +100,48 @@ class LandTest(LandingCase):
                 self.fc.close()
                 self.ap.close()
 
-    def test_land_precision_reads_no_parameters_on_px4(self):
-        # LOCAL_NED target positions need no landing target estimator
+    def test_land_precision_on_px4_without_vte_en(self):
+        # LOCAL_NED target positions need no landing target estimator; VTE_EN is absent on board builds
         self.begin(PX4, configured=False)
+        started = time.monotonic()
         self.fc.land(precision=True)
-        self.assertEqual(self.mode_commands(), [PRECLAND_PARAMS[PX4]])
-        self.assertEqual(self.ap.messages("PARAM_REQUEST_READ"), [])
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.fc.land(precision=True)
+        self.assertEqual(self.mode_commands(), [PRECLAND_PARAMS[PX4]] * 2)
+        self.assertEqual([m.param_id for m in self.ap.messages("PARAM_REQUEST_READ")], ["VTE_EN"])
+
+    def test_px4_vte_en(self):
+        # vision_target_estimator publishes its own landing_target_pose
+        for value in (0, 1):
+            with self.subTest(VTE_EN=value):
+                self.begin(PX4, configured=False)
+                self.ap.params["VTE_EN"] = (value, mavlink.MAV_PARAM_TYPE_INT32)
+                self.ap.armed = True
+                self.ap.home = (0.0, 0.0, 0.0)
+                self.stream_pose(10.0, 0.0, -10.0)
+                self.ap.global_position = (47.0, 19.0)
+                self.assertTrue(self.ap.wait_for(lambda: self.fc.gps is not None and self.fc.state.armed))
+                calls = (lambda: self.fc.land(precision=True), lambda: self.fc.rtl(precision=True),
+                         lambda: self.fc.upload_mission([Waypoint(47.0, 19.0, 5.0), Land(precision=True)]))
+                if value:
+                    for call in calls:
+                        err = self.error(call)
+                        self.assertEqual((err.reason, err.detail),
+                                         (FcReason.NOT_CONFIGURED, "VTE_EN=1, needs VTE_EN=0"))
+                    self.assertEqual(self.mode_commands(), [])
+                    self.assertEqual(self.ap.messages("MISSION_COUNT"), [])
+                else:
+                    self.fc.land(precision=True)
+                    self.assertEqual(self.mode_commands(), [PRECLAND_PARAMS[PX4]])
+                self.assertEqual([m.param_id for m in self.ap.messages("PARAM_REQUEST_READ")].count("VTE_EN"), 1)
+                self.fc.close()
+                self.ap.close()
+
+    def test_px4_vte_en_unanswered(self):
+        self.begin(PX4, configured=False)
+        self.ap.param_errors = False
+        self.assertEqual(self.error(lambda: self.fc.land(precision=True)).reason, FcReason.TIMEOUT)
+        self.assertEqual(self.mode_commands(), [])
 
     def test_set_mode_land_is_a_plain_land(self):
         for autopilot in self.each():
@@ -399,6 +435,28 @@ class MissionPrecisionSwitchTest(LandingCase):
         self.north_of_land(0.0)
         self.assertEqual(self.switched(), [])
 
+    def test_pilot_mode_during_the_switch_stops_the_resends(self):
+        self.mission()
+        self.ap.results[mavlink.MAV_CMD_DO_SET_MODE] = [DROP] * 4
+        self.ap.global_position = self.LAND_AT
+        self.assertTrue(self.ap.wait_for(lambda: len(self.switched()) == 1))
+        self.ap.mode = 3 << 16  # POSCTL
+        time.sleep(2.5)
+        self.assertEqual(self.switched(), [PRECLAND_PARAMS[PX4]])
+        self.assertTrue(self.fc.pilot_override)
+        self.assertEqual(self.fc.state.mode, FlightMode.POSITION)
+
+    def test_switch_needs_an_active_mission(self):
+        # PX4 reports the old seq with MISSION_STATE_NO_MISSION after an upload
+        self.mission()
+        self.ap.send_mission_current(2, 1)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc._mission_state == 1))
+        self.north_of_land(0.0)
+        self.assertEqual(self.switched(), [])
+        self.ap.send_mission_current(2, 3)
+        self.north_of_land(0.1)
+        self.assertTrue(self.ap.wait_for(lambda: self.switched() == [PRECLAND_PARAMS[PX4]]))
+
     def test_script_mode_command_wins(self):
         # a set_mode() during the switch runs after it and keeps its mode
         self.mission()
@@ -612,8 +670,9 @@ class Px4LandingTargetTest(LandingCase):
 
     def test_px4_height_reads_no_parameters(self):
         self.stream_pose(1.0, 2.0, -10.0)
+        reads = len(self.ap.messages("PARAM_REQUEST_READ"))
         self.fc.landing_target(0.0, 0.0, height=10.0)
-        self.assertEqual(self.ap.messages("PARAM_REQUEST_READ"), [])
+        self.assertEqual(len(self.ap.messages("PARAM_REQUEST_READ")), reads)
 
     def test_px4_height_needs_position(self):
         self.ap.send_attitude(0.0, 0.0, 0.0)

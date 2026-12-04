@@ -14,6 +14,8 @@ MAV_AUTOPILOT_PX4 = 12
 _CUSTOM_MODE_ENABLED = 1  # MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
 
 ParamReader = Callable[[str], float]
+# None when the autopilot reports the parameter does not exist
+OptionalParamReader = Callable[[str], Optional[float]]
 
 
 def _require_param(param: ParamReader, name: str, needed: float, purpose: str) -> None:
@@ -50,7 +52,7 @@ class Backend:
         """Fields to upload; `position`: current (lat, lon) or None."""
         return [item._fields() for item in items]
 
-    def check_precision(self, param: ParamReader) -> None:
+    def check_precision(self, param: ParamReader, optional: OptionalParamReader) -> None:
         """FcError(NOT_CONFIGURED) when the autopilot would not use LANDING_TARGET."""
         raise NotImplementedError
 
@@ -91,7 +93,7 @@ class ArduPilotBackend(Backend):
     def mission_index(self, seq: int) -> Optional[int]:
         return seq - 1 if seq >= 1 else None
 
-    def check_precision(self, param: ParamReader) -> None:
+    def check_precision(self, param: ParamReader, optional: OptionalParamReader) -> None:
         _require_param(param, "PLND_ENABLED", 1, "precision landing")
         # 1: MAVLink LANDING_TARGET
         _require_param(param, "PLND_TYPE", 1, "precision landing")
@@ -164,8 +166,13 @@ class PX4Backend(Backend):
             previous = None if command == MAV_CMD_NAV_RETURN_TO_LAUNCH else (lat, lon, alt)
         return out
 
-    def check_precision(self, param: ParamReader) -> None:
-        pass  # LOCAL_NED positions need no landing target estimator
+    def check_precision(self, param: ParamReader, optional: OptionalParamReader) -> None:
+        # LOCAL_NED positions need no landing target estimator; vision_target_estimator publishes its own
+        # landing_target_pose, also from the mission land position
+        value = optional("VTE_EN")
+        if value is not None and value != 0:
+            raise FcError("precision landing needs VTE_EN=0, the autopilot has {0:g}".format(value),
+                          FcReason.NOT_CONFIGURED, "VTE_EN={0:g}, needs VTE_EN=0".format(value))
 
     def check_rtl(self, param: ParamReader) -> None:
         # other values make PX4 land with precision at the end of every RTL
