@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Dict, FrozenSet, Optional, Tuple
@@ -10,6 +11,14 @@ from typing import Any, ClassVar, Dict, FrozenSet, Optional, Tuple
 import numpy as np
 
 _NS = 1_000_000_000
+
+
+def finite(name: str, value) -> float:
+    """float(value); ValueError for NaN and infinity."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("{0} must be a finite number, got {1}".format(name, number))
+    return number
 
 
 @dataclass(frozen=True)

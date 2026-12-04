@@ -230,6 +230,34 @@ class OffboardTest(OffboardCase):
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.assertEqual(len(loop_threads()), 1)
 
+    def test_set_mode_external_in_external_keeps_the_target(self):
+        # ArduCopter ignores a switch into the current mode and keeps flying to its target
+        self.external()
+        self.fc.goto_local(5.0, 5.0, -5.0, 0.0)
+        self.target(5.0, 5.0, -5.0, 0.0)
+        self.pose(9.0, 9.0, -9.0, 0.0)
+        sent = len(self.setpoints())
+        self.fc.set_mode(FlightMode.EXTERNAL)
+        time.sleep(0.3)
+        later = self.setpoints()[sent:]
+        self.assertGreaterEqual(len(later), 2)
+        self.assertEqual({(sp.x, sp.y, sp.z, sp.yaw) for sp in later}, {(5.0, 5.0, -5.0, 0.0)})
+
+    def test_set_mode_external_in_external_on_the_ground(self):
+        self.px4()
+        self.ap.landed_state = mavlink.MAV_LANDED_STATE_IN_AIR
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.landed is False))
+        self.pose(1.0, 2.0, -3.0)
+        self.fc.set_mode(FlightMode.EXTERNAL)
+        self.fc.goto_local(1.0, 2.0, 0.5, 0.0)
+        self.target(1.0, 2.0, 0.5, 0.0)
+        self.ap.landed_state = mavlink.MAV_LANDED_STATE_ON_GROUND
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.landed is True))
+        self.pose(1.0, 2.0, 0.0)
+        self.fc.set_mode(FlightMode.EXTERNAL)
+        self.target(1.0, 2.0, fc_module.GROUND_SETPOINT_BELOW_M, 0.0)
+
     def test_target_kept_when_telemetry_stops(self):
         self.px4()
         stop = threading.Event()
@@ -241,6 +269,8 @@ class OffboardTest(OffboardCase):
         feeder.start()
         self.addCleanup(feeder.join)
         self.addCleanup(stop.set)
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.pose(1.0, 2.0, -3.0)
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.fc.goto_local(4.0, 5.0, -6.0, 0.0)
@@ -255,6 +285,7 @@ class OffboardTest(OffboardCase):
     def test_motion_in_offboard_set_elsewhere_starts_the_stream(self):
         self.px4(mode=OFFBOARD)
         self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.fc.goto_local(1.0, 1.0, -1.0, 0.0)
         self.target(1.0, 1.0, -1.0, 0.0)
         self.ap.mode = LOITER
@@ -263,6 +294,8 @@ class OffboardTest(OffboardCase):
 
     def test_ardupilot_has_no_stream(self):
         self.start(mode=5)
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.fc.goto_local(1.0, 2.0, -3.0, 0.0)
@@ -286,12 +319,12 @@ class LinkLossTest(OffboardCase):
         self.external()
         self.ap.heartbeats = False
         lost = time.monotonic()
-        time.sleep(fc_module.SETPOINT_LINK_TIMEOUT_S - 0.4)
+        time.sleep(fc_module.CONNECTION_TIMEOUT_S - 0.4)
         self.assertEqual(len(loop_threads()), 1)
         self.assertTrue(self.ap.wait_for(lambda: loop_threads() == [], 1.0))
         with self.ap.lock:
             last = self.ap.setpoint_times[-1]
-        self.assertLess(last - lost, fc_module.SETPOINT_LINK_TIMEOUT_S + 0.2)
+        self.assertLess(last - lost, fc_module.CONNECTION_TIMEOUT_S + 0.2)
         self.assert_silent()
 
     def test_one_missed_1hz_heartbeat_keeps_the_stream(self):
@@ -311,7 +344,7 @@ class LinkLossTest(OffboardCase):
 
     def test_px4_failsafe_mode_after_reconnect_is_an_override(self):
         self.external()
-        self.gap(fc_module.SETPOINT_LINK_TIMEOUT_S + 0.5, mode=4 << 16 | 5 << 24)  # AUTO.RTL
+        self.gap(fc_module.CONNECTION_TIMEOUT_S + 0.5, mode=4 << 16 | 5 << 24)  # AUTO.RTL
         self.assertTrue(self.ap.wait_for(lambda: self.fc.pilot_override))
         with self.assertRaises(FcError):
             self.fc.goto_local(0.0, 0.0, -3.0, 0.0)
@@ -319,7 +352,7 @@ class LinkLossTest(OffboardCase):
 
     def test_reconnect_in_offboard_needs_a_new_command(self):
         self.external()
-        self.gap(fc_module.SETPOINT_LINK_TIMEOUT_S + 0.5)
+        self.gap(fc_module.CONNECTION_TIMEOUT_S + 0.5)
         self.assertFalse(self.fc.pilot_override)
         self.assert_silent()
         self.fc.set_mode(FlightMode.EXTERNAL)

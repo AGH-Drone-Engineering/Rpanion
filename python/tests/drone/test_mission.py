@@ -5,7 +5,7 @@ import unittest
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
-from rpanion_drone import FcError, FcReason, Land, LoiterTime, ReturnToLaunch, Takeoff, Waypoint
+from rpanion_drone import FcError, FcReason, FlightMode, Land, LoiterTime, ReturnToLaunch, Takeoff, Waypoint
 
 from .fake_autopilot import FcCase
 
@@ -14,6 +14,8 @@ ARDU, PX4 = mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, mavlink.MAV_AUTOPILOT_PX4
 TAKEOFF, WAYPOINT, LOITER_TIME, LAND = (mavlink.MAV_CMD_NAV_TAKEOFF, mavlink.MAV_CMD_NAV_WAYPOINT,
                                         mavlink.MAV_CMD_NAV_LOITER_TIME, mavlink.MAV_CMD_NAV_LAND)
 HERE = (47.0, 19.0)
+AUTO = {ARDU: 3, PX4: 4 << 16 | 4 << 24}
+LOITER = {ARDU: 5, PX4: 4 << 16 | 3 << 24}
 
 
 class UploadTest(FcCase):
@@ -241,8 +243,8 @@ class ProgressTest(FcCase):
     def current(self, seq, state=0):
         self.ap.send(self.ap.mav.mission_current_encode(seq, 6, state))
 
-    def start(self, **kw):
-        super().start(**kw)
+    def start(self, autopilot=ARDU, **kw):
+        super().start(autopilot=autopilot, mode=AUTO[autopilot], **kw)
         self.ap.global_position = HERE
         self.ap.armed = True
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.gps is not None))
@@ -283,6 +285,43 @@ class ProgressTest(FcCase):
                 self.ap.armed = False
                 self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed is False))
                 self.assertIsNone(self.fc.mission_progress)
+                self.fc.close()
+                self.ap.close()
+
+    def test_none_outside_auto(self):
+        # PX4 keeps reporting the last item of a finished mission in later flights
+        for autopilot in (ARDU, PX4):
+            with self.subTest(autopilot=autopilot):
+                self.start(autopilot=autopilot)
+                self.fc.upload_mission(ITEMS)
+                self.current(3, state=3)
+                self.assertTrue(self.ap.wait_for(lambda: self.fc.mission_progress is not None))
+                for mode in (LOITER[autopilot], 4 if autopilot == ARDU else 6 << 16):
+                    self.ap.mode = mode
+                    self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode != FlightMode.AUTO))
+                    self.assertIsNone(self.fc.mission_progress)
+                self.ap.mode = AUTO[autopilot]
+                self.assertTrue(self.ap.wait_for(lambda: self.fc.mission_progress is not None))
+                self.fc.close()
+                self.ap.close()
+
+    def test_none_while_landed(self):
+        # ArduCopter resets the mission at touchdown, before the disarm
+        for autopilot in (ARDU, PX4):
+            with self.subTest(autopilot=autopilot):
+                self.start(autopilot=autopilot)
+                self.fc.upload_mission(ITEMS)
+                self.ap.landed_state = mavlink.MAV_LANDED_STATE_ON_GROUND
+                self.current(1, state=3)
+                self.assertTrue(self.ap.wait_for(lambda: self.fc.state.landed is True and self.fc._mission_seq == 1))
+                self.assertIsNone(self.fc.mission_progress)
+                self.ap.landed_state = mavlink.MAV_LANDED_STATE_IN_AIR
+                self.assertTrue(self.ap.wait_for(lambda: self.fc.mission_progress is not None))
+                self.ap.landed_state = mavlink.MAV_LANDED_STATE_LANDING
+                time.sleep(0.3)
+                self.assertIsNotNone(self.fc.mission_progress)
+                self.ap.landed_state = mavlink.MAV_LANDED_STATE_ON_GROUND
+                self.assertTrue(self.ap.wait_for(lambda: self.fc.mission_progress is None))
                 self.fc.close()
                 self.ap.close()
 

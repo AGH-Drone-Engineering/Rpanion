@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -103,6 +104,17 @@ class DetectionTest(FcCase):
             self.assertEqual(self.fc.state, FcState(connected=False, armed=None, mode=None, battery=None))
             with self.assertRaisesRegex(FcError, "not connected"):
                 self.fc.arm()
+
+    def test_one_lost_1hz_heartbeat_keeps_the_connection(self):
+        # ArduCopter and PX4 send the heartbeat at 1 Hz: one lost packet and 0.5 s of jitter make a 2.5 s gap
+        self.start(heartbeat_period=1.0)
+        time.sleep(0.2)
+        self.ap.late_s = 0.5
+        self.ap.skip_heartbeats = 1
+        end = time.monotonic() + 3.5
+        while time.monotonic() < end:
+            self.assertTrue(self.fc.state.connected)
+            time.sleep(0.05)
 
     def test_telemetry_values(self):
         self.start()

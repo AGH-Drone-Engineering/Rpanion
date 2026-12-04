@@ -246,6 +246,25 @@ class RtlTest(LandingCase):
         self.assertLessEqual(time.monotonic() - started, 0.3 + fc_module.CONNECTION_TIMEOUT_S + 1.0)
         self.assertEqual(self.mode_commands(), [RTL_PARAMS[ARDU]])
 
+    def test_rtl_precision_survives_one_lost_1hz_heartbeat(self):
+        for autopilot in self.each():
+            self.begin(autopilot, heartbeat_period=1.0)
+            self.ap.home = (0.0, 0.0, 0.0)
+            self.stream_pose(10.0, 0.0, -10.0)
+
+            def flight():
+                if self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.RTL, 10.0):
+                    self.ap.late_s = 0.5
+                    self.ap.skip_heartbeats = 1
+                    time.sleep(3.0)
+                    self.ap.position = (0.5, 0.0, -10.0)
+            thread = threading.Thread(target=flight, daemon=True)
+            thread.start()
+            self.addCleanup(thread.join)
+            self.fc.rtl(precision=True)
+            self.assertEqual(self.mode_commands(), [RTL_PARAMS[autopilot], PRECLAND_PARAMS[autopilot]])
+            self.assertTrue(self.fc._precision_active())
+
     def test_rtl_precision_timeout(self):
         self.far_from_home(ARDU)
         # limit = base + per metre x 10 m
@@ -398,6 +417,21 @@ class MissionPrecisionSwitchTest(LandingCase):
         self.assertFalse(self.fc.pilot_override)
         self.assertTrue(self.fc._precision_active())
         self.assertEqual(self.fc.landing_target(0.0, 0.0, height=10.0), "given")
+
+    def test_progress_through_the_switch(self):
+        # ArduCopter stays in AUTO at the Land item until touchdown
+        self.mission()
+        self.north_of_land(fc_module.MISSION_PRECLAND_RADIUS_M - 0.5)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LAND))
+        self.assertEqual(self.fc.mission_progress, 2)
+        self.ap.landed_state = mavlink.MAV_LANDED_STATE_ON_GROUND
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.mission_progress is None))
+
+    def test_no_progress_in_a_landing_of_the_script(self):
+        self.mission()
+        self.fc.land(precision=True)
+        self.assertEqual(self.fc.state.mode, FlightMode.LAND)
+        self.assertIsNone(self.fc.mission_progress)
 
     def test_refused_switch_is_not_repeated(self):
         self.mission()

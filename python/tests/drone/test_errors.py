@@ -57,6 +57,8 @@ class ErrorReasonTest(FcCase):
 
     def test_no_attitude(self):
         self.start()
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.assertEqual(self.reason(lambda: self.fc.goto_local(1, 1, -1)), FcReason.NO_TELEMETRY)
 
     def test_pilot_override(self):
@@ -103,3 +105,83 @@ class ErrorReasonTest(FcCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+NAN, INF = float("nan"), float("inf")
+ARDU, PX4 = mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, mavlink.MAV_AUTOPILOT_PX4
+START_MODE = {ARDU: LOITER, PX4: 3 << 16}  # LOITER, POSCTL
+
+
+class InputTest(FcCase):
+    """NaN and inf are refused before anything is sent; landing_target needs a height above 0."""
+
+    def each(self):
+        for autopilot in (ARDU, PX4):
+            with self.subTest(autopilot=autopilot):
+                yield autopilot
+                self.fc.close()
+                self.ap.close()
+
+    def begin(self, autopilot):
+        self.start(autopilot=autopilot, mode=START_MODE[autopilot])
+        self.ap.configure_precision()
+        self.ap.home = (0.0, 0.0, 0.0)
+        self.ap.position = (1.0, 2.0, -10.0)
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.pose is not None))
+
+    def sent(self):
+        """LANDING_TARGET and NAV_TAKEOFF messages and the setpoints with other values than the PX4 idle stream."""
+        targets = {(m.x, m.y, m.z, m.yaw) for m in self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")}
+        takeoffs = [m for m in self.ap.messages("COMMAND_LONG") if m.command == mavlink.MAV_CMD_NAV_TAKEOFF]
+        return len(targets), len(self.ap.messages("LANDING_TARGET")), len(takeoffs)
+
+    def assert_value_errors(self, calls):
+        before = self.sent()
+        for bad in (NAN, INF, -INF):
+            for call in calls:
+                with self.assertRaises(ValueError):
+                    call(bad)
+        time.sleep(0.3)
+        self.assertEqual(self.sent(), before)
+
+    def test_motion_arguments(self):
+        for autopilot in self.each():
+            self.begin(autopilot)
+            self.fc.set_mode(FlightMode.EXTERNAL)
+            self.assert_value_errors([
+                lambda v: self.fc.goto_local(v, 0.0, -5.0, 0.0), lambda v: self.fc.goto_local(0.0, v, -5.0, 0.0),
+                lambda v: self.fc.goto_local(0.0, 0.0, v, 0.0), lambda v: self.fc.goto_local(0.0, 0.0, -5.0, v),
+                lambda v: self.fc.move(forward=v), lambda v: self.fc.move(right=v), lambda v: self.fc.move(up=v),
+                lambda v: self.fc.move(yaw=v), lambda v: self.fc.takeoff(v)])
+
+    def test_landing_target_arguments(self):
+        for autopilot in self.each():
+            self.begin(autopilot)
+            self.fc.land(precision=True)
+            self.assert_value_errors([
+                lambda v: self.fc.landing_target(v, 0.0, height=5.0), lambda v: self.fc.landing_target(0.0, v, 5.0),
+                lambda v: self.fc.landing_target(0.0, 0.0, height=v)])
+
+    def test_landing_target_height_not_above_zero(self):
+        # a negative height puts the PX4 target on the other side of the vehicle
+        for autopilot in self.each():
+            self.begin(autopilot)
+            self.ap.send_altitude(10.0)
+            self.fc.land(precision=True)
+            for height in (0.0, -0.5):
+                with self.assertRaises(FcError) as cm:
+                    self.fc.landing_target(0.1, 0.0, height=height)
+                self.assertEqual(cm.exception.reason, FcReason.TARGET_NOT_BELOW)
+            self.assertEqual(self.ap.messages("LANDING_TARGET"), [])
+
+    def test_mission_items(self):
+        from rpanion_drone import Land, LoiterTime, Takeoff, Waypoint
+        for bad in (NAN, INF, -INF):
+            for make in (lambda v: Takeoff(v), lambda v: Waypoint(v, 19.0, 10.0), lambda v: Waypoint(47.0, v, 10.0),
+                         lambda v: Waypoint(47.0, 19.0, v), lambda v: Waypoint(47.0, 19.0, 10.0, hold=v),
+                         lambda v: LoiterTime(v), lambda v: LoiterTime(5.0, v, 19.0, 10.0),
+                         lambda v: LoiterTime(5.0, 47.0, v, 10.0), lambda v: LoiterTime(5.0, 47.0, 19.0, v),
+                         lambda v: Land(v, 19.0), lambda v: Land(47.0, v)):
+                with self.assertRaises(ValueError):
+                    make(bad)

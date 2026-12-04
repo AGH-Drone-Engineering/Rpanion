@@ -13,6 +13,7 @@ from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL
 from .mission import Land, LoiterTime, MissionItem, ReturnToLaunch, Takeoff, Waypoint
 from .types import (Battery, Calibration, CalibrationError, CameraError, CameraInfo, FcError, FcReason, FcState, FlightMode,
                     GeoPoint, PilotOverride, Pose, Source, Stamp, StreamInfo, VideoMode)
+from .types import finite
 
 if TYPE_CHECKING:
     from .camera import Camera
@@ -91,6 +92,8 @@ class Drone:
         """
         from .calibration import pixel_angles
 
+        u, v = finite("u", u), finite("v", v)
+        height = None if height is None else finite("height", height)
         info = self.camera.info
         if info is None:
             raise CameraError("camera info not available yet, the producer has not been read")

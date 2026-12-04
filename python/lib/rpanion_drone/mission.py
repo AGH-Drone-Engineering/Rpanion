@@ -6,8 +6,11 @@ Latitude and longitude 0 mean the current position; on PX4 the facade fills them
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from typing import Tuple
+
+from .types import finite
 
 MAV_FRAME_GLOBAL_RELATIVE_ALT_INT = 6
 MAV_CMD_NAV_WAYPOINT = 16
@@ -30,6 +33,12 @@ def encode(mav, target_system: int, target_component: int, seq: int, fields: Fie
 
 
 class MissionItem:
+    def __post_init__(self) -> None:
+        for f in dataclasses.fields(self):
+            value = getattr(self, f.name)
+            if not isinstance(value, bool):
+                finite(f.name, value)
+
     def _fields(self) -> Fields:
         raise NotImplementedError
 

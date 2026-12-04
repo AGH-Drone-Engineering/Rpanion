@@ -20,15 +20,15 @@ from typing import Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL, Link
 from .mission import Land, ReturnToLaunch
 from .setpoints import Setpoint, SetpointLoop
-from .types import Battery, FcError, FcReason, FcState, FlightMode, GeoPoint, PilotOverride, Pose, Stamp
+from .types import Battery, FcError, FcReason, FcState, FlightMode, GeoPoint, PilotOverride, Pose, Stamp, finite
 
 log = logging.getLogger("rpanion_drone.fc")
 
 _NS = 1_000_000_000
 
-CONNECTION_TIMEOUT_S = 2.0
-# PX4 heartbeat 1 Hz: two missed heartbeats stop the OFFBOARD setpoint stream
-SETPOINT_LINK_TIMEOUT_S = 3.0
+# both autopilots send the heartbeat at 1 Hz: one lost heartbeat keeps the connection; the PX4
+# OFFBOARD setpoint stream also stops after this time
+CONNECTION_TIMEOUT_S = 3.0
 HISTORY_NS = 5 * _NS
 CLOCK_WINDOW_NS = 5 * _NS
 # a smaller step back is reordering between messages, not a reboot
@@ -209,8 +209,9 @@ class History:
 class FlightController:
     """Autopilot state, pose history and commands.
 
-    Motion commands need EXTERNAL (GUIDED). After someone else changes the flight mode, disarms
-    or kills the motors they and arm() raise PilotOverride until the script sets a mode itself.
+    Motion commands need EXTERNAL (GUIDED); goto_local and move also need the vehicle armed and in the
+    air. After someone else changes the flight mode, disarms or kills the motors they and arm() raise
+    PilotOverride until the script sets a mode itself.
     """
 
     def __init__(self, url: str = DEFAULT_URL, lock_path: str = DEFAULT_LOCK_PATH):
@@ -241,6 +242,8 @@ class FlightController:
         # PX4: Land(precision=True) index -> uploaded (lat, lon); the index switched to AUTO.PRECLAND
         self._precland_at: Dict[int, Tuple[float, float]] = {}
         self._precland_started: Optional[int] = None
+        # index reported by mission_progress after the switch to AUTO.PRECLAND
+        self._precland_progress: Optional[int] = None
         # (recv_ns, m/s down) from LOCAL_POSITION_NED and GLOBAL_POSITION_INT
         self._descent: collections.deque = collections.deque(maxlen=DESCENT_SAMPLES_MAX)
         self._disarm_text: Optional[Tuple[int, str]] = None
@@ -268,7 +271,7 @@ class FlightController:
 
         self._landed_interval_requested = False
         self._closed = False
-        self._setpoints = SetpointLoop(self._send_setpoint, alive=lambda: self._heard(SETPOINT_LINK_TIMEOUT_S))
+        self._setpoints = SetpointLoop(self._send_setpoint, alive=self._heard)
         self._link = Link(url, lock_path, self._on_message)
 
     def close(self) -> None:
@@ -389,6 +392,8 @@ class FlightController:
         if armed != was_armed:
             if not armed:
                 self._precision = False
+                # PX4 climbs towards the stream target at the next arm
+                self._ground_target_locked()
             self._armed = armed
             self._cond.notify_all()
         try:
@@ -495,10 +500,10 @@ class FlightController:
 
     # -- state --
 
-    def _heard(self, timeout_s: float = CONNECTION_TIMEOUT_S) -> bool:
-        """Heartbeat within timeout_s; without the lock, for the setpoint thread."""
+    def _heard(self) -> bool:
+        """Heartbeat within CONNECTION_TIMEOUT_S; without the lock, for the setpoint thread."""
         last = self._heartbeat_ns
-        return last is not None and time.monotonic_ns() - last < timeout_s * _NS
+        return last is not None and time.monotonic_ns() - last < CONNECTION_TIMEOUT_S * _NS
 
     def _connected_locked(self) -> bool:
         return self._heard()
@@ -553,12 +558,20 @@ class FlightController:
 
     @property
     def mission_progress(self) -> Optional[int]:
-        """Index in the uploaded item list of the current mission item; None while disarmed, before
-        MISSION_CURRENT, before the start and after the end."""
+        """Index in the uploaded item list of the current mission item in AUTO, and of the
+        Land(precision=True) item after the facade's PX4 switch to AUTO.PRECLAND; None in other modes,
+        while disarmed or on the ground, before MISSION_CURRENT, before the start and after the end."""
         with self._cond:
-            seq, state, count, armed = self._mission_seq, self._mission_state, self._mission_len, self._armed
-        if seq is None or not armed or state in (MISSION_STATE_NO_MISSION, MISSION_STATE_NOT_STARTED,
-                                                 MISSION_STATE_COMPLETE):
+            seq, state, count = self._mission_seq, self._mission_state, self._mission_len
+            armed, mode, landed = self._armed, self._mode, self._landed_locked()
+            precland = self._precland_progress if self._precision else None
+        # ArduCopter resets the mission to its first item at touchdown, before the disarm
+        if not armed or landed is True:
+            return None
+        if mode == FlightMode.LAND and precland is not None:
+            return precland
+        if seq is None or mode != FlightMode.AUTO or state in (MISSION_STATE_NO_MISSION, MISSION_STATE_NOT_STARTED,
+                                                               MISSION_STATE_COMPLETE):
             return None
         try:
             index = self._link.backend.mission_index(seq)
@@ -641,9 +654,11 @@ class FlightController:
     # -- modes and arming --
 
     def _change_mode(self, mode: FlightMode, command: int, *params: float, stream: Optional[Setpoint] = None,
-                     only_if: Optional[Callable[[], bool]] = None,
+                     keep_target: bool = False, only_if: Optional[Callable[[], bool]] = None,
                      keep_sending: Optional[Callable[[], bool]] = None) -> bool:
         """`stream`: PX4 OFFBOARD target, sent before the command (PX4 refuses OFFBOARD without setpoints).
+        `keep_target`: the stream of a confirmed EXTERNAL keeps its target instead of `stream`, as
+        ArduCopter keeps its target on a switch into the current mode.
         `only_if`: checked under the lock before the command; False skips the command and returns False.
         `keep_sending`: checked before each send of the command, see Link.command_long."""
         self._require()
@@ -654,13 +669,14 @@ class FlightController:
                 if only_if is not None and not only_if():
                     return False
                 self._precision = False
+                self._precland_progress = None
                 # a failed switch into EXTERNAL while EXTERNAL is confirmed keeps the stream and its target
                 previous = None
                 if (stream is not None and self._pending is None and self._expected == FlightMode.EXTERNAL
                         and self._mode == FlightMode.EXTERNAL and not self._overridden):
                     previous = self._setpoints.target
                 if stream is not None:
-                    self._start_stream_locked(stream)
+                    self._start_stream_locked(previous if keep_target and previous is not None else stream)
                 self._pending, self._pending_acked = mode, False
                 self._pending_from = frozenset((self._expected, self._mode))
                 self._pending_override = False
@@ -703,6 +719,7 @@ class FlightController:
         self._end_precision()
         self._require()
         stream = None
+        ground = False
         if mode == FlightMode.EXTERNAL:
             pose = self._require_pose()
             if self._link.backend.uses_setpoint_loop:
@@ -710,14 +727,14 @@ class FlightController:
                     ground = self._armed is False or self._landed_locked() is True
                 down = pose.down + GROUND_SETPOINT_BELOW_M if ground else pose.down
                 stream = Setpoint(pose.north, pose.east, down, pose.yaw)
-        self._set_mode(mode, stream=stream)
+        self._set_mode(mode, stream=stream, keep_target=not ground)
 
     def _set_mode(self, mode: FlightMode, precision: bool = False, stream: Optional[Setpoint] = None,
-                  only_if: Optional[Callable[[], bool]] = None,
+                  keep_target: bool = False, only_if: Optional[Callable[[], bool]] = None,
                   keep_sending: Optional[Callable[[], bool]] = None) -> bool:
         params = self._link.backend.set_mode_params(mode, precision)
         return self._change_mode(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *params, stream=stream,
-                                 only_if=only_if, keep_sending=keep_sending)
+                                 keep_target=keep_target, only_if=only_if, keep_sending=keep_sending)
 
     def land(self, precision: bool = False) -> None:
         """LAND. With `precision` landing_target() is accepted until landed, disarmed or another mode."""
@@ -772,6 +789,7 @@ class FlightController:
     def _end_precision(self) -> None:
         with self._cond:
             self._precision = False
+            self._precland_progress = None
 
     def _begin_precision(self) -> None:
         with self._cond:
@@ -818,7 +836,9 @@ class FlightController:
                                   only_if=lambda: self._precland_item_locked() == index,
                                   keep_sending=self._precland_switch_valid):
                     log.info("mission item %d: switched to the precision landing", index)
-                    self._begin_precision()
+                    with self._cond:
+                        self._precision = not self._overridden
+                        self._precland_progress = index
         except (FcError, OSError) as exc:
             log.warning("mission item %d: switch to the precision landing failed: %s", index, exc)
 
@@ -900,6 +920,7 @@ class FlightController:
             self._precision_items = precision
             self._landing_items = landing
             self._precland_started = None
+            self._precland_progress = None
             if backend.mission_precland_switch:
                 self._precland_at = {i: (fields[i][5], fields[i][6]) for i in precision}
 
@@ -907,6 +928,7 @@ class FlightController:
 
     def takeoff(self, alt: float) -> None:
         """Climb to `alt` metres above home."""
+        alt = finite("alt", alt)
         self._require_external()
         self._require_armed()
         if self.state.landed is False:
@@ -914,14 +936,15 @@ class FlightController:
         if not self._link.backend.uses_setpoint_loop:
             self._link.command_long(self._link.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt)
             return
-        alt = float(alt)
         pose = self._require_pose()
         home_down = self._home_ned()[2]
-        self._stream(Setpoint(pose.north, pose.east, home_down - alt, pose.yaw))
+        self._stream(Setpoint(pose.north, pose.east, home_down - alt, pose.yaw), takeoff=True)
 
     def goto_local(self, north: float, east: float, down: float, yaw: Optional[float] = None) -> None:
         """Position target in local NED (metres); yaw in radians from north, None keeps the current heading."""
-        self._require_external()
+        north, east, down = finite("north", north), finite("east", east), finite("down", down)
+        yaw = None if yaw is None else finite("yaw", yaw)
+        self._require_airborne()
         if yaw is None:
             with self._cond:
                 attitude = self._attitudes.last()
@@ -929,17 +952,18 @@ class FlightController:
                 raise FcError("no ATTITUDE received yet, pass yaw", FcReason.NO_TELEMETRY)
             yaw = quat_to_euler(attitude[1])[2]
         if self._link.backend.uses_setpoint_loop:
-            self._stream(Setpoint(float(north), float(east), float(down), float(yaw)))
+            self._stream(Setpoint(north, east, down, yaw))
             return
         self._setpoint(self._link.mavlink.MAV_FRAME_LOCAL_NED, north, east, down, yaw)
 
     def move(self, forward: float = 0.0, right: float = 0.0, up: float = 0.0,
              yaw: Optional[float] = None) -> None:
         """Offset from the current position in the body frame (metres); yaw turns relative to the current heading."""
-        self._require_external()
+        forward, right, up = finite("forward", forward), finite("right", right), finite("up", up)
+        yaw = None if yaw is None else finite("yaw", yaw)
+        self._require_airborne()
         if self._link.backend.uses_setpoint_loop:
-            forward, right, up = float(forward), float(right), float(up)
-            turn = 0.0 if yaw is None else float(yaw)
+            turn = 0.0 if yaw is None else yaw
             pose = self._require_pose()
             c, s = math.cos(pose.yaw), math.sin(pose.yaw)
             self._stream(Setpoint(pose.north + forward * c - right * s, pose.east + forward * s + right * c,
@@ -948,16 +972,43 @@ class FlightController:
         self._setpoint(self._link.mavlink.MAV_FRAME_BODY_OFFSET_NED, forward, right, -up,
                        0.0 if yaw is None else yaw)
 
+    def _require_airborne(self) -> None:
+        self._require_external()
+        with self._cond:
+            self._check_airborne_locked()
+
+    def _check_airborne_locked(self) -> None:
+        # PX4 OFFBOARD takes off towards a target above the vehicle, ArduCopter GUIDED ignores it on the ground
+        if self._armed is not True:
+            raise FcError("vehicle is not armed", FcReason.REJECTED, "not armed, call arm() and takeoff() first")
+        if self._landed_locked() is True:
+            raise FcError("vehicle is on the ground", FcReason.REJECTED, "on the ground, call takeoff() first")
+
     def _start_stream_locked(self, target: Setpoint) -> None:
         if self._closed:
             raise FcError("flight controller is closed", FcReason.NOT_CONNECTED)
         self._setpoints.start(target)
 
-    def _stream(self, target: Setpoint) -> None:
+    def _stream(self, target: Setpoint, takeoff: bool = False) -> None:
         """New PX4 OFFBOARD target; starts the stream when EXTERNAL was set elsewhere."""
         with self._cond:
             self._check_external_locked()
+            if not takeoff:
+                self._check_airborne_locked()
+            elif self._armed is not True:
+                raise FcError("vehicle is not armed", FcReason.REJECTED, "not armed")
             self._start_stream_locked(target)
+
+    def _ground_target_locked(self) -> None:
+        """Replaces the target of a running stream with GROUND_SETPOINT_BELOW_M below the vehicle."""
+        if not self._setpoints.running:
+            return
+        position, attitude = self._positions.last(), self._attitudes.last()
+        if position is None or attitude is None:
+            self._setpoints.stop()
+            return
+        north, east, down = position[1]
+        self._setpoints.set(Setpoint(north, east, down + GROUND_SETPOINT_BELOW_M, quat_to_euler(attitude[1])[2]))
 
     def _send_setpoint(self, target: Setpoint) -> None:
         self._setpoint(self._link.mavlink.MAV_FRAME_LOCAL_NED, *target)
@@ -978,11 +1029,14 @@ class FlightController:
         Returns the distance source: "rangefinder" (downward DISTANCE_SENSOR), "altitude" (ArduPilot: altitude
         above home, target at home elevation) or "given" (`height`).
         """
+        x, y = finite("x", x), finite("y", y)
+        height = None if height is None else finite("height", height)
         self._require()
         if not self._precision_active():
             raise FcError("landing_target needs a precision landing", FcReason.WRONG_MODE)
-        x, y = float(x), float(y)
-        height = None if height is None else float(height)
+        if height is not None and height <= 0.0:
+            raise FcError("height {0:g} m: the target is not below the camera".format(height),
+                          FcReason.TARGET_NOT_BELOW)
         if self._link.backend.landing_target_px4:
             return self._landing_target_px4(x, y, height)
         now = time.monotonic_ns()

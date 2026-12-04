@@ -39,6 +39,13 @@ class LandingTargetPixelTest(unittest.TestCase):
         self.assertAlmostEqual(args[1], np.arctan(-150.0 / 510.0), places=9)
         self.assertEqual(kwargs, {"height": 5.0})
 
+    def test_non_finite_pixel(self):
+        d, fc = self.drone(info())
+        for args in ((float("nan"), 1.0), (1.0, float("inf")), (1.0, 1.0, float("nan"))):
+            with self.assertRaises(ValueError):
+                d.landing_target_pixel(*args)
+        fc.landing_target.assert_not_called()
+
     def test_no_calibration(self):
         d, fc = self.drone(info())
         with self.assertRaises(CalibrationError):

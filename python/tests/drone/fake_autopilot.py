@@ -67,6 +67,7 @@ class FakeAutopilot:
         self.attitude = (0.0, 0.0, 0.0)
         self.vz = None  # m/s down, sent as LOCAL_POSITION_NED after each heartbeat
         self.global_position = None  # (lat, lon) sent as GLOBAL_POSITION_INT after each heartbeat
+        self.landed_state = None  # MAV_LANDED_STATE sent as EXTENDED_SYS_STATE after each heartbeat
         self.boot_ns = time.monotonic_ns()
 
         self.lock = threading.Lock()
@@ -192,6 +193,8 @@ class FakeAutopilot:
                     self.send_attitude(*self.attitude)
                 if self.global_position is not None:
                     self.send_global(*self.global_position)
+                if self.landed_state is not None:
+                    self.send_extended_sys_state(self.landed_state)
 
     # -- receiving --
 
