@@ -139,12 +139,8 @@ class FakeAutopilot:
         self.send(self.mav.home_position_encode(0, 0, 0, x, y, z, [1, 0, 0, 0], 0, 0, 0))
 
     def configure_precision(self):
-        """Parameters the facade checks before a precision landing."""
-        if self.autopilot == mavlink.MAV_AUTOPILOT_PX4:
-            self.params["LTEST_SENS_ROT"] = (0, mavlink.MAV_PARAM_TYPE_INT32)
-            for axis in "XYZ":
-                self.params["LTEST_SENS_POS_" + axis] = (0.0, mavlink.MAV_PARAM_TYPE_REAL32)
-        else:
+        """Parameters the facade checks before a precision landing; none on PX4."""
+        if self.autopilot != mavlink.MAV_AUTOPILOT_PX4:
             self.params["PLND_ENABLED"] = (1, mavlink.MAV_PARAM_TYPE_INT8)
             self.params["PLND_TYPE"] = (1, mavlink.MAV_PARAM_TYPE_INT8)
 

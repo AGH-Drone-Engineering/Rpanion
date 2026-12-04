@@ -27,7 +27,7 @@ class Backend:
     name = ""
     mission_home_placeholder = False  # item 0 of an uploaded mission is a home placeholder
     uses_setpoint_loop = False
-    # LANDING_TARGET: tangents without a position, or a MAV_FRAME_LOCAL_NED position; no distance
+    # LANDING_TARGET as a MAV_FRAME_LOCAL_NED position instead of angles and a distance
     landing_target_px4 = False
     disarm_statustext = False  # STATUSTEXT "Disarmed by <reason>"
     # the facade switches to the precision landing near a Land(precision=True) item
@@ -54,10 +54,6 @@ class Backend:
 
     def check_rtl(self, param: ParamReader) -> None:
         """FcError(NOT_CONFIGURED) when RTL would not end in a plain landing."""
-
-    def camera_offset(self, param: ParamReader) -> Tuple[float, float, float]:
-        """Camera position in the body frame (FRD, metres) as configured on the autopilot."""
-        raise NotImplementedError
 
 
 _ARDU_NAMES = {
@@ -166,24 +162,11 @@ class PX4Backend(Backend):
         return out
 
     def check_precision(self, param: ParamReader) -> None:
-        _read_or_not_configured(param, "LTEST_SENS_ROT", "landing target estimator not available")
+        pass  # LOCAL_NED positions need no landing target estimator
 
     def check_rtl(self, param: ParamReader) -> None:
         # other values make PX4 land with precision at the end of every RTL
         _require_param(param, "RTL_PLD_MD", 0, "rtl()")
-
-    def camera_offset(self, param: ParamReader) -> Tuple[float, float, float]:
-        names = ("LTEST_SENS_POS_X", "LTEST_SENS_POS_Y", "LTEST_SENS_POS_Z")
-        return tuple(_read_or_not_configured(param, name, name + " not available") for name in names)
-
-
-def _read_or_not_configured(param: ParamReader, name: str, detail: str) -> float:
-    try:
-        return param(name)
-    except FcError as exc:
-        if exc.reason != FcReason.TIMEOUT:
-            raise
-        raise FcError("autopilot parameter {0} not found".format(name), FcReason.NOT_CONFIGURED, detail) from None
 
 
 def backend_for(autopilot: int) -> Backend:

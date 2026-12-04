@@ -215,6 +215,7 @@ class FlightController:
         self._position_ns: Optional[int] = None
         self._rf_last_ns: Optional[int] = None
         self._rf_streak_ns: Optional[int] = None
+        self._rf_distance_m = 0.0
         self._mission_seq: Optional[int] = None
         self._mission_state = 0
         self._mission_len: Optional[int] = None
@@ -341,6 +342,7 @@ class FlightController:
         if msg.min_distance < msg.current_distance < msg.max_distance:
             if self._rf_streak_ns is None:
                 self._rf_streak_ns = recv_ns
+            self._rf_distance_m = msg.current_distance / 100.0
         else:
             self._rf_streak_ns = None
 
@@ -907,7 +909,7 @@ class FlightController:
 
         Only during a precision landing: land/rtl(precision=True), or AUTO on a Land(precision=True) item;
         FcError(WRONG_MODE) otherwise. `height`: camera height above the target in metres.
-        Returns the distance source: "rangefinder" (the autopilot's own), "altitude" (ArduPilot: altitude
+        Returns the distance source: "rangefinder" (downward DISTANCE_SENSOR), "altitude" (ArduPilot: altitude
         above home, target at home elevation) or "given" (`height`).
         """
         self._require()
@@ -929,28 +931,29 @@ class FlightController:
         return source
 
     def _landing_target_px4(self, x: float, y: float, height: Optional[float]) -> str:
-        m = self._link.mavlink
-        if height is None:
-            with self._cond:
-                usable = self._rangefinder_usable_locked(time.monotonic_ns())
-            if not usable:
-                raise FcError("no downward rangefinder, pass height", FcReason.NO_RANGEFINDER)
-            # PX4 takes angle_x/angle_y as an irlock report: tangents
-            self._send_landing_target(m.MAV_FRAME_BODY_FRD, math.tan(x), math.tan(y), 0.0)
-            return "rangefinder"
-        offset = self._link.backend.camera_offset(self._param)
+        """Target position in MAV_FRAME_LOCAL_NED, camera at the vehicle centre; PX4 publishes it as
+        landing_target_pose without a landing target estimator."""
         now = time.monotonic_ns()
         with self._cond:
+            if height is None:
+                if not self._rangefinder_usable_locked(now):
+                    raise FcError("no downward rangefinder, pass height", FcReason.NO_RANGEFINDER)
+                source = "rangefinder"
+            else:
+                source = "given"
             ray = self._ray_ned_locked(now, x, y)
             last = self._positions.last()
             if last is None or self._position_ns is None or now - self._position_ns >= TELEMETRY_MAX_AGE_S * _NS:
                 raise FcError("no recent LOCAL_POSITION_NED", FcReason.NO_TELEMETRY)
-            position, euler = last[1], self._euler
-        camera = _body_to_ned(euler, offset)
+            if height is None:
+                roll, pitch, _ = self._euler
+                # measured along the body z axis
+                height = self._rf_distance_m * math.cos(roll) * math.cos(pitch)
+            position = last[1]
         scale = height / ray[2]
-        target = tuple(p + c + scale * r for p, c, r in zip(position, camera, ray))
-        self._send_landing_target(m.MAV_FRAME_LOCAL_NED, math.tan(x), math.tan(y), 0.0, target)
-        return "given"
+        target = tuple(p + scale * r for p, r in zip(position, ray))
+        self._send_landing_target(self._link.mavlink.MAV_FRAME_LOCAL_NED, math.tan(x), math.tan(y), 0.0, target)
+        return source
 
     def _send_landing_target(self, frame: int, angle_x: float, angle_y: float, distance: float,
                              position: Optional[Tuple[float, float, float]] = None) -> None:

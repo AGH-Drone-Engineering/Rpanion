@@ -137,23 +137,23 @@ Sends one `LANDING_TARGET` per call. Outside an active precision landing the cal
 
 | Distance source | When | ArduPilot sends | PX4 sends |
 |---|---|---|---|
-| `"given"` | `height` passed | angles and the distance from `height` and the attitude | the target position in `MAV_FRAME_LOCAL_NED` from `height`, attitude, `pose` and the camera offset `LTEST_SENS_POS_X/Y/Z` |
-| `"rangefinder"` | downward `DISTANCE_SENSOR` < 0.5 s old and within its range for 0.5 s | angles, distance 0; ArduPilot uses its rangefinder | angles without a position; PX4 uses its rangefinder |
+| `"given"` | `height` passed | angles and the distance from `height` and the attitude | the target position in `MAV_FRAME_LOCAL_NED` from `height`, attitude and `pose` |
+| `"rangefinder"` | downward `DISTANCE_SENSOR` < 0.5 s old and within its range for 0.5 s | angles, distance 0; ArduPilot uses its rangefinder | the target position in `MAV_FRAME_LOCAL_NED` from the `DISTANCE_SENSOR` distance, attitude and `pose`, as for `"given"` |
 | `"altitude"` | ArduPilot only: no `height`, no rangefinder | angles and the distance from altitude above home and attitude; `FcError` if either is older than 1 s or the target is not below the drone | `FcError(NO_RANGEFINDER)` |
 
 - `"altitude"` assumes the target at home elevation; on a roof or slope pass `height`.
 - The top of the buffer image must point to the nose; set the rotation on the Camera page.
 - ArduPilot applies `PLND_YAW_ALIGN`, `PLND_CAM_POS_*` and `PLND_LAG`; do not correct for them in the script.
+- PX4: the facade takes the camera at the centre of the drone. PX4 uses the position without a landing target estimator; `LTEST_*` parameters have no effect.
 
 ### Required parameters
 
-The facade reads these parameters, once per connection, and never sets them. `FcError(NOT_CONFIGURED)` names the parameter in `detail`; no reply to the read gives `FcError(TIMEOUT)`, except for the `LTEST_*` parameters, which give `NOT_CONFIGURED`.
+The facade reads these parameters, once per connection, and never sets them. `FcError(NOT_CONFIGURED)` names the parameter in `detail`; no reply to the read gives `FcError(TIMEOUT)`.
 
 | Call | ArduPilot | PX4 |
 |---|---|---|
-| `land(precision=True)`, `rtl(precision=True)`, `upload_mission` with `Land(precision=True)` | `PLND_ENABLED = 1`, `PLND_TYPE = 1` | `LTEST_SENS_ROT` must exist, the landing target estimator is built in |
+| `land(precision=True)`, `rtl(precision=True)`, `upload_mission` with `Land(precision=True)` | `PLND_ENABLED = 1`, `PLND_TYPE = 1` | none |
 | `rtl()`, `rtl(precision=True)` | none | `RTL_PLD_MD = 0`; other values make PX4 land with precision at the end of every RTL |
-| `landing_target` with `height` | none | `LTEST_SENS_POS_X`, `LTEST_SENS_POS_Y`, `LTEST_SENS_POS_Z` |
 
 ### Target lost during precision landing
 
@@ -266,6 +266,8 @@ ArduPilot takes lat, lon and alt 0 as the current position and altitude. PX4 tak
 | Script dies in `EXTERNAL` | hovers at the last target | failsafe after `COM_OF_LOSS_T` |
 | Target lost during precision landing | `PLND_*` | `PLD_*` |
 | `landing_target` without `height` and without a rangefinder | distance from altitude | `FcError(NO_RANGEFINDER)` |
+| `landing_target` message | angles and distance | target position in `MAV_FRAME_LOCAL_NED` |
+| Camera offset | `PLND_CAM_POS_*` | camera at the centre of the drone |
 | `FcError.detail` | ArduPilot texts | PX4 texts |
 | `OTHER` names | ArduPilot mode names | PX4 mode names |
 | Telemetry rates | `SRn_*` or `MAVn_*` | `MAV_n_*` |

@@ -97,11 +97,12 @@ class LandTest(LandingCase):
                 self.fc.close()
                 self.ap.close()
 
-    def test_land_precision_not_configured_px4(self):
+    def test_land_precision_reads_no_parameters_on_px4(self):
+        # LOCAL_NED target positions need no landing target estimator
         self.begin(PX4, configured=False)
-        err = self.error(lambda: self.fc.land(precision=True))
-        self.assertEqual((err.reason, err.detail), (FcReason.NOT_CONFIGURED, "landing target estimator not available"))
-        self.assertEqual(self.mode_commands(), [])
+        self.fc.land(precision=True)
+        self.assertEqual(self.mode_commands(), [PRECLAND_PARAMS[PX4]])
+        self.assertEqual(self.ap.messages("PARAM_REQUEST_READ"), [])
 
     def test_set_mode_land_is_a_plain_land(self):
         for autopilot in self.each():
@@ -560,12 +561,25 @@ class Px4LandingTargetTest(LandingCase):
         self.fc.land(precision=True)
 
     def test_px4_landing_target_rangefinder(self):
+        self.stream_pose(1.0, 2.0, -10.0)
+        self.rangefinder(0.6, cm=300)
+        self.assertEqual(self.fc.landing_target(math.atan(0.5), 0.0), "rangefinder")
+        self.check_position((1.0, 2.0 + 1.5, -7.0))
+
+    def test_px4_landing_target_rangefinder_tilted(self):
+        # the rangefinder measures along the body z axis; the height is its vertical part
+        self.stream_pose(1.0, 2.0, -10.0, roll=0.3)
+        self.rangefinder(0.6, cm=400)
+        # right side down: a target straight below is 0.3 rad right of the camera axis
+        self.fc.landing_target(0.3, 0.0)
+        self.check_position((1.0, 2.0, -10.0 + 4.0 * math.cos(0.3)))
+
+    def test_px4_rangefinder_needs_position(self):
+        self.ap.send_attitude(0.0, 0.0, 0.0)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc._euler is not None))
         self.rangefinder(0.6)
-        self.assertEqual(self.fc.landing_target(0.1, -0.2), "rangefinder")
-        msg = self.sent()[0]
-        self.assertEqual((msg.frame, msg.position_valid), (mavlink.MAV_FRAME_BODY_FRD, 0))
-        self.assertAlmostEqual(msg.angle_x, math.tan(0.1), places=6)
-        self.assertAlmostEqual(msg.angle_y, math.tan(-0.2), places=6)
+        self.assertEqual(self.error(lambda: self.fc.landing_target(0.0, 0.0)).reason, FcReason.NO_TELEMETRY)
+        self.assertEqual(self.ap.messages("LANDING_TARGET"), [])
 
     def test_px4_no_rangefinder(self):
         self.stream_pose(1.0, 2.0, -10.0)
@@ -584,20 +598,16 @@ class Px4LandingTargetTest(LandingCase):
         self.assertEqual(self.fc.landing_target(0.0, 0.0, height=10.0), "given")
         self.check_position((1.0, 2.0, 0.0))
 
-    def test_px4_landing_target_height_rotated_with_camera_offset(self):
-        # camera 0.5 m ahead of the centre; facing east, a target to the right lies south
-        self.ap.params["LTEST_SENS_POS_X"] = (0.5, mavlink.MAV_PARAM_TYPE_REAL32)
+    def test_px4_landing_target_height_rotated(self):
+        # facing east, a target to the right lies south
         self.stream_pose(1.0, 2.0, -10.0, yaw=math.pi / 2)
         self.fc.landing_target(math.atan(0.2), 0.0, height=10.0)
-        self.check_position((1.0 - 2.0, 2.0 + 0.5, 0.0))
+        self.check_position((1.0 - 2.0, 2.0, 0.0))
 
-    def test_px4_height_needs_camera_offset(self):
-        for axis in "XYZ":
-            del self.ap.params["LTEST_SENS_POS_" + axis]
+    def test_px4_height_reads_no_parameters(self):
         self.stream_pose(1.0, 2.0, -10.0)
-        self.assertEqual(self.error(lambda: self.fc.landing_target(0.0, 0.0, height=10.0)).reason,
-                         FcReason.NOT_CONFIGURED)
-        self.assertEqual(self.ap.messages("LANDING_TARGET"), [])
+        self.fc.landing_target(0.0, 0.0, height=10.0)
+        self.assertEqual(self.ap.messages("PARAM_REQUEST_READ"), [])
 
     def test_px4_height_needs_position(self):
         self.ap.send_attitude(0.0, 0.0, 0.0)
