@@ -32,10 +32,13 @@ class LandingCase(FcCase):
                 self.fc.close()
                 self.ap.close()
 
-    def begin(self, autopilot=ARDU, configured=True, **kw):
+    def begin(self, autopilot=ARDU, configured=True, armed=False, **kw):
         self.start(autopilot=autopilot, mode=LOITER_MODE[autopilot], **kw)
         if configured:
             self.ap.configure_precision()
+        if armed:
+            self.ap.armed = True
+            self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
 
     def mode_commands(self):
         return [(int(c.param2), int(c.param3)) for c in self.ap.messages("COMMAND_LONG")
@@ -118,6 +121,9 @@ class LandTest(LandingCase):
 
 
 class RtlTest(LandingCase):
+    def begin(self, autopilot=ARDU, configured=True, **kw):
+        super().begin(autopilot, configured, armed=True, **kw)
+
     def test_rtl_plain_modes(self):
         for autopilot in self.each():
             self.begin(autopilot, configured=False)
@@ -276,7 +282,7 @@ class PrecisionStateTest(LandingCase):
     def test_next_mode_command_ends_precision(self):
         for call in (lambda: self.fc.set_mode(FlightMode.LOITER), lambda: self.fc.land(), lambda: self.fc.rtl()):
             with self.subTest(call=call):
-                self.begin(ARDU)
+                self.begin(ARDU, armed=True)
                 self.fc.land(precision=True)
                 call()
                 self.assertFalse(self.fc._precision_active())

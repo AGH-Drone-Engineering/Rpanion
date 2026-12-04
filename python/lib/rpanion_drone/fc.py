@@ -50,6 +50,10 @@ DISARM_TEXT_WAIT_S = 0.5
 DISARM_TEXT_PREFIX = "Disarmed by "
 DESCENT_SAMPLES_MAX = 1000
 
+# PX4 OFFBOARD on the ground: a setpoint above the position estimate starts a takeoff, so the idle
+# setpoint is below it by more than the estimate drifts
+GROUND_SETPOINT_BELOW_M = 2.0
+
 # SET_POSITION_TARGET_LOCAL_NED: position and yaw. Yaw is never ignored: ArduCopter then turns
 # the nose towards the target.
 TYPE_MASK_POSITION_YAW = 8 | 16 | 32 | 64 | 128 | 256 | 2048
@@ -260,7 +264,7 @@ class FlightController:
 
         self._landed_interval_requested = False
         self._closed = False
-        self._setpoints = SetpointLoop(self._send_setpoint)
+        self._setpoints = SetpointLoop(self._send_setpoint, alive=self._heard)
         self._link = Link(url, lock_path, self._on_message)
 
     def close(self) -> None:
@@ -487,9 +491,13 @@ class FlightController:
 
     # -- state --
 
+    def _heard(self) -> bool:
+        """Heartbeat within CONNECTION_TIMEOUT_S; without the lock, for the setpoint thread."""
+        last = self._heartbeat_ns
+        return last is not None and time.monotonic_ns() - last < CONNECTION_TIMEOUT_S * _NS
+
     def _connected_locked(self) -> bool:
-        return (self._heartbeat_ns is not None
-                and time.monotonic_ns() - self._heartbeat_ns < CONNECTION_TIMEOUT_S * _NS)
+        return self._heard()
 
     @property
     def state(self) -> FcState:
@@ -681,7 +689,10 @@ class FlightController:
         if mode == FlightMode.EXTERNAL:
             pose = self._require_pose()
             if self._link.backend.uses_setpoint_loop:
-                stream = Setpoint(pose.north, pose.east, pose.down, pose.yaw)
+                with self._cond:
+                    ground = self._armed is False or self._landed_locked() is True
+                down = pose.down + GROUND_SETPOINT_BELOW_M if ground else pose.down
+                stream = Setpoint(pose.north, pose.east, down, pose.yaw)
         self._set_mode(mode, stream=stream)
 
     def _set_mode(self, mode: FlightMode, precision: bool = False, stream: Optional[Setpoint] = None,
@@ -707,7 +718,7 @@ class FlightController:
         link is lost and FcError(TIMEOUT) after RTL_TIME_BASE_S + RTL_TIME_PER_M_S x the distance to home.
         """
         self._end_precision()
-        self._require()
+        self._require_armed()
         backend = self._link.backend
         backend.check_rtl(self._param)
         if not precision:

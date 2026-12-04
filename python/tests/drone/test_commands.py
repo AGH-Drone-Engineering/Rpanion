@@ -91,6 +91,30 @@ class CommandRulesTest(FcCase):
             self.assertEqual((err.reason, err.detail), (FcReason.REJECTED, "not armed"))
             self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
+    def test_rtl_needs_armed(self):
+        for autopilot in self.each():
+            self.start(autopilot=autopilot, mode=LOITER_MODE[autopilot])
+            for precision in (False, True):
+                err = self.reason(lambda: self.fc.rtl(precision=precision))
+                self.assertEqual((err.reason, err.detail), (FcReason.REJECTED, "not armed"))
+            self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
+            self.assertEqual(self.ap.messages("PARAM_REQUEST_READ"), [])
+
+    def test_takeoff_after_an_idle_wait_on_px4(self):
+        # F1: PX4 armed in OFFBOARD on the ground with the setpoint at its position detected a takeoff
+        self.start(autopilot=mavlink.MAV_AUTOPILOT_PX4, mode=LOITER_MODE[mavlink.MAV_AUTOPILOT_PX4])
+        self.ap.home = (0.0, 0.0, 0.0)
+        self.give_pose()
+        self.fc.set_mode(FlightMode.EXTERNAL)
+        self.fc.arm()
+        self.ap.send_extended_sys_state(1)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.landed is True))
+        sp = self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")[-1]
+        self.assertEqual(sp.z, fc_module.GROUND_SETPOINT_BELOW_M)
+        self.fc.takeoff(3)
+        self.assertTrue(self.ap.wait_for(
+            lambda: [m.z for m in self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")][-1:] == [-3.0]))
+
     def test_external_needs_pose(self):
         for autopilot in self.each():
             self.start(autopilot=autopilot, mode=LOITER_MODE[autopilot])

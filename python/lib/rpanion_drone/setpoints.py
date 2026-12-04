@@ -1,7 +1,8 @@
 """Periodic position target for PX4 OFFBOARD.
 
 PX4 leaves OFFBOARD (failsafe) when setpoints stop for COM_OF_LOSS_T, and refuses to enter it
-without a recent setpoint, so the target is resent from a thread.
+without a recent setpoint, so the target is resent from a thread. The thread stops itself when
+the autopilot is no longer heard, so PX4 stays in its failsafe after the link returns.
 """
 
 from __future__ import annotations
@@ -26,11 +27,13 @@ class Setpoint(NamedTuple):
 
 
 class SetpointLoop:
-    """Calls send(target) every period_s from one thread between start() and stop()."""
+    """Calls send(target) every period_s from one thread between start() and stop(), while alive() is True."""
 
-    def __init__(self, send: Callable[[Setpoint], None], period_s: float = 0.1):
+    def __init__(self, send: Callable[[Setpoint], None], period_s: float = 0.1,
+                 alive: Callable[[], bool] = lambda: True):
         self._send = send
         self._period_s = period_s
+        self._alive = alive
         self._lock = threading.Lock()
         self._target: Optional[Setpoint] = None
         self._thread: Optional[threading.Thread] = None
@@ -83,8 +86,15 @@ class SetpointLoop:
     def _run(self, stop: threading.Event) -> None:
         last_error = None
         while not stop.wait(self._period_s):
+            alive = self._alive()
             with self._lock:
                 if stop.is_set():
+                    return
+                if not alive:
+                    log.warning("no autopilot heartbeat, setpoint stream stopped")
+                    self._thread = self._stop = None
+                    self._target = None
+                    stop.set()
                     return
                 target = self._target
             try:

@@ -22,11 +22,20 @@ LOITER = 4 << 16 | 3 << 24
 THREAD = "rpanion-fc-setpoints"
 
 
+def wait(predicate, timeout=2.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
 def loop_threads():
     return [t for t in threading.enumerate() if t.name == THREAD]
 
 
-class OffboardTest(FcCase):
+class OffboardCase(FcCase):
     def px4(self, mode=POSCTL):
         self.start(autopilot=PX4, mode=mode)
 
@@ -40,7 +49,10 @@ class OffboardTest(FcCase):
         self.assertTrue(self.ap.wait_for(arrived), "no pose")
 
     def external(self, north=1.0, east=2.0, down=-3.0, yaw=0.0):
+        """EXTERNAL in the air: armed, landed state unknown."""
         self.px4()
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.pose(north, east, down, yaw)
         self.fc.set_mode(FlightMode.EXTERNAL)
 
@@ -64,6 +76,9 @@ class OffboardTest(FcCase):
         self.assertEqual(len(self.setpoints()), sent)
         self.assertEqual(loop_threads(), [])
 
+
+
+class OffboardTest(OffboardCase):
     def test_stream_starts_before_the_mode_command(self):
         self.external()
         with self.ap.lock:
@@ -126,12 +141,33 @@ class OffboardTest(FcCase):
         self.assertNotIn(mavlink.MAV_CMD_NAV_TAKEOFF, [c for c, _ in self.commands()])
 
     def test_takeoff_keeps_the_preconditions(self):
-        self.external()
+        self.px4()
+        self.pose(1.0, 2.0, -3.0)
+        self.fc.set_mode(FlightMode.EXTERNAL)
         self.ap.home = (0.0, 0.0, 0.0)
         with self.assertRaises(FcError) as cm:
             self.fc.takeoff(10)
         self.assertEqual(cm.exception.detail, "not armed")
-        self.target(1.0, 2.0, -3.0, 0.0)
+        self.target(1.0, 2.0, -3.0 + fc_module.GROUND_SETPOINT_BELOW_M, 0.0)
+
+    def test_ground_setpoint_below_the_vehicle(self):
+        # PX4 detects a takeoff when the estimate drifts below a setpoint at the ground position
+        below = fc_module.GROUND_SETPOINT_BELOW_M
+        for armed, landed, down in ((False, None, -3.0 + below), (True, 1, -3.0 + below), (True, 2, -3.0),
+                                    (True, None, -3.0)):
+            with self.subTest(armed=armed, landed=landed):
+                self.px4()
+                self.ap.armed = armed
+                if landed is not None:
+                    self.ap.send_extended_sys_state(landed)
+                self.assertTrue(self.ap.wait_for(
+                    lambda: self.fc.state.armed is armed
+                    and self.fc.state.landed == {None: None, 1: True, 2: False}[landed]))
+                self.pose(1.0, 2.0, -3.0, 0.4)
+                self.fc.set_mode(FlightMode.EXTERNAL)
+                self.target(1.0, 2.0, down, 0.4)
+                self.fc.close()
+                self.ap.close()
 
     def test_stop_on_mode_change_by_someone_else(self):
         self.external()
@@ -238,7 +274,69 @@ class OffboardTest(FcCase):
         self.assertEqual(self.setpoints()[-1].coordinate_frame, mavlink.MAV_FRAME_BODY_OFFSET_NED)
 
 
+class LinkLossTest(OffboardCase):
+    def gap(self, seconds, mode=OFFBOARD):
+        self.ap.heartbeats = False
+        time.sleep(seconds)
+        self.ap.mode = mode
+        self.ap.heartbeats = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.connected))
+
+    def test_stream_stops_two_seconds_after_the_last_heartbeat(self):
+        self.external()
+        self.ap.heartbeats = False
+        lost = time.monotonic()
+        time.sleep(fc_module.CONNECTION_TIMEOUT_S - 0.4)
+        self.assertEqual(len(loop_threads()), 1)
+        self.assertTrue(self.ap.wait_for(lambda: loop_threads() == [], 1.0))
+        with self.ap.lock:
+            last = self.ap.setpoint_times[-1]
+        self.assertLess(last - lost, fc_module.CONNECTION_TIMEOUT_S + 0.2)
+        self.assert_silent()
+
+    def test_px4_failsafe_mode_after_reconnect_is_an_override(self):
+        self.external()
+        self.gap(fc_module.CONNECTION_TIMEOUT_S + 0.5, mode=4 << 16 | 5 << 24)  # AUTO.RTL
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.pilot_override))
+        with self.assertRaises(FcError):
+            self.fc.goto_local(0.0, 0.0, -3.0, 0.0)
+        self.assert_silent()
+
+    def test_reconnect_in_offboard_needs_a_new_command(self):
+        self.external()
+        self.gap(fc_module.CONNECTION_TIMEOUT_S + 0.5)
+        self.assertFalse(self.fc.pilot_override)
+        self.assert_silent()
+        self.fc.set_mode(FlightMode.EXTERNAL)
+        self.assertEqual(len(loop_threads()), 1)
+
+    def test_short_gap_keeps_the_stream(self):
+        self.external()
+        self.gap(1.0)
+        self.assertEqual(len(loop_threads()), 1)
+        sent = len(self.setpoints())
+        self.assertTrue(self.ap.wait_for(lambda: len(self.setpoints()) >= sent + 3, 1.0))
+
+
 class SetpointLoopTest(unittest.TestCase):
+    def test_stops_when_not_alive(self):
+        sent = []
+        alive = [True]
+        loop = SetpointLoop(sent.append, period_s=0.02, alive=lambda: alive[0])
+        self.addCleanup(loop.stop)
+        loop.start(Setpoint(1.0, 2.0, 3.0, 0.0))
+        self.assertTrue(wait(lambda: len(sent) >= 3))
+        with self.assertLogs("rpanion_drone.setpoints", "WARNING"):
+            alive[0] = False
+            self.assertTrue(wait(lambda: not loop.running))
+        count = len(sent)
+        time.sleep(0.1)
+        self.assertEqual(len(sent), count)
+        self.assertEqual(loop_threads(), [])
+        self.assertIsNone(loop.target)
+        loop.start(Setpoint(4.0, 0.0, 0.0, 0.0))
+        self.assertTrue(loop.running)
+
     def test_send_error_does_not_end_the_loop(self):
         sent = []
 
