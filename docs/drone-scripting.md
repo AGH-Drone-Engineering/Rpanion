@@ -46,7 +46,7 @@ with Drone(calibration="cam.yaml") as d:
   - ArduPilot: the facade does nothing. The drone flies to the last target and hovers in GUIDED until the pilot or GCS takes over. `GUID_TIMEOUT` does not apply to position targets; `FS_GCS_*` reacts only to a GCS heartbeat from system 255.
   - PX4: the setpoint stream stops with the script. After `COM_OF_LOSS_T` PX4 leaves OFFBOARD and applies its failsafe. `d.close()` and leaving the `with` block stop the stream the same way.
 - **Pilot sticks:** in PX4 moving the RC sticks can switch to `POSITION` and sets `pilot_override`, depending on `MAN_OVERRIDE_SPD`. In ArduPilot GUIDED and AUTO ignore the sticks.
-- **Blocking:** `set_mode`, `arm`, `disarm`, `land`, `rtl`, `upload_mission` and `start_mission` return after the autopilot confirmed the change; `rtl(precision=True)` returns when the drone is over home. `goto_local`, `move` and `landing_target` return after sending. `takeoff` on ArduPilot returns after `COMMAND_ACK` and can raise `REJECTED` or `TIMEOUT`; on PX4 it sets the setpoint target and returns. No call waits for the drone to reach its target or altitude: after `takeoff` wait for the altitude, for example with `gps.alt_rel`, before `goto_local` or `move`. Properties return the latest value.
+- **Blocking:** `set_mode`, `arm`, `disarm`, `land`, `rtl`, `upload_mission` and `start_mission` return after the autopilot confirmed the change; `rtl(precision=True)` returns when the drone is over home. `goto_local`, `move` and `landing_target` return after sending. `takeoff` on ArduPilot returns after `COMMAND_ACK` and can raise `REJECTED` or `TIMEOUT`; on PX4 it sets the setpoint target and returns. No call waits for the drone to reach its target or altitude: after `takeoff` wait for the altitude, for example with `gps.alt_rel`, before `goto_local` or `move`. Called at once after `takeoff`, they raise `FcError(REJECTED)` while `state.landed` is still `True`, and the climb goes on. Properties return the latest value.
 - **Security:** no access control; anyone on the drone's network can already send MAVLink through the router.
 
 ## Drone
@@ -297,7 +297,7 @@ NaN or infinity in a position, offset, yaw, altitude, angle, pixel, height or mi
 | Disarm reason | not sent | `Disarmed by <reason>` while a GCS is connected on the link |
 | Precision landing, target never seen | lands vertically | searches at `PLD_SRCH_ALT`, then lands at the start point; `PLD_SRCH_TOUT = 0` lands without the search |
 | Mission ends without a landing | stays in `AUTO` | switches to `LOITER` |
-| `state.mode` after the disarm at the end of a landing | stays `LAND` or `RTL` | switches back to the mode before `land()` or `rtl()`, `EXTERNAL` when the script flew in `EXTERNAL`; `AUTO` after a mission |
+| `state.mode` after the disarm at the end of a landing | stays `LAND` or `RTL`; `AUTO` after a mission | switches back to the mode before `land()` or `rtl()`, `EXTERNAL` when the script flew in `EXTERNAL`; `AUTO` after a mission |
 
 ## Types
 
