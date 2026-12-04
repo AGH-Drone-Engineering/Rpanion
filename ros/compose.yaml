@@ -1,0 +1,25 @@
+services:
+  ros:
+    build:
+      context: .
+      network: host
+    network_mode: host
+    # host /dev/shm: Rpanion vision buffer
+    ipc: host
+    # uid 1000 = pi; group video: vision buffer files
+    user: "1000:1000"
+    group_add: [video]
+    restart: unless-stopped
+    environment:
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+      PYTHONPATH: /opt/rpanion/lib
+    volumes:
+      - ./ws:/ws
+      # rpanion_vision: vision buffer reader shipped with Rpanion
+      - /usr/share/rpanion-server/app/python/lib:/opt/rpanion/lib:ro
+    working_dir: /ws
+    command: >
+      ros2 run mavros mavros_node --ros-args
+      --params-file /opt/ros/jazzy/share/mavros/launch/apm_pluginlists.yaml
+      --params-file /opt/ros/jazzy/share/mavros/launch/apm_config.yaml
+      -p fcu_url:=udp://:14543@ -p component_id:=193
