@@ -216,8 +216,9 @@ class FlightController:
         self._landed_state: Optional[int] = None
         self._landed_ns: Optional[int] = None
         self._home: Optional[Tuple[float, float, float]] = None
-        # operation for wait_done: ("point", target) or ("landing", precland switch tried)
-        self._op: Optional[Tuple[str, Union[Setpoint, bool]]] = None
+        # operation for wait_done: ("point", target) or ("landing", mode set by land()/rtl(), None once
+        # the PX4 precland switch was tried)
+        self._op: Optional[Tuple[str, Union[Setpoint, FlightMode, None]]] = None
         self._custom_mode: Optional[int] = None
         # set_mode(EXTERNAL) confirmed since the last disarm
         self._external_set = False
@@ -608,13 +609,13 @@ class FlightController:
         self._require_armed()
         self._set_mode(FlightMode.LAND)
         with self._cond:
-            self._op = ("landing", False)
+            self._op = ("landing", FlightMode.LAND)
 
     def rtl(self) -> None:
         self._require_armed()
         self._set_mode(FlightMode.RTL)
         with self._cond:
-            self._op = ("landing", False)
+            self._op = ("landing", FlightMode.RTL)
 
     def start_mission(self) -> None:
         """MAV_CMD_MISSION_START; needs the vehicle armed. ArduCopter switches to AUTO itself."""
@@ -883,7 +884,7 @@ class FlightController:
 
         `height`: camera height above the target in metres. Returns the height source: "given",
         "rangefinder" (downward DISTANCE_SENSOR) or "altitude" (above home, target at home elevation).
-        PX4: the first target of a land()/rtl() still in LAND or RTL then switches once to AUTO.PRECLAND.
+        PX4: the first target of a land()/rtl() still in the mode it set then switches once to AUTO.PRECLAND.
         """
         x, y = finite("x", x), finite("y", y)
         height = None if height is None else finite("height", height)
@@ -913,12 +914,21 @@ class FlightController:
         if backend.precland_custom_mode is None:
             return
         with self._cond:
-            if self._op != ("landing", False) or self._mode not in (FlightMode.LAND, FlightMode.RTL):
+            if not self._precland_due_locked():
                 return
-            # tried once per land()/rtl(), also when refused
-            self._op = ("landing", True)
-        self._switch(FlightMode.LAND, self._link.mavlink.MAV_CMD_DO_SET_MODE, *backend.precland_params,
-                     custom_mode=backend.precland_custom_mode)
+        # checked again under the mode lock: a mode command of another thread may be in progress
+        with self._mode_lock:
+            with self._cond:
+                if not self._precland_due_locked():
+                    return
+                # tried once per land()/rtl(), also when refused
+                self._op = ("landing", None)
+            self._switch(FlightMode.LAND, self._link.mavlink.MAV_CMD_DO_SET_MODE, *backend.precland_params,
+                         custom_mode=backend.precland_custom_mode)
+
+    def _precland_due_locked(self) -> bool:
+        op = self._op
+        return op is not None and op[0] == "landing" and op[1] is not None and self._mode == op[1]
 
     def _height_locked(self, now: int, height: Optional[float], allow_altitude: bool) -> Tuple[float, str]:
         """Camera height above the target and its source: `height`, rangefinder, altitude above home."""

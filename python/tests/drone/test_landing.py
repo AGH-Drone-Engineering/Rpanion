@@ -1,6 +1,7 @@
 """land(), rtl() and LANDING_TARGET on ArduPilot and PX4."""
 
 import math
+import threading
 import time
 import unittest
 from unittest import mock
@@ -363,6 +364,36 @@ class Px4PreclandSwitchTest(LandingCase):
         self.ap.set_mode_now(LOITER_MODE[PX4])
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
         self.target()
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.mode_commands(), [LAND_PARAMS[PX4]])
+
+    def test_operator_switch_to_other_landing_mode_no_switch(self):
+        self.airborne()
+        self.fc.land()
+        self.ap.set_mode_now(4 << 16 | 5 << 24)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.RTL))
+        self.target()
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.mode_commands(), [LAND_PARAMS[PX4]])
+
+    def test_mode_change_during_pending_switch_no_switch(self):
+        # another thread holds the mode lock while the heartbeat moves to LOITER
+        self.airborne()
+        self.fc.land()
+        held = threading.Event()
+
+        def other_mode_command():
+            with self.fc._mode_lock:
+                held.set()
+                time.sleep(0.3)
+                self.ap.set_mode_now(LOITER_MODE[PX4])
+                self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER)
+        thread = threading.Thread(target=other_mode_command)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.assertTrue(held.wait(2.0))
+        self.target()
+        thread.join()
         self.assertEqual(len(self.sent()), 1)
         self.assertEqual(self.mode_commands(), [LAND_PARAMS[PX4]])
 

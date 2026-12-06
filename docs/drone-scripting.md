@@ -149,7 +149,7 @@ Rangefinder: a downward `DISTANCE_SENSOR` with the `id` of `Drone(rangefinder_id
 Precision landing happens only while the script sends `landing_target_pixel` during `land()` or `rtl()`. A `landing_target_pixel` loop after `land()` or `rtl()` until the disarm works on both autopilots. The `Land` item of a mission uses the target when the script sends one on ArduPilot.
 
 - ArduPilot has no precision mode: LAND and RTL use the target with `PLND_ENABLED = 1` at any time.
-- PX4 `land()` uses AUTO.LAND and `rtl()` AUTO.RTL, both land vertically without a target. PX4 precision landing uses a target only when one arrives as the landing starts. The first `landing_target_pixel` after `land()` or `rtl()` sends the target and then switches to AUTO.PRECLAND, while the mode is still LAND or RTL. That call returns when the heartbeat shows AUTO.PRECLAND. A refusal raises `FcError(REJECTED)` once and the drone goes on landing in its mode; later targets are sent without a new switch. Each new `land()` or `rtl()` allows one switch.
+- PX4 `land()` uses AUTO.LAND and `rtl()` AUTO.RTL, both land vertically without a target. PX4 precision landing uses a target only when one arrives as the landing starts. The first `landing_target_pixel` after `land()` or `rtl()` sends the target and then switches to AUTO.PRECLAND, while the mode is still the one `land()` or `rtl()` set. That call returns when the heartbeat shows AUTO.PRECLAND. A refusal raises `FcError(REJECTED)` once and the drone goes on landing in its mode; later targets are sent without a new switch. Each new `land()` or `rtl()` allows one switch.
 - `state.mode` shows AUTO.PRECLAND as `LAND`, so `wait_done` after `land()` or `rtl()` keeps waiting for the disarm.
 
 ```python
