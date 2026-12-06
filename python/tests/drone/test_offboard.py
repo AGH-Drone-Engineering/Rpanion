@@ -17,6 +17,8 @@ from .fake_autopilot import FcCase
 
 PX4 = mavlink.MAV_AUTOPILOT_PX4
 POSCTL = 3 << 16
+IN_AIR, ON_GROUND = mavlink.MAV_LANDED_STATE_IN_AIR, mavlink.MAV_LANDED_STATE_ON_GROUND
+ARM = mavlink.MAV_CMD_COMPONENT_ARM_DISARM
 OFFBOARD = 6 << 16
 LOITER = 4 << 16 | 3 << 24
 THREAD = "rpanion-fc-setpoints"
@@ -49,12 +51,14 @@ class OffboardCase(FcCase):
         self.assertTrue(self.ap.wait_for(arrived), "no pose")
 
     def external(self, north=1.0, east=2.0, down=-3.0, yaw=0.0):
-        """EXTERNAL in the air: armed, landed state unknown."""
+        """EXTERNAL set disarmed on the ground at (north, east, 0), then armed in the air at the given pose."""
         self.px4()
-        self.ap.armed = True
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
-        self.pose(north, east, down, yaw)
+        self.pose(north, east, 0.0, yaw)
         self.fc.set_mode(FlightMode.EXTERNAL)
+        self.ap.landed_state = IN_AIR
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.landed is False))
+        self.pose(north, east, down, yaw)
 
     def setpoints(self):
         return self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")
@@ -88,7 +92,7 @@ class OffboardTest(OffboardCase):
         self.assertEqual(received[first_command].command, mavlink.MAV_CMD_DO_SET_MODE)
         self.assertGreater(first_command, 0)
         sp = received[0]
-        self.assertEqual((sp.x, sp.y, sp.z, sp.yaw), (1.0, 2.0, -3.0, 0.0))
+        self.assertEqual((sp.x, sp.y, sp.z, sp.yaw), (1.0, 2.0, 0.0, 0.0))
         self.assertEqual(self.ap.mode, OFFBOARD)
         self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
 
@@ -118,7 +122,6 @@ class OffboardTest(OffboardCase):
 
     def test_goto_and_move_replace_the_target(self):
         self.external(1.0, 2.0, -3.0, math.pi / 2)
-        self.target(1.0, 2.0, -3.0, math.pi / 2)
         self.fc.goto_local(10.0, -5.0, -20.0, yaw=0.3)
         self.target(10.0, -5.0, -20.0, 0.3)
         self.fc.goto_local(7.0, 8.0, -9.0)
@@ -130,44 +133,88 @@ class OffboardTest(OffboardCase):
         self.target(1.0, 3.0, -3.0, math.pi / 2)
         self.assertEqual(len(loop_threads()), 1)
 
-    def test_takeoff_uses_home(self):
+    def test_set_mode_external_on_the_ground_disarmed(self):
         self.px4()
-        self.ap.home = (0.0, 0.0, -2.0)
-        self.pose(1.0, 2.0, 0.0, 0.4)
+        self.pose(1.0, 2.0, 0.0)
         self.fc.set_mode(FlightMode.EXTERNAL)
-        self.fc.arm()
-        self.fc.takeoff(10)
-        self.target(1.0, 2.0, -12.0, 0.4)
+        with self.ap.lock:
+            received = [m for m in self.ap.received
+                        if m.get_type() in ("SET_POSITION_TARGET_LOCAL_NED", "COMMAND_LONG")]
+        first_command = next(i for i, m in enumerate(received) if m.get_type() == "COMMAND_LONG")
+        self.assertEqual((received[first_command].command, received[first_command].param2),
+                         (mavlink.MAV_CMD_DO_SET_MODE, 6))
+        self.assertGreater(first_command, 0)
+        self.assertEqual({(m.x, m.y, m.z) for m in received[:first_command]}, {(1.0, 2.0, 0.0)})
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+
+    def test_set_mode_external_in_the_air_replaces_the_target(self):
+        self.external()
+        self.fc.goto_local(5.0, 5.0, -5.0, 0.0)
+        self.target(5.0, 5.0, -5.0, 0.0)
+        self.pose(9.0, 9.0, -9.0, 0.0)
+        self.fc.set_mode(FlightMode.EXTERNAL)
+        self.target(9.0, 9.0, -9.0, 0.0)
+        self.assertEqual(len(loop_threads()), 1)
+
+    def test_px4_takeoff_target_then_arm(self):
+        self.px4()
+        self.ap.position = (1.0, 2.0, 0.0)
+        self.pose(1.0, 2.0, 0.0)
+        self.fc.set_mode(FlightMode.EXTERNAL)
+        self.fc.takeoff(5)
+        self.assertIs(self.fc.state.armed, True)
+        with self.ap.lock:
+            received = [m for m in self.ap.received
+                        if m.get_type() == "SET_POSITION_TARGET_LOCAL_NED"
+                        or (m.get_type() == "COMMAND_LONG" and m.command == ARM)]
+        arm = next(i for i, m in enumerate(received) if m.get_type() == "COMMAND_LONG")
+        self.assertAlmostEqual(received[arm - 1].z, -5.0)
         self.assertNotIn(mavlink.MAV_CMD_NAV_TAKEOFF, [c for c, _ in self.commands()])
+        self.assertTrue(self.ap.wait_for(lambda: abs(self.fc.pose.down + 5.0) < 1e-6))
+        self.assertEqual(self.ap.mode, OFFBOARD)
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+        self.assertEqual(self.fc._target, Setpoint(1.0, 2.0, -5.0, 0.0))
 
-    def test_takeoff_keeps_the_preconditions(self):
+    def test_px4_refused_arm_resets_the_target(self):
         self.px4()
-        self.pose(1.0, 2.0, -3.0)
+        self.ap.position = (1.0, 2.0, 0.0)
+        self.pose(1.0, 2.0, 0.0)
         self.fc.set_mode(FlightMode.EXTERNAL)
-        self.ap.home = (0.0, 0.0, 0.0)
+        self.ap.results[ARM] = [mavlink.MAV_RESULT_DENIED]
         with self.assertRaises(FcError) as cm:
-            self.fc.takeoff(10)
-        self.assertEqual(cm.exception.detail, "not armed")
-        self.target(1.0, 2.0, -3.0 + fc_module.GROUND_SETPOINT_BELOW_M, 0.0)
+            self.fc.takeoff(5)
+        self.assertEqual(cm.exception.reason, FcReason.REJECTED)
+        sent = len(self.setpoints())
+        self.assertTrue(self.ap.wait_for(lambda: len(self.setpoints()) >= sent + 3, 1.0))
+        self.assertEqual({sp.z for sp in self.setpoints()[sent + 1:]}, {0.0})
+        self.assertEqual(self.ap.position, (1.0, 2.0, 0.0))
 
-    def test_ground_setpoint_below_the_vehicle(self):
-        # PX4 detects a takeoff when the estimate drifts below a setpoint at the ground position
-        below = fc_module.GROUND_SETPOINT_BELOW_M
-        for armed, landed, down in ((False, None, -3.0 + below), (True, 1, -3.0 + below), (True, 2, -3.0),
-                                    (True, None, -3.0)):
-            with self.subTest(armed=armed, landed=landed):
-                self.px4()
-                self.ap.armed = armed
-                if landed is not None:
-                    self.ap.send_extended_sys_state(landed)
-                self.assertTrue(self.ap.wait_for(
-                    lambda: self.fc.state.armed is armed
-                    and self.fc.state.landed == {None: None, 1: True, 2: False}[landed]))
-                self.pose(1.0, 2.0, -3.0, 0.4)
-                self.fc.set_mode(FlightMode.EXTERNAL)
-                self.target(1.0, 2.0, down, 0.4)
-                self.fc.close()
-                self.ap.close()
+    def test_px4_takeoff_after_landing_needs_set_mode(self):
+        self.external()
+        # PX4 shows OFFBOARD again in the disarmed heartbeat after a landing
+        self.ap.landed_state = ON_GROUND
+        self.ap.armed = False
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed is False and self.fc.state.landed is True))
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+        self.assert_silent()
+        sent = len(self.setpoints())
+        with self.assertRaises(FcError) as cm:
+            self.fc.takeoff(5)
+        self.assertEqual((cm.exception.reason, cm.exception.detail),
+                         (FcReason.WRONG_STATE, "call set_mode(EXTERNAL) first"))
+        time.sleep(0.3)
+        self.assertEqual(len(self.setpoints()), sent)
+        self.assertNotIn(ARM, [c for c, _ in self.commands()])
+        self.fc.set_mode(FlightMode.EXTERNAL)
+        self.fc.takeoff(5)
+        self.assertIs(self.fc.state.armed, True)
+
+    def test_stream_stops_at_a_disarm(self):
+        self.external()
+        self.ap.armed = False
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed is False))
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+        self.assert_silent()
 
     def test_stop_on_mode_change_by_someone_else(self):
         self.external()
@@ -213,48 +260,10 @@ class OffboardTest(OffboardCase):
         self.assertEqual(cm.exception.reason, FcReason.TIMEOUT)
         self.assert_silent()
 
-    def test_failed_reentry_keeps_the_stream(self):
-        self.external()
-        self.fc.goto_local(5.0, 5.0, -5.0, 0.0)
-        self.pose(9.0, 9.0, -9.0, 0.0)
-        self.ap.results[mavlink.MAV_CMD_DO_SET_MODE] = [mavlink.MAV_RESULT_DENIED]
-        with self.assertRaises(FcError):
-            self.fc.set_mode(FlightMode.EXTERNAL)
-        self.assertEqual(len(loop_threads()), 1)
-        self.target(5.0, 5.0, -5.0, 0.0)
-
     def test_second_set_mode_external_keeps_one_thread(self):
         self.external()
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.assertEqual(len(loop_threads()), 1)
-
-    def test_set_mode_external_in_external_keeps_the_target(self):
-        # ArduCopter ignores a switch into the current mode and keeps flying to its target
-        self.external()
-        self.fc.goto_local(5.0, 5.0, -5.0, 0.0)
-        self.target(5.0, 5.0, -5.0, 0.0)
-        self.pose(9.0, 9.0, -9.0, 0.0)
-        sent = len(self.setpoints())
-        self.fc.set_mode(FlightMode.EXTERNAL)
-        time.sleep(0.3)
-        later = self.setpoints()[sent:]
-        self.assertGreaterEqual(len(later), 2)
-        self.assertEqual({(sp.x, sp.y, sp.z, sp.yaw) for sp in later}, {(5.0, 5.0, -5.0, 0.0)})
-
-    def test_set_mode_external_in_external_on_the_ground(self):
-        self.px4()
-        self.ap.landed_state = mavlink.MAV_LANDED_STATE_IN_AIR
-        self.ap.armed = True
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.landed is False))
-        self.pose(1.0, 2.0, -3.0)
-        self.fc.set_mode(FlightMode.EXTERNAL)
-        self.fc.goto_local(1.0, 2.0, 0.5, 0.0)
-        self.target(1.0, 2.0, 0.5, 0.0)
-        self.ap.landed_state = mavlink.MAV_LANDED_STATE_ON_GROUND
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.landed is True))
-        self.pose(1.0, 2.0, 0.0)
-        self.fc.set_mode(FlightMode.EXTERNAL)
-        self.target(1.0, 2.0, fc_module.GROUND_SETPOINT_BELOW_M, 0.0)
 
     def test_target_kept_when_telemetry_stops(self):
         self.px4()

@@ -97,6 +97,18 @@ class ConfigTest(FcCase):
         self.ap.params["PLND_TYPE"] = (1, INT8)
         self.trigger()
 
+    def test_read_error_after_a_wrong_value_reads_it_again(self):
+        self.begin()
+        self.ap.params["PLND_ENABLED"] = (0, INT8)
+        del self.ap.params["PLND_TYPE"]
+        with self.assertRaises(FcError) as cm:
+            self.trigger()
+        self.assertEqual(cm.exception.reason, FcReason.TIMEOUT)
+        self.ap.params["PLND_ENABLED"] = (1, INT8)
+        self.ap.params["PLND_TYPE"] = (1, INT8)
+        self.trigger()
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+
 
 if __name__ == "__main__":
     unittest.main()

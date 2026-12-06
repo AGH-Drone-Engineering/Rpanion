@@ -28,8 +28,7 @@ class FlightModeTest(unittest.TestCase):
         self.assertEqual(str(FlightMode.EXTERNAL), "EXTERNAL")
 
     def test_settable(self):
-        self.assertEqual(FlightMode.SETTABLE, {FlightMode.EXTERNAL, FlightMode.AUTO, FlightMode.LOITER,
-                                               FlightMode.RTL, FlightMode.LAND})
+        self.assertEqual(FlightMode.SETTABLE, {FlightMode.EXTERNAL, FlightMode.LOITER})
 
 
 if __name__ == "__main__":

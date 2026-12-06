@@ -70,6 +70,10 @@ class FakeAutopilot:
         self.home_delay = 0.0  # seconds between the ACK and HOME_POSITION
         self.home = None  # (x, y, z) sent in answer to REQUEST_MESSAGE 242
         self.setpoint_times = []  # monotonic receive time of each SET_POSITION_TARGET_LOCAL_NED
+        self.last_setpoint = None  # (x, y, z) of the last SET_POSITION_TARGET_LOCAL_NED
+        # seconds from an accepted takeoff (ArduPilot NAV_TAKEOFF, PX4 arm in OFFBOARD below the setpoint)
+        # to `position` at the takeoff altitude
+        self.takeoff_climb_s = 0.2
         self.position = None  # (north, east, down) sent with ATTITUDE (self.attitude) after each heartbeat
         self.attitude = (0.0, 0.0, 0.0)
         self.vz = None  # m/s down, sent as LOCAL_POSITION_NED after each heartbeat
@@ -229,6 +233,7 @@ class FakeAutopilot:
     def _on_set_position_target_local_ned(self, m):
         with self.lock:
             self.setpoint_times.append(time.monotonic())
+            self.last_setpoint = (m.x, m.y, m.z)
 
     def _offboard_refused(self, m):
         """PX4 denies OFFBOARD without a setpoint in the last 0.5 s."""
@@ -291,14 +296,23 @@ class FakeAutopilot:
 
     def _accept(self, m):
         self._ack(m, ACCEPTED)
+        px4 = self.autopilot == mavlink.MAV_AUTOPILOT_PX4
         if m.command == mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
             if self.apply_arm:
                 self.after(self.arm_delay_s, setattr, self, "armed", m.param1 == 1)
+            with self.lock:
+                setpoint = self.last_setpoint
+            position = self.position
+            if (px4 and m.param1 == 1 and self.mode == 6 << 16 and setpoint is not None and position is not None
+                    and setpoint[2] < position[2]):
+                self.after(self.takeoff_climb_s, self._climb_to_setpoint)
+        elif m.command == mavlink.MAV_CMD_NAV_TAKEOFF and not px4:
+            n, e, d = self.position or (0.0, 0.0, 0.0)
+            self.after(self.takeoff_climb_s, setattr, self, "position", (n, e, d - m.param7))
         elif m.command in (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_CMD_MISSION_START) and not self.apply_modes:
             if self.mode_after_ack is not None:
                 self.after(self.mode_after_ack[0], self.set_mode_now, self.mode_after_ack[1])
         elif m.command in (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_CMD_MISSION_START):
-            px4 = self.autopilot == mavlink.MAV_AUTOPILOT_PX4
             if m.command == mavlink.MAV_CMD_MISSION_START:
                 new = 4 << 16 | 4 << 24 if px4 else 3
             else:
@@ -306,6 +320,10 @@ class FakeAutopilot:
             for _ in range(self.stale_heartbeats):
                 self.heartbeat()
             self.mode = new
+
+    def _climb_to_setpoint(self):
+        with self.lock:
+            self.position = self.last_setpoint
 
     def _request(self, seq):
         encode = (self.mav.mission_request_encode if self.request_type == "MISSION_REQUEST"

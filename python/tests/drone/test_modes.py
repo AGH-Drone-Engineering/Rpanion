@@ -48,7 +48,7 @@ class DecodeTest(unittest.TestCase):
         px = {F.EXTERNAL: (1, 6, 0), F.AUTO: (1, 4, 4), F.LOITER: (1, 4, 3), F.RTL: (1, 4, 5),
               F.LAND: (1, 4, 9)}
         for backend, table in ((ArduPilotBackend(), ardu), (PX4Backend(), px)):
-            self.assertEqual(set(table), set(F.SETTABLE))
+            self.assertLessEqual(set(F.SETTABLE), set(table))
             for mode, params in table.items():
                 self.assertEqual(backend.set_mode_params(mode), params)
                 # what is set reads back as the same mode
@@ -71,8 +71,10 @@ class Px4Test(FcCase):
     def test_px4_is_detected_and_takes_commands(self):
         self.start(autopilot=mavlink.MAV_AUTOPILOT_PX4, mode=px4(3))
         self.assertEqual(self.fc.state.mode, F.POSITION)
-        self.fc.arm()
+        self.ap.armed = True
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
+        self.fc.disarm()
+        self.assertIs(self.fc.state.armed, False)
 
     def test_px4_set_mode_confirmation(self):
         self.start(autopilot=mavlink.MAV_AUTOPILOT_PX4, mode=px4(3))
@@ -97,6 +99,18 @@ class SetModeTest(FcCase):
             with self.assertRaises(FcError) as cm:
                 self.fc.set_mode(mode)
             self.assertEqual(cm.exception.reason, FcReason.REJECTED)
+        self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
+
+    def test_set_mode_refuses_other_modes(self):
+        self.start()
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
+        self.assertEqual(F.SETTABLE, frozenset((F.EXTERNAL, F.LOITER)))
+        for mode in (F.AUTO, F.LAND, F.RTL):
+            with self.assertRaises(FcError) as cm:
+                self.fc.set_mode(mode)
+            self.assertEqual((cm.exception.reason, cm.exception.detail),
+                             (FcReason.REJECTED, "use land(), rtl() or start_mission()"))
         self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
 

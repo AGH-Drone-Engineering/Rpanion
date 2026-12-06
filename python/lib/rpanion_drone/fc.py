@@ -19,7 +19,7 @@ from typing import Callable, Iterable, List, Optional, Tuple
 
 from .backends import fill_mission
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL, Link
-from .mission import MissionItem
+from .mission import MissionItem, Takeoff
 from .setpoints import Setpoint, SetpointLoop
 from .types import Battery, FcError, FcReason, FcState, FlightMode, GeoPoint, Pose, Stamp, finite
 
@@ -43,10 +43,6 @@ MISSION_STATE_NO_MISSION = 1
 MISSION_STATE_NOT_STARTED = 2
 MISSION_STATE_ACTIVE = 3
 MISSION_STATE_COMPLETE = 5
-
-# PX4 OFFBOARD on the ground: a setpoint above the position estimate starts a takeoff, so the idle
-# setpoint is below it by more than the estimate drifts
-GROUND_SETPOINT_BELOW_M = 2.0
 
 # SET_POSITION_TARGET_LOCAL_NED: position and yaw. Yaw is never ignored: ArduCopter then turns
 # the nose towards the target.
@@ -190,8 +186,9 @@ class History:
 class FlightController:
     """Autopilot state, pose history and commands.
 
-    Motion commands need EXTERNAL (GUIDED); goto_local and move also need the vehicle armed and in the
-    air. A call that finds or sees another mode or arm state than it needs raises FcError(WRONG_STATE).
+    takeoff() arms; it needs EXTERNAL set by set_mode() since the last disarm. goto_local and move need
+    EXTERNAL and the vehicle armed and in the air. A call that finds or sees another mode or arm state than
+    it needs raises FcError(WRONG_STATE).
     """
 
     def __init__(self, url: str = DEFAULT_URL, lock_path: str = DEFAULT_LOCK_PATH,
@@ -216,6 +213,10 @@ class FlightController:
         self._landed_state: Optional[int] = None
         self._landed_ns: Optional[int] = None
         self._home: Optional[Tuple[float, float, float]] = None
+        self._target: Optional[Setpoint] = None
+        # set_mode(EXTERNAL) confirmed since the last disarm
+        self._external_set = False
+        self._mission_starts_with_takeoff = False
         self._configured = False
         self._params = {}
         self._clock = ClockSync()
@@ -324,9 +325,10 @@ class FlightController:
         if not self._landed_interval_requested:
             self._landed_interval_requested = self._request_landed_interval_locked()
         armed = bool(msg.base_mode & 128)  # MAV_MODE_FLAG_SAFETY_ARMED
-        if armed != self._armed and not armed:
-            # PX4 climbs towards the stream target at the next arm
-            self._ground_target_locked()
+        if self._armed and not armed:
+            # PX4 shows OFFBOARD again after a disarm
+            self._external_set = False
+            self._setpoints.stop()
         self._armed = armed
         try:
             mode = self._link.backend.decode_mode(msg.custom_mode)
@@ -453,19 +455,21 @@ class FlightController:
         if self._configured:
             return
         self._require()
-        wrong = []
-        names = []
-        for name, op, wanted, optional in self._link.backend.required_params:
-            names.append(name)
-            value = self._optional_param(name) if optional else self._param(name)
-            if value is not None and not _PARAM_OPS[op](value, wanted):
-                wrong.append("{0}={1:g}, needs {0} {2} {3:g}".format(name, value, op, wanted))
-        if wrong:
+        required = self._link.backend.required_params
+        try:
+            wrong = []
+            for name, op, wanted, optional in required:
+                value = self._optional_param(name) if optional else self._param(name)
+                if value is not None and not _PARAM_OPS[op](value, wanted):
+                    wrong.append("{0}={1:g}, needs {0} {2} {3:g}".format(name, value, op, wanted))
+            if wrong:
+                raise FcError("autopilot parameters: " + "; ".join(wrong), FcReason.NOT_CONFIGURED)
+        except BaseException:
             # read again at the next call, after the user fixed them
             with self._cond:
-                for name in names:
+                for name, _, _, _ in required:
                     self._params.pop(name, None)
-            raise FcError("autopilot parameters: " + "; ".join(wrong), FcReason.NOT_CONFIGURED)
+            raise
         self._configured = True
 
     # -- checks --
@@ -517,75 +521,77 @@ class FlightController:
     # -- modes and arming --
 
     def set_mode(self, mode: FlightMode) -> None:
-        """Returns when the autopilot heartbeat shows the mode.
+        """EXTERNAL or LOITER; returns when the autopilot heartbeat shows the mode.
 
-        LAND and RTL go through land() and rtl().
+        EXTERNAL needs the vehicle disarmed or in the air. On PX4 the setpoint stream starts at the current
+        position before the mode command. In the air the target is the current position.
         """
         if not isinstance(mode, FlightMode):
             raise TypeError("mode must be a FlightMode")
         if mode not in FlightMode.SETTABLE:
-            raise FcError("mode {0} cannot be set".format(mode), FcReason.REJECTED)
-        if mode == FlightMode.LAND:
-            self.land()
-            return
-        if mode == FlightMode.RTL:
-            self.rtl()
-            return
+            raise FcError("mode {0} cannot be set, use land(), rtl() or start_mission()".format(mode),
+                          FcReason.REJECTED, "use land(), rtl() or start_mission()")
         self._require()
         if mode != FlightMode.EXTERNAL:
             self._set_mode(mode)
             return
-        pose = self._require_pose()
-        self._check_config()
-        if not self._link.backend.uses_setpoint_loop:
-            self._set_mode(mode)
-            return
         with self._cond:
-            ground = self._armed is False or self._landed_locked() is True
-        down = pose.down + GROUND_SETPOINT_BELOW_M if ground else pose.down
-        stream = Setpoint(pose.north, pose.east, down, pose.yaw)
+            self._check_external_entry_locked()
+        self._check_config()
+        px4 = self._link.backend.uses_setpoint_loop
         with self._mode_lock:
             with self._cond:
-                running = self._mode == FlightMode.EXTERNAL and self._setpoints.running
-                # ArduCopter keeps its target on a switch into the current mode
-                if running and not ground:
-                    stream = self._setpoints.target or stream
-                self._entering_external = True
-                try:
-                    # PX4 refuses OFFBOARD without setpoints
-                    self._start_stream_locked(stream)
-                except BaseException:
-                    self._entering_external = False
-                    raise
+                airborne = self._check_external_entry_locked()
+                pose = self._require_pose() if px4 or airborne else None
+                here = None if pose is None else Setpoint(pose.north, pose.east, pose.down, pose.yaw)
+                if px4:
+                    self._entering_external = True
+                    try:
+                        # PX4 refuses OFFBOARD without setpoints
+                        self._start_stream_locked(here)
+                    except BaseException:
+                        self._entering_external = False
+                        raise
             try:
                 self._set_mode(mode)
-            except BaseException:
-                with self._cond:
-                    # a failed switch keeps a stream that ran in EXTERNAL before the call
-                    if not running or self._mode != FlightMode.EXTERNAL:
-                        self._setpoints.stop()
-                raise
             finally:
                 with self._cond:
                     self._entering_external = False
+                    # heartbeats after the wait and before this point did not stop the stream
+                    if self._mode != FlightMode.EXTERNAL:
+                        self._setpoints.stop()
+            with self._cond:
+                self._external_set = True
+                if airborne:
+                    self._target = here
+
+    def _check_external_entry_locked(self) -> bool:
+        """True when armed; WRONG_STATE when armed on the ground."""
+        if self._armed and self._landed_locked() is True:
+            raise FcError("vehicle is armed on the ground", FcReason.WRONG_STATE, "armed on the ground")
+        return bool(self._armed)
 
     def _set_mode(self, mode: FlightMode) -> None:
         self._switch(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *self._link.backend.set_mode_params(mode))
 
     def _switch(self, mode: FlightMode, command: int, *params: float) -> None:
         """Mode command, resent only while the heartbeat shows the mode at the call or `mode`; returns
-        when the heartbeat shows `mode`."""
+        when the heartbeat shows `mode`. A disarm of a vehicle armed at the call ends it."""
         self._require()
         with self._mode_lock:
             with self._cond:
-                start = self._mode
+                start, was_armed = self._mode, self._armed
             allowed = (start, mode)
             self._link.command_long(command, *params, keep_sending=lambda: self._mode in allowed)
+
+            def valid() -> Optional[str]:
+                if self._mode not in allowed:
+                    return "flight mode changed to {0} while switching to {1}".format(self._mode, mode)
+                if was_armed and not self._armed:
+                    return "vehicle disarmed while switching to {0}".format(mode)
+                return None
             with self._cond:
-                self._wait_locked(lambda: self._mode == mode,
-                                  lambda: None if self._mode in allowed else
-                                  "flight mode changed to {0} while switching to {1}".format(self._mode, mode),
-                                  MODE_CONFIRM_TIMEOUT_S, "mode {0}".format(mode))
+                self._wait_locked(lambda: self._mode == mode, valid, MODE_CONFIRM_TIMEOUT_S, "mode {0}".format(mode))
 
     def land(self) -> None:
         self._require_armed()
@@ -596,8 +602,15 @@ class FlightController:
         self._set_mode(FlightMode.RTL)
 
     def start_mission(self) -> None:
-        """MAV_CMD_MISSION_START; ArduCopter switches to AUTO itself."""
-        self._require_armed()
+        """MAV_CMD_MISSION_START; needs the vehicle armed. ArduCopter switches to AUTO itself."""
+        self._require()
+        with self._cond:
+            if not self._armed:
+                raise FcError("vehicle is not armed", FcReason.WRONG_STATE, "call takeoff() first")
+            # in the air ArduCopter takes off in place, PX4 flies to the Takeoff position from the upload
+            if self._landed_locked() is not True and self._mission_starts_with_takeoff:
+                raise FcError("the uploaded mission starts with Takeoff and the vehicle is in the air",
+                              FcReason.WRONG_STATE, "mission starts with Takeoff, start it with a Waypoint after takeoff()")
         self._check_config()
         self._switch(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
 
@@ -607,15 +620,10 @@ class FlightController:
             if self._armed is not True:
                 raise FcError("vehicle is not armed", FcReason.WRONG_STATE, "not armed")
 
-    def _arm_disarm(self, arm: bool) -> None:
+    def _arm_disarm(self, arm: bool, valid: Callable[[], Optional[str]] = lambda: None) -> None:
         self._link.command_long(self._link.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1 if arm else 0)
         with self._cond:
-            self._wait_locked(lambda: self._armed is arm, lambda: None, MODE_CONFIRM_TIMEOUT_S,
-                              "arm" if arm else "disarm")
-
-    def arm(self) -> None:
-        self._require()
-        self._arm_disarm(True)
+            self._wait_locked(lambda: self._armed is arm, valid, MODE_CONFIRM_TIMEOUT_S, "arm" if arm else "disarm")
 
     def disarm(self) -> None:
         self._require()
@@ -638,23 +646,73 @@ class FlightController:
         self._link.upload_mission(fields)
         with self._cond:
             self._mission_len = len(items)
+            self._mission_starts_with_takeoff = bool(items) and isinstance(items[0], Takeoff)
 
     # -- motion (EXTERNAL only) --
 
     def takeoff(self, alt: float) -> None:
-        """Climb to `alt` metres above home."""
+        """Arms and takes off to `alt` metres above the current position; returns after the takeoff command.
+
+        Needs EXTERNAL set by set_mode() since the last disarm and the vehicle disarmed, not in the air.
+        ArduPilot: arm, then NAV_TAKEOFF; a failed NAV_TAKEOFF disarms. PX4: the stream target goes `alt` m
+        above the vehicle before the arm; a failed arm moves it back to the current position.
+        """
         alt = finite("alt", alt)
-        self._require_external()
-        self._require_armed()
-        if self.state.landed is False:
-            raise FcError("vehicle is already in the air", FcReason.WRONG_STATE, "already in the air")
+        if alt <= 0.0:
+            raise ValueError("alt must be above 0, got {0:g}".format(alt))
+        self._require()
         self._check_config()
-        if not self._link.backend.uses_setpoint_loop:
-            self._link.command_long(self._link.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt)
-            return
-        pose = self._require_pose()
-        home_down = self._home_ned()[2]
-        self._stream(Setpoint(pose.north, pose.east, home_down - alt, pose.yaw), takeoff=True)
+        px4 = self._link.backend.uses_setpoint_loop
+        with self._cond:
+            if self._mode != FlightMode.EXTERNAL:
+                raise FcError("flight mode is {0}, EXTERNAL is required".format(self._mode), FcReason.WRONG_STATE,
+                              "call set_mode(EXTERNAL) first")
+            if not self._external_set:
+                raise FcError("EXTERNAL was not set by set_mode() since the last disarm", FcReason.WRONG_STATE,
+                              "call set_mode(EXTERNAL) first")
+            if self._armed:
+                raise FcError("vehicle is armed", FcReason.WRONG_STATE, "already armed")
+            if self._landed_locked() is False:
+                raise FcError("vehicle is already in the air", FcReason.WRONG_STATE, "already in the air")
+            pose = self._require_pose()
+            target = Setpoint(pose.north, pose.east, pose.down - alt, pose.yaw)
+            if px4:
+                self._start_stream_locked(target)
+
+        def in_external() -> Optional[str]:
+            if self._mode != FlightMode.EXTERNAL:
+                return "flight mode changed to {0} during takeoff".format(self._mode)
+            return None
+        if px4:
+            # a running stream sends the new target only at its next period
+            self._send_setpoint(target)
+            try:
+                self._arm_disarm(True, in_external)
+            except BaseException:
+                now = self.pose or pose
+                self._setpoints.set(Setpoint(now.north, now.east, now.down, now.yaw))
+                raise
+            with self._cond:
+                self._home = None
+        else:
+            self._arm_disarm(True, in_external)
+            with self._cond:
+                self._home = None
+            try:
+                self._link.command_long(self._link.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt)
+            except BaseException:
+                try:
+                    self._arm_disarm(False)
+                except Exception as exc:
+                    log.warning("disarm after the failed takeoff command failed: %s", exc)
+                raise
+        with self._cond:
+            self._target = target
+        # both autopilots set home at the arm; _home_ned requests it again while it is missing
+        try:
+            self._link.request_message(242)  # HOME_POSITION
+        except FcError as exc:
+            log.warning("HOME_POSITION request after the arm failed: %s", exc)
 
     def goto_local(self, north: float, east: float, down: float, yaw: Optional[float] = None) -> None:
         """Position target in local NED (metres); yaw in radians from north, None keeps the current heading."""
@@ -698,7 +756,7 @@ class FlightController:
     def _check_airborne_locked(self) -> None:
         # PX4 OFFBOARD takes off towards a target above the vehicle, ArduCopter GUIDED ignores it on the ground
         if self._armed is not True:
-            raise FcError("vehicle is not armed", FcReason.WRONG_STATE, "not armed, call arm() and takeoff() first")
+            raise FcError("vehicle is not armed", FcReason.WRONG_STATE, "not armed, call takeoff() first")
         if self._landed_locked() is True:
             raise FcError("vehicle is on the ground", FcReason.WRONG_STATE, "on the ground, call takeoff() first")
 
@@ -707,26 +765,12 @@ class FlightController:
             raise FcError("flight controller is closed", FcReason.NOT_CONNECTED)
         self._setpoints.start(target)
 
-    def _stream(self, target: Setpoint, takeoff: bool = False) -> None:
+    def _stream(self, target: Setpoint) -> None:
         """New PX4 OFFBOARD target; starts the stream when EXTERNAL was set elsewhere."""
         with self._cond:
             self._check_external_locked()
-            if not takeoff:
-                self._check_airborne_locked()
-            elif self._armed is not True:
-                raise FcError("vehicle is not armed", FcReason.WRONG_STATE, "not armed")
+            self._check_airborne_locked()
             self._start_stream_locked(target)
-
-    def _ground_target_locked(self) -> None:
-        """Replaces the target of a running stream with GROUND_SETPOINT_BELOW_M below the vehicle."""
-        if not self._setpoints.running:
-            return
-        position, attitude = self._positions.last(), self._attitudes.last()
-        if position is None or attitude is None:
-            self._setpoints.stop()
-            return
-        north, east, down = position[1]
-        self._setpoints.set(Setpoint(north, east, down + GROUND_SETPOINT_BELOW_M, quat_to_euler(attitude[1])[2]))
 
     def _send_setpoint(self, target: Setpoint) -> None:
         self._setpoint(self._link.mavlink.MAV_FRAME_LOCAL_NED, *target)

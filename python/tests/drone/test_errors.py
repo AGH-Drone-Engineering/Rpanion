@@ -26,26 +26,26 @@ class ErrorReasonTest(FcCase):
                          {"NOT_CONNECTED", "IN_USE", "UNSUPPORTED_VEHICLE", "NOT_CONFIGURED", "WRONG_STATE", "REJECTED",
                           "TIMEOUT", "NO_TELEMETRY", "TARGET_NOT_BELOW"})
         self.start(wait=False)
-        self.assertEqual(self.reason(self.fc.arm), FcReason.NOT_CONNECTED)
+        self.assertEqual(self.reason(self.fc.disarm), FcReason.NOT_CONNECTED)
         self.assertEqual(self.reason(lambda: FlightController(self.ap.url, self.lock_path)), FcReason.IN_USE)
 
     def test_unsupported_vehicles(self):
         self.start(mav_type=mavlink.MAV_TYPE_FIXED_WING, wait=False)
         self.ap.heartbeats = True
-        self.assertEqual(self.reason(self.fc.arm), FcReason.UNSUPPORTED_VEHICLE)
+        self.assertEqual(self.reason(self.fc.disarm), FcReason.UNSUPPORTED_VEHICLE)
 
     def test_unsupported_autopilot(self):
         self.start(autopilot=mavlink.MAV_AUTOPILOT_GENERIC, wait=False)
         self.ap.heartbeats = True
-        self.assertEqual(self.reason(self.fc.arm), FcReason.UNSUPPORTED_VEHICLE)
+        self.assertEqual(self.reason(self.fc.disarm), FcReason.UNSUPPORTED_VEHICLE)
 
     def test_command_and_mode_reasons(self):
         self.start(mode=LOITER)
         self.assertEqual(self.reason(lambda: self.fc.goto_local(1, 1, -1, 0.0)), FcReason.WRONG_STATE)
         self.ap.results[mavlink.MAV_CMD_COMPONENT_ARM_DISARM] = [mavlink.MAV_RESULT_DENIED]
-        self.assertEqual(self.reason(self.fc.arm), FcReason.REJECTED)
+        self.assertEqual(self.reason(self.fc.disarm), FcReason.REJECTED)
         self.ap.results[mavlink.MAV_CMD_COMPONENT_ARM_DISARM] = [DROP] * 4
-        self.assertEqual(self.reason(self.fc.arm), FcReason.TIMEOUT)
+        self.assertEqual(self.reason(self.fc.disarm), FcReason.TIMEOUT)
 
     def test_mode_not_shown(self):
         self.start()
@@ -81,7 +81,7 @@ class ErrorReasonTest(FcCase):
         self.ap.send_statustext("PreArm: GPS not healthy")
         self.assertTrue(self.ap.wait_for(lambda: self.fc._link.last_statustext() is not None))
         with self.assertRaises(FcError) as cm:
-            self.fc.arm()
+            self.fc.disarm()
         self.assertEqual(cm.exception.reason, FcReason.REJECTED)
         self.assertEqual(cm.exception.detail, "PreArm: GPS not healthy")
 
@@ -91,7 +91,7 @@ class ErrorReasonTest(FcCase):
         self.ap.results[mavlink.MAV_CMD_COMPONENT_ARM_DISARM] = [mavlink.MAV_RESULT_FAILED]
         self.ap.reject_text = ("Arm: AUTO mode not armable", 0.05)
         with self.assertRaises(FcError) as cm:
-            self.fc.arm()
+            self.fc.disarm()
         self.assertEqual(cm.exception.detail, "Arm: AUTO mode not armable")
 
     def test_old_statustext_is_not_used(self):
@@ -101,7 +101,7 @@ class ErrorReasonTest(FcCase):
         self.assertTrue(self.ap.wait_for(lambda: self.fc._link.last_statustext() is not None))
         time.sleep(3.0)
         with self.assertRaises(FcError) as cm:
-            self.fc.arm()
+            self.fc.disarm()
         self.assertIsNone(cm.exception.detail)
 
 

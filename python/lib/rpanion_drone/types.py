@@ -91,8 +91,8 @@ class FlightMode:
 
 for _name in ("EXTERNAL", "AUTO", "LOITER", "RTL", "LAND", "POSITION", "ALTITUDE", "STABILIZED", "ACRO"):
     setattr(FlightMode, _name, FlightMode(_name))
-FlightMode.SETTABLE = frozenset((FlightMode.EXTERNAL, FlightMode.AUTO, FlightMode.LOITER, FlightMode.RTL,
-                                 FlightMode.LAND))
+# LAND, RTL and AUTO go through land(), rtl() and start_mission()
+FlightMode.SETTABLE = frozenset((FlightMode.EXTERNAL, FlightMode.LOITER))
 
 
 @dataclass(frozen=True)

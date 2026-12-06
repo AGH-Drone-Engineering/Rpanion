@@ -34,7 +34,8 @@ class ModeTest(FcCase):
 
     def test_land_rtl_start_mission(self):
         self.start()
-        self.fc.arm()
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.fc.land()
         self.assertEqual(self.fc.state.mode, FlightMode.LAND)
         self.fc.rtl()
@@ -92,14 +93,13 @@ class ModeTest(FcCase):
             self.fc.goto_local(0, 0, -5)
         self.assertEqual(cm.exception.reason, FcReason.WRONG_STATE)
 
-    def test_arm_disarm(self):
+    def test_disarm(self):
         self.start()
-        self.fc.arm()
+        self.ap.armed = True
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.fc.disarm()
-        self.assertTrue(self.ap.wait_for(lambda: not self.fc.state.armed))
-        self.assertEqual([m.param1 for m in self.ap.messages("COMMAND_LONG")], [1, 0])
-
+        self.assertIs(self.fc.state.armed, False)
+        self.assertEqual([m.param1 for m in self.ap.messages("COMMAND_LONG")], [0])
 
 class MotionTest(FcCase):
     def start(self, **kw):
@@ -177,20 +177,6 @@ class MotionTest(FcCase):
         with self.assertRaisesRegex(FcError, "pass yaw"):
             self.fc.goto_local(1, 2, -3)
 
-    def test_takeoff(self):
-        self.start()
-        self.fc.arm()
-        self.fc.takeoff(12.5)
-        cmd = self.ap.messages("COMMAND_LONG")[-1]
-        self.assertEqual((cmd.command, cmd.param7), (mavlink.MAV_CMD_NAV_TAKEOFF, 12.5))
-
-    def test_takeoff_refused_by_the_autopilot(self):
-        self.start()
-        self.fc.arm()
-        self.ap.results[mavlink.MAV_CMD_NAV_TAKEOFF] = [mavlink.MAV_RESULT_FAILED]
-        with self.assertRaisesRegex(FcError, "FAILED"):
-            self.fc.takeoff(5)
-
 
 ARDU, PX4 = mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, mavlink.MAV_AUTOPILOT_PX4
 START_MODE = {ARDU: LOITER, PX4: 3 << 16}  # LOITER, POSCTL
@@ -208,14 +194,15 @@ class GroundMotionTest(FcCase):
                 self.ap.close()
 
     def external(self, autopilot, armed, landed_state=None):
+        """EXTERNAL set disarmed on the ground, then the given arm and landed state."""
         self.start(autopilot=autopilot, mode=START_MODE[autopilot])
         self.ap.position = (1.0, 2.0, -3.0)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.pose is not None))
+        self.fc.set_mode(FlightMode.EXTERNAL)
         self.ap.landed_state = landed_state
         self.ap.armed = armed
         landed = {None: None, ON_GROUND: True, IN_AIR: False}[landed_state]
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed is armed and self.fc.state.landed is landed
-                                         and self.fc.pose is not None))
-        self.fc.set_mode(FlightMode.EXTERNAL)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed is armed and self.fc.state.landed is landed))
 
     def setpoints(self):
         return [(sp.x, sp.y, sp.z) for sp in self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")]
@@ -227,34 +214,46 @@ class GroundMotionTest(FcCase):
                 call()
             self.assertEqual((cm.exception.reason, cm.exception.detail), (FcReason.WRONG_STATE, detail))
 
-    def assert_ground_target(self, autopilot, since=0):
-        """ArduPilot: no setpoint; PX4: the setpoints from `since` are below the vehicle."""
+    def assert_target_unchanged(self, autopilot):
+        """ArduPilot: no setpoint; PX4: the stream keeps the position from set_mode."""
         if autopilot == ARDU:
             self.assertEqual(self.setpoints(), [])
             return
-        ground = (1.0, 2.0, -3.0 + fc_module.GROUND_SETPOINT_BELOW_M)
         sent = len(self.setpoints())
         self.assertTrue(self.ap.wait_for(lambda: len(self.setpoints()) >= sent + 3, 1.0))
-        self.assertEqual(set(self.setpoints()[since:]), {ground})
+        self.assertEqual(set(self.setpoints()), {(1.0, 2.0, -3.0)})
 
     def test_motion_rejected_while_disarmed(self):
         for autopilot in self.each():
             self.external(autopilot, armed=False)
-            self.assert_rejected("not armed, call arm() and takeoff() first")
-            self.assert_ground_target(autopilot)
-            # PX4 climbs towards a target above the vehicle as soon as it is armed
-            self.fc.arm()
-            self.assert_ground_target(autopilot)
+            self.assert_rejected("not armed, call takeoff() first")
+            self.assert_target_unchanged(autopilot)
 
     def test_motion_rejected_on_the_ground(self):
         for autopilot in self.each():
             self.external(autopilot, armed=True, landed_state=ON_GROUND)
             self.assert_rejected("on the ground, call takeoff() first")
-            self.assert_ground_target(autopilot)
+            self.assert_target_unchanged(autopilot)
             self.ap.landed_state = IN_AIR
             self.assertTrue(self.ap.wait_for(lambda: self.fc.state.landed is False))
             self.fc.goto_local(5.0, 5.0, -10.0, 0.0)
             self.assertTrue(self.ap.wait_for(lambda: self.setpoints()[-1:] == [(5.0, 5.0, -10.0)]))
+
+    def test_set_mode_external_armed_on_the_ground_refused(self):
+        for autopilot in self.each():
+            self.start(autopilot=autopilot, mode=START_MODE[autopilot])
+            self.ap.position = (1.0, 2.0, 0.0)
+            self.ap.landed_state = ON_GROUND
+            self.ap.armed = True
+            self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.landed is True
+                                             and self.fc.pose is not None))
+            with self.assertRaises(FcError) as cm:
+                self.fc.set_mode(FlightMode.EXTERNAL)
+            self.assertEqual((cm.exception.reason, cm.exception.detail), (FcReason.WRONG_STATE, "armed on the ground"))
+            time.sleep(0.2)
+            self.assertEqual(self.setpoints(), [])
+            self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
+            self.assertEqual(self.ap.messages("PARAM_REQUEST_READ"), [])
 
     def test_motion_with_the_landed_state_unknown(self):
         # ArduCopter without EXTENDED_SYS_STATE
@@ -263,16 +262,6 @@ class GroundMotionTest(FcCase):
             self.fc.move(forward=2.0)
             self.assertTrue(self.ap.wait_for(lambda: self.setpoints()[-1:] == [
                 (2.0, 0.0, 0.0) if autopilot == ARDU else (3.0, 2.0, -3.0)]))
-
-    def test_px4_disarm_in_external_replaces_the_target(self):
-        self.external(PX4, armed=True, landed_state=IN_AIR)
-        self.fc.goto_local(5.0, 5.0, -10.0, 0.0)
-        self.assertTrue(self.ap.wait_for(lambda: self.setpoints()[-1:] == [(5.0, 5.0, -10.0)]))
-        self.fc.disarm()
-        sent = len(self.setpoints())
-        self.assert_ground_target(PX4, since=sent)
-        self.fc.arm()
-        self.assert_ground_target(PX4, since=sent)
 
 
 if __name__ == "__main__":
