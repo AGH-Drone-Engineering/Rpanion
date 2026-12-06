@@ -3,60 +3,53 @@
 Python API for scripts on the drone. `d.fc`: ArduCopter or PX4 over MAVLink. `d.camera`: frames from the [onboard vision buffer](video.md#onboard-scripts).
 
 ```python
-import time
-
 from rpanion_drone import Drone, FlightMode
 
-with Drone(calibration="cam.yaml") as d:
+with Drone() as d:
     d.fc.set_mode(FlightMode.EXTERNAL)
-    d.fc.arm()
     d.fc.takeoff(5)
-    while d.fc.gps.alt_rel < 4.5:              # takeoff() returns before the climb
-        time.sleep(0.2)
+    d.fc.wait_done()
     d.fc.move(forward=2)
-    time.sleep(5)                              # move() returns before the drone arrives
-    d.fc.land(precision=True)
-    while d.fc.state.landed is not True:
-        frame = d.camera.read(timeout=0.2)
-        hit = detect(frame)                    # (u, v) or None, user code
-        if hit:
-            d.landing_target_pixel(*hit)
+    d.fc.wait_done()
+    d.fc.land()
+    d.fc.wait_done()
 ```
 
 ## Before you start
 
 - **Running:** `python3 script.py` in any directory on the drone.
-- **Units:** metres and radians. Local frame NED, north-east-down, from the EKF origin; yaw clockwise from north. Missions: degrees and metres above home.
+- **Units:** metres and radians. Local frame NED, north-east-down, from the EKF origin; yaw clockwise from north. `goto` and missions: degrees and metres above home.
 - **One `d.fc` per drone:** the first process that uses `d.fc` holds the lock; another one gets `FcError` with its PID. `d.camera` has no limit.
-- **Autopilot parameters** are set by the user; the facade never sets them. It reads the parameters listed under [Required parameters](#required-parameters). It requests `HOME_POSITION` once with `MAV_CMD_REQUEST_MESSAGE` when it needs it. It changes one stream rate: on ArduPilot it requests `EXTENDED_SYS_STATE` every 200 ms with `MAV_CMD_SET_MESSAGE_INTERVAL`. Stream rate parameters: ArduPilot `MAVn_*` from 4.7 with USB as `MAV1`, `SRn_*` up to 4.6 with USB as `SR0`; PX4 `MAV_n_*`.
+- **Autopilot parameters** are set by the user; the facade never sets them. It reads the parameters listed under [Required parameters](#required-parameters). It requests `HOME_POSITION` with `MAV_CMD_REQUEST_MESSAGE` after the arm and when it needs it. It changes one stream rate: on ArduPilot it requests `EXTENDED_SYS_STATE` every 200 ms with `MAV_CMD_SET_MESSAGE_INTERVAL`. Stream rate parameters: ArduPilot `MAVn_*` from 4.7 with USB as `MAV1`, `SRn_*` up to 4.6 with USB as `SR0`; PX4 `MAV_n_*`.
 
   | Stream | Messages | Needed for |
   |---|---|---|
-  | `POSITION` | `LOCAL_POSITION_NED`, `GLOBAL_POSITION_INT` | `pose`, `gps`, `pose_at`, landing target, vertical speed for `pilot_override` |
-  | `EXTRA1` | `ATTITUDE` | `pose`, `pose_at`, landing target |
+  | `POSITION` | `LOCAL_POSITION_NED`, `GLOBAL_POSITION_INT` | `pose`, `gps`, `pose_at`, `goto`, `wait_done`, camera calls |
+  | `EXTRA1` | `ATTITUDE` | `pose`, `pose_at`, camera calls |
   | `EXT_STAT` | `SYS_STATUS`, `MISSION_CURRENT` | battery, `mission_progress` |
-  | `EXTRA3` | `DISTANCE_SENSOR` | rangefinder as landing target distance |
+  | `EXTRA3` | `DISTANCE_SENSOR` | rangefinder |
   | none; ArduPilot: requested by the facade | `EXTENDED_SYS_STATE` | `state.landed` |
-  | none | `HOME_POSITION` | `rtl(precision=True)`, `takeoff` on PX4 |
-  | none | `STATUSTEXT` | `FcError.detail`, PX4 disarm reason for `pilot_override` |
+  | none | `HOME_POSITION` | `goto`, requested by the facade |
+  | none | `STATUSTEXT` | `FcError.detail` |
 
-  10 Hz is enough. ArduPilot 4.7 skips `SRn_*` lines in a parameter file without a warning; a firmware update converts stored values. Mission Planner or QGroundControl connected through the router override the rates while connected. PX4 sends `EXTENDED_SYS_STATE` by default in every MAVLink mode except Iridium, for example 5 Hz in Onboard and 1 Hz in Normal. ArduCopter 4.6 sends it in no stream. The facade asks ArduPilot for it every 200 ms on the facade's link, once per connection and again after an autopilot reboot; without the message `state.landed` is `None`. `STATUSTEXT` is sent by the autopilot without a rate setting. PX4 sends it on a link only while a GCS heartbeat arrives on that link, for example from QGroundControl through the router. `HOME_POSITION` is requested by the facade.
-- **Someone else takes control:** see [Pilot override](#pilot-override). Motion commands and `arm()` raise `PilotOverride` until the script calls `set_mode`, `land`, `rtl` or `start_mission`. The connection stays; reading, `land`, `rtl` keep working. A script may wait for the pilot to switch to `EXTERNAL`, `d.fc.state.mode == FlightMode.EXTERNAL`, and then call `set_mode(FlightMode.EXTERNAL)`.
+  10 Hz is enough. ArduPilot 4.7 skips `SRn_*` lines in a parameter file without a warning; a firmware update converts stored values. Mission Planner or QGroundControl connected through the router override the rates while connected. PX4 sends `EXTENDED_SYS_STATE` by default in every MAVLink mode except Iridium. ArduCopter 4.6 sends it in no stream. The facade asks ArduPilot for it every 200 ms on its link, once per connection and again after an autopilot reboot; without the message `state.landed` is `None`. `STATUSTEXT` is sent by the autopilot without a rate setting. PX4 sends it on a link only while a GCS heartbeat arrives on that link, for example from QGroundControl through the router.
+- **Mode changes:** the facade changes the mode only in `set_mode`, `land`, `rtl` and `start_mission`. Every other call checks that mode and arm state are what it needs and raises `FcError(WRONG_STATE)` otherwise. The same check runs during every wait.
+- **Arming:** only `takeoff` arms. There is no `arm()`. After a landing or a disarm the script calls `set_mode(EXTERNAL)` again before the next `takeoff`. This holds on both autopilots.
 - **Script dies in `EXTERNAL`:**
   - ArduPilot: the facade does nothing. The drone flies to the last target and hovers in GUIDED until the pilot or GCS takes over. `GUID_TIMEOUT` does not apply to position targets; `FS_GCS_*` reacts only to a GCS heartbeat from system 255.
-  - PX4: the setpoint stream stops with the script. After `COM_OF_LOSS_T` PX4 leaves OFFBOARD and applies its failsafe. `d.close()` and leaving the `with` block stop the stream the same way.
-- **Pilot sticks:** in PX4 moving the RC sticks can switch to `POSITION` and sets `pilot_override`, depending on `MAN_OVERRIDE_SPD`. In ArduPilot GUIDED and AUTO ignore the sticks.
-- **Blocking:** `set_mode`, `arm`, `disarm`, `land`, `rtl`, `upload_mission` and `start_mission` return after the autopilot confirmed the change; `rtl(precision=True)` returns when the drone is over home. `goto_local`, `move` and `landing_target` return after sending. `takeoff` on ArduPilot returns after `COMMAND_ACK` and can raise `REJECTED` or `TIMEOUT`; on PX4 it sets the setpoint target and returns. No call waits for the drone to reach its target or altitude: after `takeoff` wait for the altitude, for example with `gps.alt_rel`, before `goto_local` or `move`. Called at once after `takeoff`, they raise `FcError(REJECTED)` while `state.landed` is still `True`, and the climb goes on. Properties return the latest value.
+  - PX4: the setpoint stream stops with the script. PX4 leaves OFFBOARD after `COM_OF_LOSS_T` and `COM_OBL_RC_ACT = 5` makes it hold. `d.close()` and leaving the `with` block stop the stream the same way.
+- **Pilot sticks:** in ArduPilot GUIDED and AUTO ignore the sticks. See [Pilot](#pilot).
 - **Security:** no access control; anyone on the drone's network can already send MAVLink through the router.
 
 ## Drone
 
 | Member | Description |
 |---|---|
-| `Drone(calibration=None, *, fc_url, fc_lock_path, vision_path, vision_ctl_path)` | `calibration`: camera calibration file, OpenCV FileStorage or `camera_info` YAML. Other arguments are for tests. Context manager. |
+| `Drone(calibration=None, rangefinder_id=None, *, fc_url, fc_lock_path, vision_path, vision_ctl_path)` | `calibration`: camera calibration file, OpenCV FileStorage or `camera_info` YAML. `rangefinder_id`: `DISTANCE_SENSOR` id of the downward rangefinder; `None` takes the first downward sensor seen after the connection. Other arguments are for tests. Context manager. |
 | `d.fc` → `FlightController` | opened on first access, takes the lock |
 | `d.camera` → `Camera` | opened on first access |
-| `d.landing_target_pixel(u, v, height=None)` → `str` | see [Precision landing](#precision-landing) |
+| `d.hover_above_pixel(u, v, above, height=None)` | see [Camera calls](#camera-calls) |
+| `d.landing_target_pixel(u, v, height=None)` → `str` | see [Camera calls](#camera-calls) |
 | `d.close()` | releases resources; does not change the flight |
 
 ## d.fc: state
@@ -68,107 +61,118 @@ with Drone(calibration="cam.yaml") as d:
 | `pose` | `Pose \| None` | latest position and attitude; on PX4 it can jump when the autopilot resets the local frame origin |
 | `gps` | `GeoPoint \| None` | latest global position from the EKF, not the raw GPS fix |
 | `pose_at(stamp)` | `Pose \| None` | pose at a frame capture time given as `Stamp` or monotonic ns, interpolated; `None` outside the last 5 s |
-| `mission_progress` | `int \| None` | index of the current item in the uploaded list, 0 for the first item on both autopilots; `None` when `state.mode` is not `AUTO`, while disarmed, while `state.landed` is `True`, before the first `MISSION_CURRENT`, while the autopilot reports no mission or the mission not started, and when it reports the mission complete. On PX4 after the facade's switch to `AUTO.PRECLAND` at a `Land(precision=True)` item it stays that item's index while `state.mode` is `LAND` |
-| `pilot_override` | `bool` | `True` after someone else took control, see [Pilot override](#pilot-override); cleared when a heartbeat shows the mode of `set_mode`, `land`, `rtl` or `start_mission` |
+| `mission_progress` | `int \| None` | index of the current item in the uploaded list, 0 for the first item on both autopilots; `None` when `state.mode` is not `AUTO`, while disarmed, while `state.landed` is `True`, before the first `MISSION_CURRENT`, while the autopilot reports no mission or the mission not started, and when it reports the mission complete |
 
 ## d.fc: modes and commands
 
-Each waits for `COMMAND_ACK`; a timeout is retried 3 times at 1 s. Rejection: `FcError` with `reason` and `detail`, see [Errors](#errors).
+Rejection by the autopilot: `FcError(REJECTED)` with `detail`, see [Errors](#errors). A command that gets no `COMMAND_ACK` is sent again 3 times at 1 s. A mode command is sent again only while the heartbeat shows the mode at the call or the requested mode. Each blocking wait ends with `NOT_CONNECTED` after 3 s without a heartbeat, `WRONG_STATE` when mode or arm state leave what the call needs, and `TIMEOUT` at its limit.
 
-| Member | Description |
-|---|---|
-| `set_mode(mode: FlightMode)` | `EXTERNAL`, `AUTO`, `LOITER`, `RTL` or `LAND`; returns when a heartbeat shows the mode. Other modes: `FcError(REJECTED)`. `EXTERNAL` without `pose`: `FcError(NO_TELEMETRY)`. `LAND` and `RTL` are `land()` and `rtl()` |
-| `arm()`, `disarm()` | return when a heartbeat shows the new state, otherwise `FcError(ARM_NOT_CONFIRMED)` after 3 s. `arm()` raises `PilotOverride` while `pilot_override` is `True`; call `set_mode` first |
-| `land(precision=False)` | `LAND`; on PX4 `AUTO.LAND`. With `precision=True` the facade accepts `landing_target`, ArduPilot `LAND` and PX4 `AUTO.PRECLAND` |
-| `rtl(precision=False)` | requires `armed`, otherwise `FcError(REJECTED)`; `RTL`. With `precision=True` the call waits until the drone is less than 2 m horizontally from `HOME_POSITION`, then switches to `land(precision=True)`. The wait ends with `FcError(TIMEOUT)` after 30 s plus 2 s per metre of the distance to home at the call, with `PilotOverride` when `pilot_override` becomes `True` and with `FcError(NOT_CONNECTED)` when the link is lost |
-| `start_mission()` | requires `armed`, otherwise `FcError(REJECTED)`; `MAV_CMD_MISSION_START`; the autopilot switches to AUTO |
-| `upload_mission(items)` | replaces the mission, see [Missions](#missions) |
+| Call | Returns | Needs, otherwise `WRONG_STATE` | ArduCopter | PX4 |
+|---|---|---|---|---|
+| `set_mode(EXTERNAL)` | heartbeat shows the mode | disarmed, or armed in the air | GUIDED | setpoint stream at the current position, then OFFBOARD |
+| `set_mode(LOITER)` | heartbeat shows the mode | none | LOITER | AUTO.LOITER |
+| `takeoff(alt)` | after the arm and the takeoff command | `EXTERNAL` set by `set_mode` since the last disarm, disarmed, not in the air | arm, then `MAV_CMD_NAV_TAKEOFF` to `alt` | stream target `alt` above the current position, then arm; PX4 climbs to the target |
+| `goto(lat, lon, alt, yaw=None)` | after sending | `EXTERNAL`, armed, not on the ground | target converted to local NED from `gps` and `pose`; `alt` above home | as ArduCopter |
+| `goto_local(north, east, down, yaw=None)` | after sending | as `goto` | `SET_POSITION_TARGET_LOCAL_NED` | new stream target |
+| `move(forward=0, right=0, up=0, yaw=None)` | after sending | as `goto` | target from the current `pose` | as ArduCopter |
+| `land()` | heartbeat shows the mode | armed | LAND | AUTO.PRECLAND |
+| `rtl()` | heartbeat shows the mode | armed | RTL | AUTO.RTL |
+| `disarm()` | heartbeat shows disarmed | none | none | none |
+| `wait_done(timeout=None, radius=0.5)` | the operation ends, see [wait_done](#wait_done) | none | none | none |
+| `wait_mode(mode, timeout=None)` | `state.mode == mode` | none | none | none |
+| `upload_mission(items)` | mission uploaded | items as in [Missions](#missions) | home placeholder at sequence 0 | no placeholder |
+| `start_mission()` | heartbeat shows `AUTO` | armed; the uploaded mission does not start with `Takeoff` while in the air | `MAV_CMD_MISSION_START` | `MAV_CMD_MISSION_START` |
 
-Precision landing is active from `land(precision=True)` or `rtl(precision=True)` until the drone is on the ground, is disarmed, `pilot_override` becomes `True`, or the script calls another mode command. In a mission it is active in `AUTO` while `mission_progress` is a `Land(precision=True)` item. On PX4 the facade then switches to `AUTO.PRECLAND` itself, see [Missions](#missions); from there it is active as after `land(precision=True)`.
+- `set_mode` accepts `EXTERNAL` and `LOITER`; any other mode raises `FcError(REJECTED)`.
+- `alt` of `takeoff` is measured from the take-off position. Both autopilots set home at the arm, so afterwards `alt` of `goto` above home is the same height. `takeoff` requests a new `HOME_POSITION` after the arm.
+- `takeoff` raises `WRONG_STATE` when `EXTERNAL` was not set by `set_mode` since the last disarm. After a landing both autopilots need `set_mode(EXTERNAL)` again.
+- On ArduPilot a `MAV_CMD_NAV_TAKEOFF` that is rejected or times out makes the facade disarm. Retrying needs `set_mode(EXTERNAL)` again.
+- On PX4 a failed arm moves the stream target back to the current position.
+- Yaw is always sent, so the drone does not turn towards the target. `yaw` of `goto` and `goto_local` is absolute, `None` keeps the heading. `yaw` of `move` is relative, positive clockwise, `None` makes no turn.
+- `move` is computed from the pose at the call.
 
-## d.fc: motion
+### wait_done
 
-Require `EXTERNAL`, otherwise `FcError(WRONG_MODE)`; `PilotOverride` while `pilot_override` is `True`. `goto_local` and `move` also require the drone armed and in the air: `FcError(REJECTED)` while not armed or while `state.landed` is `True`, with `detail` `not armed, call arm() and takeoff() first` or `on the ground, call takeoff() first`. Yaw is always sent, so the drone does not turn towards the target.
+The facade keeps the current operation. `takeoff`, `goto`, `goto_local`, `move`, `hover_above_pixel`, `land` and `rtl` set it. `set_mode`, `disarm`, `start_mission` and the end or failure of a wait clear it.
 
-On PX4 `EXTERNAL` is OFFBOARD. `set_mode(EXTERNAL)` starts a thread that sends `SET_POSITION_TARGET_LOCAL_NED` at 10 Hz, first with the current position and heading. On the ground, disarmed or with `state.landed` `True`, the first target is 2 m below the current position: PX4 starts a takeoff when the target is above its position estimate, and the estimate drifts on the ground. The motors stay idle until `takeoff`, and PX4 disarms after `COM_DISARM_PRFLT` without one. The motion commands only replace the target. At a disarm in `EXTERNAL` the target moves to 2 m below the current position, so the next `arm()` does not climb. `set_mode(EXTERNAL)` while `EXTERNAL` is already set keeps the current target in the air, as ArduPilot does; on the ground or disarmed it sets the target 2 m below the current position. The stream stops when the mode is not `EXTERNAL`, when `pilot_override` becomes `True`, when no autopilot heartbeat arrives for 3 s, two missed PX4 heartbeats, on `land`, `rtl`, any other `set_mode` and `close()`. After a link loss of 3 s or more PX4 stays in its failsafe mode; a motion command or `set_mode(EXTERNAL)` starts the stream again. Apart from it, the facade transmits without a call from the script only the switch to `AUTO.PRECLAND` at a mission `Land(precision=True)` item and, on ArduPilot, the `EXTENDED_SYS_STATE` interval request. `move` is computed from the pose at the call.
+| Last call | `wait_done` returns | Allowed state during the wait |
+|---|---|---|
+| `takeoff(alt)` | the drone is closer than `radius` to the take-off point at height `alt` | armed, `EXTERNAL` |
+| `goto`, `goto_local`, `move`, `hover_above_pixel` | the drone is closer than `radius` to the target, distance in 3D | armed, `EXTERNAL` |
+| `land`, `rtl` | the drone disarmed; `radius` is ignored | mode LAND or RTL while armed |
+| none | at once | none |
 
-| Member | Description |
-|---|---|
-| `takeoff(alt)` | `alt` above home; requires `armed`, otherwise `FcError(REJECTED)`, and `FcError(REJECTED)` when `state.landed` is `False`. ArduPilot: sends `MAV_CMD_NAV_TAKEOFF` and waits for `COMMAND_ACK`. PX4: sets the setpoint target at the current north and east, altitude from `HOME_POSITION` |
-| `goto_local(north, east, down, yaw=None)` | point in the local frame; `yaw` absolute, `None` keeps the heading |
-| `move(forward=0, right=0, up=0, yaw=None)` | offset from the current position in the drone's frame; `yaw` relative, positive clockwise, `None` no turn |
+- `landing_target_pixel` does not change the operation.
+- A new target set during the wait replaces the old one; `wait_done` waits for the new one.
+- A pilot mode change during the wait raises `FcError(WRONG_STATE)`.
+- `timeout` in seconds; `TIMEOUT` when it runs out.
+- Landing and RTL always end with a disarm, so `wait_done` after them returns. ArduCopter disarms after a landing in LAND and in RTL.
 
-## Pilot override
+### PX4 setpoint stream
 
-The facade watches the autopilot from the script's first `set_mode`, `land`, `rtl`, `start_mission` or motion command. From then on `pilot_override` becomes `True` when:
+`EXTERNAL` on PX4 is OFFBOARD. `set_mode(EXTERNAL)` starts a thread that sends `SET_POSITION_TARGET_LOCAL_NED` at 10 Hz, first with the current position and heading. In the air the target stays where it is. The motion commands replace the target.
 
-- someone else changes the mode while the drone is armed, by RC, a GCS or an autopilot failsafe;
-- the drone is disarmed without `disarm()` from the script, also when the link was down at that moment. This includes a disarm by RC, a GCS, a kill switch, crash detection, a failsafe and the autopilot's automatic disarm after arming without takeoff;
-- PX4 reports flight termination, which the kill switch causes, also while the drone is still armed;
-- a mode command of the script is waiting for its heartbeat and the heartbeat shows a third mode or a disarm; the call raises `PilotOverride`.
+The stream stops when:
 
-A disarm at the end of a landing the script ordered is the normal end of the flight. Such landings are `land()`, `rtl()`, the PX4 switch to `AUTO.PRECLAND` at a `Land(precision=True)` item, and a mission at a `Land` or `ReturnToLaunch` item, or after the last item when the mission ends with one of them. The facade's own switch to `AUTO.PRECLAND` does not set `pilot_override`. The disarm still sets `pilot_override` when:
+- the heartbeat shows a mode other than `EXTERNAL`, apart from the time of the switch to `EXTERNAL`;
+- the drone changes from armed to disarmed;
+- no heartbeat arrives for 3 s;
+- `close()` is called.
 
-- PX4 sends `Disarmed by <reason>` with a reason other than `landing`;
-- otherwise, the drone moved down faster than 0.4 m/s from 0.5 s before the last armed heartbeat until 0.5 s after the disarmed heartbeat, or no vertical speed arrived in that time. The vertical speed comes from `LOCAL_POSITION_NED` and `GLOBAL_POSITION_INT`.
+The stream does not start again by itself. On the ground the drone is disarmed, so the target does not matter. `takeoff` sends the target at the climb height and arms after that, so the drone is never armed and waiting for a target. After a disarm PX4 returns to OFFBOARD, but the stream is stopped; the script calls `set_mode(EXTERNAL)` before the next `takeoff`.
 
-`pilot_override` stays `False` when:
+## Camera calls
 
-- the mode changes while the drone is disarmed;
-- PX4 switches from `AUTO` to `LOITER` after the last mission item;
-- PX4 shows `EXTERNAL` again after a landing disarm.
+| Call | Returns | Action |
+|---|---|---|
+| `d.hover_above_pixel(u, v, above, height=None)` | after sending | `EXTERNAL` target `above` metres over the point seen at buffer pixel `u, v`. Camera height above the point: `height`, otherwise the downward rangefinder; with neither `FcError(NO_TELEMETRY)`. Barometric altitude is not used. Needs `EXTERNAL`, armed, not on the ground |
+| `d.landing_target_pixel(u, v, height=None)` | the height source `str` | sends one `LANDING_TARGET` to the autopilot. Height: `height` gives `"given"`, the rangefinder `"rangefinder"`, altitude above home `"altitude"`, in that order |
 
-While `pilot_override` is `True` motion commands and `arm()` raise `PilotOverride`, and the PX4 setpoint stream is stopped. `set_mode`, `land`, `rtl` and `start_mission` clear it when the heartbeat shows their mode.
+`u, v` is the target centre in buffer image pixels, x right, y down. Both calls raise `CalibrationError` for a missing or unfitting calibration, `CameraError` and `FcError`. `height` is the height of the camera above the target in metres; `height` 0 or less raises `FcError(TARGET_NOT_BELOW)`, as does a line of sight that does not point below the drone.
 
-Limitations:
+Rangefinder: a downward `DISTANCE_SENSOR` with the `id` of `Drone(rangefinder_id=...)`. The reading must be younger than 0.5 s and within the sensor range for 0.5 s. Readings of other sensors are skipped, so two downward sensors are not mixed.
 
-- ArduCopter motor emergency stop is reported only when the autopilot disarms, `DISARM_DELAY`/2 seconds later, and never with `DISARM_DELAY` = 0. During a landing the script ordered it is not reported, because the drone is on the ground and still when it disarms.
-- A kill or disarm just above the ground during a landing the script ordered can read as the end of the landing.
-- On PX4 a pilot mode change in the last heartbeat period, up to 1 s, before the facade's switch to `AUTO.PRECLAND` at a mission `Land(precision=True)` item can be replaced by that switch. The facade does not send the switch again once a heartbeat shows another mode.
-- A pilot who selects the mode the drone is already in is not detected. With ArduCopter an RC mode switch acts only when its position changes.
-- After a mission ends, a switch from `AUTO` to `LOITER` is not reported on either autopilot.
-- Detection takes up to 1 s, the heartbeat period. A disarm at the end of a landing the script ordered is decided 0.5 s after the disarmed heartbeat, at once when PX4 sent `Disarmed by` text. `arm()` and mode commands wait for that decision.
-- After a link loss shorter than 3 s PX4 may have run a failsafe and returned to `EXTERNAL`; `pilot_override` stays `False`. After a longer loss the setpoint stream has stopped and PX4 stays in its failsafe mode; when the link returns the heartbeat shows that mode and `pilot_override` becomes `True`.
-- A link loss during the descent of a landing the script ordered makes the normal end of that landing count as an override, because the last speed received before the loss is the descent speed.
-- An unordered disarm on the ground counts as an override, also the autopilot's automatic disarm after arming without takeoff: ArduCopter after 10 s in GUIDED, PX4 after `COM_DISARM_PRFLT`.
+| Height source | ArduPilot sends | PX4 sends |
+|---|---|---|
+| `"given"` | angles and the distance from `height` and the attitude | the target position in `MAV_FRAME_LOCAL_NED` from `height`, attitude and `pose` |
+| `"rangefinder"` | angles, distance 0; ArduPilot uses its own rangefinder | the target position in `MAV_FRAME_LOCAL_NED` from the `DISTANCE_SENSOR` distance, attitude and `pose` |
+| `"altitude"` | angles and the distance from altitude above home and attitude; `FcError` when either is older than 1 s | the target position in `MAV_FRAME_LOCAL_NED` from altitude above home, attitude and `pose` |
+
+- `"altitude"` takes the target at home elevation; on a roof or slope pass `height`.
+- The top of the buffer image must point to the nose; set the rotation on the Camera page.
+- ArduPilot applies `PLND_YAW_ALIGN`, `PLND_CAM_POS_*` and `PLND_LAG`; the script does not correct for them.
+- PX4: the facade takes the camera at the centre of the drone. PX4 uses the position without a landing target estimator; `LTEST_*` parameters have no effect.
+- PX4 uses the `LANDING_TARGET` time from the Pi monotonic clock only after MAVLink `TIMESYNC` has converged on the facade's link; before that it uses the time of reception. Another component on the same link that answers `TIMESYNC` with a different clock shifts the target times.
 
 ## Precision landing
 
-| Member | Input | Returns | Raises |
-|---|---|---|---|
-| `d.landing_target_pixel(u, v, height=None)` | target centre in buffer image pixels, x right, y down | distance source | `CalibrationError` for a missing or unfitting calibration, `CameraError`, `FcError` |
-| `d.fc.landing_target(x, y, height=None)` | angles in radians from the optical axis: `x > 0` right, `y < 0` ahead | distance source | `FcError` |
+Precision landing happens only while the script sends `landing_target_pixel` during `land()` or `rtl()`. ArduPilot has no precision mode: it uses LAND and RTL with `PLND_ENABLED = 1`. PX4 `land()` uses AUTO.PRECLAND, which lands normally when it sees no target. The `Land` item of a mission uses the target when the script sends one.
 
-Sends one `LANDING_TARGET` per call. Outside an active precision landing the call raises `FcError(WRONG_MODE)`. `height` is the height of the camera above the target in metres.
-
-| Distance source | When | ArduPilot sends | PX4 sends |
-|---|---|---|---|
-| `"given"` | `height` passed | angles and the distance from `height` and the attitude | the target position in `MAV_FRAME_LOCAL_NED` from `height`, attitude and `pose` |
-| `"rangefinder"` | downward `DISTANCE_SENSOR` < 0.5 s old and within its range for 0.5 s | angles, distance 0; ArduPilot uses its rangefinder | the target position in `MAV_FRAME_LOCAL_NED` from the `DISTANCE_SENSOR` distance, attitude and `pose`, as for `"given"` |
-| `"altitude"` | ArduPilot only: no `height`, no rangefinder | angles and the distance from altitude above home and attitude; `FcError` if either is older than 1 s or the target is not below the drone | `FcError(NO_RANGEFINDER)` |
-
-- `"altitude"` assumes the target at home elevation; on a roof or slope pass `height`.
-- The top of the buffer image must point to the nose; set the rotation on the Camera page.
-- ArduPilot applies `PLND_YAW_ALIGN`, `PLND_CAM_POS_*` and `PLND_LAG`; do not correct for them in the script.
-- PX4: the facade takes the camera at the centre of the drone. PX4 uses the position without a landing target estimator; `LTEST_*` parameters have no effect.
-- PX4 uses the `LANDING_TARGET` time, taken from the Pi monotonic clock, only after MAVLink `TIMESYNC` has converged on the facade's link; before that it uses the time of reception. Another component on the same link that answers `TIMESYNC` with a different clock shifts the target times.
+```python
+d.fc.rtl()
+while d.fc.state.armed:
+    hit = detect(d.camera.read(timeout=0.2))   # (u, v) or None, user code
+    if hit:
+        d.landing_target_pixel(*hit)
+```
 
 ### Required parameters
 
-The facade reads these parameters, once per connection, and never sets them. `FcError(NOT_CONFIGURED)` names the parameter in `detail`; no reply to the read gives `FcError(TIMEOUT)`.
+The facade reads these parameters and never sets them. The check runs at the first call of `takeoff`, `set_mode(EXTERNAL)`, `goto`, `goto_local`, `move`, `hover_above_pixel` and `start_mission`. It never runs for `disarm`, `land`, `rtl`, `set_mode(LOITER)`, `landing_target_pixel` and `wait_*`, so those work on a drone that the script finds in the air.
 
-| Call | ArduPilot | PX4 |
-|---|---|---|
-| `land(precision=True)`, `rtl(precision=True)`, `upload_mission` with `Land(precision=True)` | `PLND_ENABLED = 1`, `PLND_TYPE = 1` | `VTE_EN = 0` when the parameter exists |
-| `rtl()`, `rtl(precision=True)` | none | `RTL_PLD_MD = 0`; other values make PX4 land with precision at the end of every RTL |
+| ArduPilot | PX4 |
+|---|---|
+| `PLND_ENABLED = 1`, `PLND_TYPE = 1`, `RTL_ALT_FINAL = 0` | `COM_OBL_RC_ACT = 5`, `RTL_PLD_MD = 2`, `PLD_SRCH_TOUT = 0`, `RTL_LAND_DELAY ≥ 0`, `COM_DISARM_LAND > 0`, `VTE_EN = 0` when the parameter exists |
 
-`VTE_EN` exists on PX4 builds that include `vision_target_estimator`, for example the PX4 SITL build. With `VTE_EN = 1` that module publishes its own target position, also from the mission land position, and in SITL the drone landed 1.2 to 10.6 m from the target. Default PX4 builds for flight controller boards do not include it; PX4 then answers the read with `PARAM_ERROR` and the facade goes on.
+A wrong value raises `FcError(NOT_CONFIGURED)` with all wrong parameters in `detail`. A passed check is kept; a failed read repeats the check at the next call.
 
-Recommended on PX4: `PLD_MAX_SRCH = 0`. The drone then lands without climbing to search after losing the target, as ArduPilot does with `PLND_STRICT = 0`. For a target that is never seen, see [Target lost during precision landing](#target-lost-during-precision-landing).
+- `COM_OBL_RC_ACT = 5` makes PX4 hold when the script dies in OFFBOARD, with no RC connected.
+- `RTL_PLD_MD = 2` and `PLD_SRCH_TOUT = 0` make PX4 land on the target when one is sent and vertically when none is.
+- `VTE_EN` exists on PX4 builds with `vision_target_estimator`, for example the PX4 SITL build. With `VTE_EN = 1` that module publishes its own target position and in SITL the drone landed 1.2 to 10.6 m from the target. Default PX4 builds for flight controller boards do not include it; PX4 answers the read with `PARAM_ERROR` and the facade goes on.
 
 ### Target lost during precision landing
 
-The autopilot, not the facade, decides what happens when the target is no longer reported. The facade sends nothing for a lost target. Default values are those of ArduCopter 4.6.3 and PX4 1.18.0. The results below are from their SITL, with the target lost at 4 m.
+The autopilot decides what happens when the target is no longer reported. The facade sends nothing for a lost target. Default values are those of ArduCopter 4.6.3 and PX4 1.18.0. The results are from SITL with the target lost at 4 m.
 
 ArduPilot:
 
@@ -185,6 +189,7 @@ ArduPilot:
 - `PLND_ALT_MIN` and `PLND_ALT_MAX` need a downward rangefinder. Without one and with either of them not 0 the vehicle never retries and lands vertically after losing the target.
 - Default values: the vehicle descended for `PLND_TIMEOUT`, climbed back to the height where the target was lost, did not see the target and landed vertically.
 - `PLND_STRICT = 0`: the vehicle landed vertically where it lost the target.
+- Target never seen: LAND lands vertically where the landing started.
 
 PX4:
 
@@ -195,14 +200,24 @@ PX4:
 | `PLD_FAPPR_ALT` | 0.1 m | height above the target of the final approach; there the target counts as lost after 0.5 s |
 | `PLD_SRCH_ALT` | 10 m | height above home of the search for a lost target |
 | `PLD_SRCH_TOUT` | 10 s | duration of one search; 0 lands without searching |
-| `PLD_MAX_SRCH` | 3 | number of searches; 0 lands without searching |
+| `PLD_MAX_SRCH` | 3 | number of searches |
 
-- Default values: the vehicle kept descending towards the last target position for `PLD_BTOUT`, climbed to `PLD_SRCH_ALT`, searched for `PLD_SRCH_TOUT` and landed where it was.
-- `PLD_MAX_SRCH = 0`: the vehicle kept descending and landed without climbing.
+- `PLD_SRCH_TOUT = 0` is a required parameter, so PX4 lands without a search when the target is lost and when it is never seen.
 
-Closest behaviour on both, the vehicle lands without climbing after losing the target: ArduPilot `PLND_STRICT = 0`, PX4 `PLD_MAX_SRCH = 0`.
+## Pilot
 
-Target never seen: ArduPilot `LAND` lands vertically where the precision landing started. PX4 `AUTO.PRECLAND` waits over the start point, climbs to `PLD_SRCH_ALT`, searches for `PLD_SRCH_TOUT` and lands at the start point. `PLD_MAX_SRCH = 0` does not prevent this first search; `PLD_SRCH_TOUT = 0` does. In SITL the PX4 drone landed 2.4 to 3.4 m from the target with the default values.
+A mode change by the pilot is not an error. The next call that needs another state raises `FcError(WRONG_STATE)`, and so does a wait during which the state changes. The connection stays; `land`, `rtl`, `disarm`, `set_mode(LOITER)` and reading keep working.
+
+The script waits for the pilot's signal with `wait_mode(...)` and takes control back with `set_mode(EXTERNAL)`. On PX4 the pilot cannot enter OFFBOARD from the RC without a stream, so the common signal for a handover is `LOITER`.
+
+```python
+d.fc.wait_mode(FlightMode.LOITER)      # the pilot flies
+d.fc.set_mode(FlightMode.EXTERNAL)     # the script flies again from the current position
+d.fc.goto(lat, lon, 10)
+d.fc.wait_done()
+```
+
+In PX4 moving the RC sticks can switch to `POSITION`, depending on `MAN_OVERRIDE_SPD`.
 
 ## Missions
 
@@ -210,20 +225,51 @@ Target never seen: ArduPilot `LAND` lands vertically where the precision landing
 
 | Item | Notes |
 |---|---|
-| `Takeoff(alt)` | climbs at the current position |
-| `Waypoint(lat, lon, alt, hold=0)` | `hold` in seconds |
-| `LoiterTime(seconds, lat=0, lon=0, alt=0)` | lat and lon 0: position of the previous item; alt 0: altitude of the previous item |
-| `Land(lat=0, lon=0, precision=False)` | lat and lon 0: position of the previous item; `precision=True`: the facade accepts `landing_target` while the item is current in `AUTO` |
-| `ReturnToLaunch()` | |
+| `Takeoff(alt)` | climbs at the current position; the facade fills in lat and lon from `gps` at the upload on both autopilots; without a `gps` younger than 1 s `FcError(NO_TELEMETRY)` |
+| `Waypoint(lat, lon, alt, hold=0)` | `hold` in seconds; lat and lon both 0 raise `ValueError` |
+| `Land(lat=0, lon=0)` | lat and lon 0: the facade fills in the position of the previous item on both autopilots; without a previous item `ValueError` |
+| `ReturnToLaunch()` | return and landing; PX4 shows the mode RTL during it |
 
-After the last item of a mission that does not land, ArduPilot stays in `AUTO` and PX4 switches to `AUTO.LOITER`: `state.mode` is `LOITER`.
+- A mission that starts with `Takeoff` is started on the ground by the pilot from the RC.
+- `start_mission()` needs the drone armed, so a script calls it after `takeoff`. A mission uploaded by the script that starts with `Takeoff` then raises `WRONG_STATE`: ArduCopter runs `Takeoff` in the air in place and PX4 flies to the position of the upload.
+- `Land` in a mission behaves the same whether or not the script sends `landing_target_pixel`: ArduPilot with `PLND_ENABLED = 1` uses `LANDING_TARGET`, PX4 does not.
+- After the last item of a mission that does not land, ArduPilot stays in `AUTO` and PX4 switches to `AUTO.LOITER`, so `state.mode` is `LOITER`.
+- `ReturnToLaunch` in a mission: PX4 changes the mode to RTL, ArduCopter stays in `AUTO`.
+- `wait_done` does not wait for the end of a mission.
 
-ArduPilot takes lat, lon and alt 0 as the current position and altitude. PX4 takes them as 0 N 0 E and home altitude, so the facade fills them in at upload: `Takeoff` with the current position from `GLOBAL_POSITION_INT`, `Land` and `LoiterTime` with the values of the previous item. On PX4 `upload_mission` raises `FcError(MISSION_REJECTED)` for a `Takeoff` without a current GPS position and for a `Land` or `LoiterTime` with lat and lon 0 as the first item or after `ReturnToLaunch`.
+## Example
 
-`Land(precision=True)`:
+Take-off, waypoints, landing and a second take-off, then a hover above a pixel and an RTL with a landing target.
 
-- ArduPilot: the item has `PRECISION_LAND_MODE` opportunistic. The autopilot flies to the land position and lands on the target.
-- PX4: the item is a plain landing. When the drone is in `AUTO`, the autopilot reports the mission active with this item current and the drone is less than 2 m horizontally from the land position, the facade switches to `AUTO.PRECLAND`, the same mode as `land(precision=True)`. `state.mode` is then `LAND`. The target must be in view from there. A mode command of the script and a pilot override before the switch cancel it.
+```python
+from rpanion_drone import Drone, FlightMode
+
+with Drone(calibration="cam.yaml") as d:
+    fc = d.fc
+    fc.set_mode(FlightMode.EXTERNAL)
+    fc.takeoff(5)
+    fc.wait_done()
+    for lat, lon in [(50.0612, 19.9370), (50.0614, 19.9374)]:
+        fc.goto(lat, lon, 5)
+        fc.wait_done(timeout=60)
+    fc.land()
+    fc.wait_done()
+
+    fc.set_mode(FlightMode.EXTERNAL)       # needed again after the landing
+    fc.takeoff(8)
+    fc.wait_done()
+
+    hit = detect(d.camera.read(timeout=1.0))   # (u, v) or None, user code
+    if hit:
+        d.hover_above_pixel(*hit, above=3)
+        fc.wait_done()
+
+    fc.rtl()
+    while fc.state.armed:
+        hit = detect(d.camera.read(timeout=0.2))
+        if hit:
+            d.landing_target_pixel(*hit)
+```
 
 ## d.camera
 
@@ -240,39 +286,34 @@ ArduPilot takes lat, lon and alt 0 as the current position and altitude. PX4 tak
 
 `state.mode` and `set_mode` use these names. `OTHER` carries the autopilot's own mode name in `fc_name`; `str(mode)` gives `OTHER(CIRCLE)`.
 
-| Name | ArduCopter | PX4 | `set_mode` |
+| Name | ArduCopter | PX4 | Set by |
 |---|---|---|---|
-| `EXTERNAL` | GUIDED, GUIDED_NOGPS | OFFBOARD | yes, GUIDED or OFFBOARD |
-| `AUTO` | AUTO | AUTO.MISSION | yes |
-| `LOITER` | LOITER, BRAKE | AUTO.LOITER | yes |
-| `RTL` | RTL, SMART_RTL, AUTO_RTL | AUTO.RTL | yes |
-| `LAND` | LAND | AUTO.LAND, AUTO.PRECLAND | yes, PX4 AUTO.LAND |
-| `POSITION` | POSHOLD | POSCTL | no |
-| `ALTITUDE` | ALT_HOLD | ALTCTL | no |
-| `STABILIZED` | STABILIZE | STABILIZED, MANUAL | no |
-| `ACRO` | ACRO | ACRO | no |
-| `OTHER` | other modes, for example `CIRCLE` | other modes, for example `TAKEOFF` | no |
+| `EXTERNAL` | GUIDED, GUIDED_NOGPS | OFFBOARD | `set_mode` |
+| `AUTO` | AUTO | AUTO.MISSION | `start_mission` |
+| `LOITER` | LOITER, BRAKE | AUTO.LOITER | `set_mode` |
+| `RTL` | RTL, SMART_RTL, AUTO_RTL | AUTO.RTL | `rtl` |
+| `LAND` | LAND | AUTO.LAND, AUTO.PRECLAND | `land` |
+| `POSITION` | POSHOLD | POSCTL | none |
+| `ALTITUDE` | ALT_HOLD | ALTCTL | none |
+| `STABILIZED` | STABILIZE | STABILIZED, MANUAL | none |
+| `ACRO` | ACRO | ACRO | none |
+| `OTHER` | other modes, for example `CIRCLE` | other modes, for example `TAKEOFF` | none |
 
 ## Errors
 
-`FcError.reason` is an `FcReason`; `FcError.detail` is the autopilot's own text or `None`. For `REJECTED` and `MISSION_REJECTED` it is the `STATUSTEXT` received after the command was sent, for example `PreArm: GPS not healthy`; the facade waits up to 0.5 s after the refusal for it, because ArduPilot sends the text after the refusal. Without one it is the last `STATUSTEXT` from the last 2 s.
+`FcError.reason` is an `FcReason`; `FcError.detail` is the autopilot's own text or `None`. For `REJECTED` it is the `STATUSTEXT` received after the command was sent, for example `PreArm: GPS not healthy`; the facade waits up to 0.5 s after the refusal for it, because ArduPilot sends the text after the refusal. Without one it is the last `STATUSTEXT` from the last 2 s.
 
 | `reason` | When |
 |---|---|
-| `NOT_CONNECTED` | no autopilot heartbeat, or the link was lost during `rtl(precision=True)` |
+| `NOT_CONNECTED` | no autopilot heartbeat for 3 s |
 | `IN_USE` | another process holds the `d.fc` lock |
 | `UNSUPPORTED_VEHICLE` | autopilot other than ArduPilot or PX4, or not a multicopter |
-| `WRONG_MODE` | motion command outside `EXTERNAL`; `landing_target` outside an active precision landing |
-| `REJECTED` | `COMMAND_ACK` other than accepted; mode that cannot be set; `takeoff`, `rtl` or `start_mission` while not armed; `takeoff` in the air; `goto_local` or `move` while not armed or with `state.landed` `True` |
-| `TIMEOUT` | no `COMMAND_ACK`, no mission reply, no parameter reply, or `rtl(precision=True)` did not reach home in time |
-| `MODE_NOT_CONFIRMED` | mode accepted, heartbeat does not show it within 3 s |
-| `ARM_NOT_CONFIRMED` | arm or disarm accepted, heartbeat does not show it within 3 s |
-| `MISSION_REJECTED` | mission upload refused; PX4: `Takeoff` without a current GPS position, `Land` or `LoiterTime` without lat and lon and without a previous item |
-| `NO_TELEMETRY` | data needed for the call is missing or older than 1 s: pose, attitude, global position; no `HOME_POSITION` within 2 s of the request |
-| `TARGET_NOT_BELOW` | the line of sight does not point below the drone; `landing_target` with `height` 0 or less |
-| `NO_RANGEFINDER` | PX4: `landing_target` without `height` and without a downward rangefinder |
 | `NOT_CONFIGURED` | a parameter from [Required parameters](#required-parameters) has the wrong value |
-| `PILOT_OVERRIDE` | `PilotOverride` |
+| `WRONG_STATE` | mode or arm state are not what the call needs, at the call or during a wait; `takeoff` without `set_mode(EXTERNAL)` since the last disarm; `set_mode(EXTERNAL)` armed on the ground |
+| `REJECTED` | `COMMAND_ACK` other than accepted; `set_mode` with a mode other than `EXTERNAL` and `LOITER` |
+| `TIMEOUT` | no `COMMAND_ACK`, no mission reply, no parameter reply, mode or arm not confirmed within 3 s, or a wait ran out of `timeout` |
+| `NO_TELEMETRY` | data needed for the call is missing or older than 1 s: pose, attitude, global position, rangefinder for `hover_above_pixel`, `HOME_POSITION` within 2 s of the request |
+| `TARGET_NOT_BELOW` | the line of sight does not point below the drone; `height` 0 or less |
 
 NaN or infinity in a position, offset, yaw, altitude, angle, pixel, height or mission item value raises `ValueError` before anything is sent.
 
@@ -280,24 +321,26 @@ NaN or infinity in a position, offset, yaw, altitude, angle, pixel, height or mi
 
 | Situation | ArduPilot | PX4 |
 |---|---|---|
-| Script dies in `EXTERNAL` | hovers at the last target | failsafe after `COM_OF_LOSS_T` |
-| Link loss of 3 s or more in `EXTERNAL` | stays in GUIDED at the last target; `pilot_override` stays `False` | failsafe after `COM_OF_LOSS_T`, the setpoint stream stops; `pilot_override` is `True` when the link returns |
+| `EXTERNAL` | GUIDED, one message per command | OFFBOARD, setpoint stream at 10 Hz |
+| `takeoff` | arm, then `MAV_CMD_NAV_TAKEOFF`; a failed takeoff command disarms | stream target at the climb height, then arm |
+| `land()` | LAND | AUTO.PRECLAND |
+| Script dies in `EXTERNAL` | stays in GUIDED and hovers at the last target | holds after `COM_OF_LOSS_T` with `COM_OBL_RC_ACT = 5` |
+| Link loss | stays in GUIDED; the next motion command works | holds; the next motion command raises `WRONG_STATE` |
+| Target that appears only during the descent | used | not used |
 | Target lost during precision landing | `PLND_*` | `PLD_*` |
-| `landing_target` without `height` and without a rangefinder | distance from altitude | `FcError(NO_RANGEFINDER)` |
-| `landing_target` message | angles and distance | target position in `MAV_FRAME_LOCAL_NED` |
-| Camera offset | `PLND_CAM_POS_*` | camera at the centre of the drone |
+| Camera offset | `PLND_CAM_POS_*` | none |
+| `LANDING_TARGET` message | angles and distance | target position in `MAV_FRAME_LOCAL_NED` |
+| `pose` | continuous | can jump after an EKF reset |
+| Mission home placeholder | inserted at sequence 0 | none |
+| Mission ends without a landing | stays in `AUTO` | switches to `LOITER` |
+| `ReturnToLaunch` in a mission | stays in `AUTO` | switches to RTL |
+| `Land` item in a mission | uses `LANDING_TARGET` with `PLND_ENABLED = 1` | does not use it |
+| `state.mode` after a landing | `LAND` | `EXTERNAL`, disarmed, without a stream |
+| `takeoff` after a landing without `set_mode(EXTERNAL)` | `WRONG_STATE` | `WRONG_STATE` |
 | `FcError.detail` | ArduPilot texts | PX4 texts |
 | `OTHER` names | ArduPilot mode names | PX4 mode names |
 | Telemetry rates | `SRn_*` or `MAVn_*` | `MAV_n_*` |
-| `EXTERNAL` | GUIDED, one message per command | OFFBOARD, setpoint stream at 10 Hz |
-| Mission home placeholder | inserted at sequence 0 | none |
-| Mission lat, lon, alt 0 | the autopilot uses the current position | the facade fills in the current position for `Takeoff` and the previous item for `Land` and `LoiterTime` |
-| Mission `Land(precision=True)` | `PRECISION_LAND_MODE` in the item | the facade switches to `AUTO.PRECLAND` 2 m from the land position |
-| Kill switch or motor emergency stop | `pilot_override` at the autopilot's disarm, `DISARM_DELAY`/2 later; not during a landing the script ordered | `pilot_override` at the next heartbeat |
 | Disarm reason | not sent | `Disarmed by <reason>` while a GCS is connected on the link |
-| Precision landing, target never seen | lands vertically | searches at `PLD_SRCH_ALT`, then lands at the start point; `PLD_SRCH_TOUT = 0` lands without the search |
-| Mission ends without a landing | stays in `AUTO` | switches to `LOITER` |
-| `state.mode` after the disarm at the end of a landing | stays `LAND` or `RTL`; `AUTO` after a mission | switches back to the mode before `land()` or `rtl()`, `EXTERNAL` when the script flew in `EXTERNAL`; `AUTO` after a mission |
 
 ## Types
 
@@ -310,7 +353,7 @@ NaN or infinity in a position, offset, yaw, altitude, angle, pixel, height or mi
 | `Battery` | `voltage, percentage`; percentage 0..1, either may be `None`; ArduPilot reports no percentage without a battery capacity |
 | `FlightMode` | `EXTERNAL`, `AUTO`, `LOITER`, `RTL`, `LAND`, `POSITION`, `ALTITUDE`, `STABILIZED`, `ACRO`, `OTHER`; see [Flight modes](#flight-modes) |
 | `FcReason` | reason of an `FcError`, see [Errors](#errors) |
-| Errors | `FcError(message, reason, detail)`, `PilotOverride` subclass of `FcError`, `CameraError`, `CalibrationError` subclass of `CameraError` |
+| Errors | `FcError(message, reason, detail)`, `CameraError`, `CalibrationError` subclass of `CameraError` |
 
 ## Internals
 

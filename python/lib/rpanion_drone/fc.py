@@ -1,4 +1,4 @@
-"""d.fc: ArduCopter through MAVLink (mavlink_link).
+"""d.fc: ArduCopter and PX4 through MAVLink (mavlink_link).
 
 Nothing here acts without a call from the script, except the PX4 OFFBOARD setpoint stream
 (setpoints.py), which resends the script's target. Telemetry rates are set on the autopilot
