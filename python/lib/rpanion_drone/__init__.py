@@ -12,7 +12,7 @@ from .fc import FlightController
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL
 from .mission import Land, MissionItem, ReturnToLaunch, Takeoff, Waypoint
 from .types import (Battery, Calibration, CalibrationError, CameraError, CameraInfo, FcError, FcReason, FcState, FlightMode,
-                    GeoPoint, PilotOverride, Pose, Source, Stamp, StreamInfo, VideoMode)
+                    GeoPoint, Pose, Source, Stamp, StreamInfo, VideoMode)
 from .types import finite
 
 if TYPE_CHECKING:
@@ -31,7 +31,6 @@ __all__ = [
     "FcState",
     "FlightMode",
     "GeoPoint",
-    "PilotOverride",
     "Land",
     "MissionItem",
     "Pose",

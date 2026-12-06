@@ -44,6 +44,7 @@ class FakeAutopilot:
         self.late_s = 0.0  # delay of the next heartbeat after the skipped ones
         self.apply_modes = True
         self.stale_heartbeats = 0  # heartbeats with the old mode sent after a mode change ACK
+        self.mode_after_ack = None  # (delay_s, mode) shown after an accepted mode command while apply_modes is False
         self.results = {}  # command -> list of replies, consumed in order; ACCEPTED when empty
         self.reject_text = None  # (text, delay_s): STATUSTEXT sent after a refusing COMMAND_ACK
         self.drop_mission_count = 0
@@ -128,6 +129,10 @@ class FakeAutopilot:
         base_mode = mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | (mavlink.MAV_MODE_FLAG_SAFETY_ARMED if self.armed else 0)
         self.send(self.mav.heartbeat_encode(self.mav_type, self.autopilot, base_mode,
                                             self.mode if mode is None else mode, self.system_status), **kw)
+
+    def set_mode_now(self, mode):
+        self.mode = mode
+        self.heartbeat()
 
     def send_statustext(self, text, severity=3):
         self.send(self.mav.statustext_encode(severity, text.encode()))
@@ -289,7 +294,10 @@ class FakeAutopilot:
         if m.command == mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
             if self.apply_arm:
                 self.after(self.arm_delay_s, setattr, self, "armed", m.param1 == 1)
-        elif m.command in (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_CMD_MISSION_START) and self.apply_modes:
+        elif m.command in (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_CMD_MISSION_START) and not self.apply_modes:
+            if self.mode_after_ack is not None:
+                self.after(self.mode_after_ack[0], self.set_mode_now, self.mode_after_ack[1])
+        elif m.command in (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_CMD_MISSION_START):
             px4 = self.autopilot == mavlink.MAV_AUTOPILOT_PX4
             if m.command == mavlink.MAV_CMD_MISSION_START:
                 new = 4 << 16 | 4 << 24 if px4 else 3

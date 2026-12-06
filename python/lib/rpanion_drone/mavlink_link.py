@@ -271,7 +271,7 @@ class Link:
     def command_long(self, command: int, *params: float, keep_sending: Optional[Callable[[], bool]] = None) -> None:
         """COMMAND_LONG until ACCEPTED; FcError on any other result or when no ACK comes.
 
-        `keep_sending` is called before each send, also the first; False ends the call with FcError(REJECTED).
+        `keep_sending` is called before each send, also the first; False ends the call with FcError(WRONG_STATE).
         """
         ts, tc = self.target()
         p = [float(v) for v in params] + [0.0] * (7 - len(params))
@@ -283,7 +283,7 @@ class Link:
             for confirmation in range(RETRIES + 1):
                 if keep_sending is not None and not keep_sending():
                     raise FcError("{0}: not sent, the facade's condition for it no longer holds".format(name),
-                                  FcReason.REJECTED)
+                                  FcReason.WRONG_STATE)
                 self.send(self.mav.command_long_encode(ts, tc, command, confirmation, *p))
                 deadline = time.monotonic() + ACK_TIMEOUT
                 while True:
@@ -405,10 +405,10 @@ class Link:
                     if reply.type == m.MAV_MISSION_ACCEPTED:
                         return
                     raise FcError("mission upload: {0}".format(self._enum_name("MAV_MISSION_RESULT", reply.type)),
-                                  FcReason.MISSION_REJECTED, detail=self._refusal_detail(sent_at))
+                                  FcReason.REJECTED, detail=self._refusal_detail(sent_at))
                 if not 0 <= reply.seq < len(msgs):
                     raise FcError("mission upload: autopilot requested item {0} of {1}".format(reply.seq, len(msgs)),
-                                  FcReason.MISSION_REJECTED)
+                                  FcReason.REJECTED)
                 # MISSION_REQUEST and MISSION_REQUEST_INT are both answered with MISSION_ITEM_INT
                 self.send(msgs[reply.seq])
                 last = reply.seq

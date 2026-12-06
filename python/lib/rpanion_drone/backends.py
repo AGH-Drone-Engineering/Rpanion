@@ -22,7 +22,6 @@ class Backend:
     uses_setpoint_loop = False
     # LANDING_TARGET as a MAV_FRAME_LOCAL_NED position instead of angles and a distance
     landing_target_px4 = False
-    disarm_statustext = False  # STATUSTEXT "Disarmed by <reason>"
     # EXTENDED_SYS_STATE is in no stream group: the facade requests it with SET_MESSAGE_INTERVAL
     requests_landed_interval = False
     # an optional parameter the autopilot does not have passes
@@ -115,7 +114,6 @@ class PX4Backend(Backend):
     name = "PX4"
     uses_setpoint_loop = True
     landing_target_px4 = True
-    disarm_statustext = True
     # VTE_EN=1: the vision target estimator publishes its own landing_target_pose
     required_params = (("COM_OBL_RC_ACT", "==", 5, False), ("RTL_PLD_MD", "==", 2, False),
                        ("PLD_SRCH_TOUT", "==", 0, False), ("RTL_LAND_DELAY", ">=", 0, False),

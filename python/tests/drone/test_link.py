@@ -9,7 +9,7 @@ from unittest import mock
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
-from rpanion_drone import Drone, FcError, FcState, mavlink_link
+from rpanion_drone import Drone, FcError, FcReason, FcState, mavlink_link
 from rpanion_drone.fc import FlightController
 
 from .fake_autopilot import DROP, FOREIGN, OTHER_COMMAND, FakeAutopilot, FcCase, in_progress
@@ -133,8 +133,9 @@ class DetectionTest(FcCase):
 class CommandAckTest(FcCase):
     def test_keep_sending_is_checked_before_each_send(self):
         self.start()
-        with self.assertRaises(FcError):
+        with self.assertRaises(FcError) as cm:
             self.fc._link.command_long(ARM, 1, keep_sending=lambda: False)
+        self.assertEqual(cm.exception.reason, FcReason.WRONG_STATE)
         self.assertEqual(self.commands(), [])
         self.ap.results[ARM] = ["drop"] * 4
         sends = []

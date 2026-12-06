@@ -15,13 +15,13 @@ import math
 import operator
 import threading
 import time
-from typing import Callable, FrozenSet, Iterable, List, Optional, Tuple
+from typing import Callable, Iterable, List, Optional, Tuple
 
 from .backends import fill_mission
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL, Link
 from .mission import MissionItem
 from .setpoints import Setpoint, SetpointLoop
-from .types import Battery, FcError, FcReason, FcState, FlightMode, GeoPoint, PilotOverride, Pose, Stamp, finite
+from .types import Battery, FcError, FcReason, FcState, FlightMode, GeoPoint, Pose, Stamp, finite
 
 log = logging.getLogger("rpanion_drone.fc")
 
@@ -43,17 +43,6 @@ MISSION_STATE_NO_MISSION = 1
 MISSION_STATE_NOT_STARTED = 2
 MISSION_STATE_ACTIVE = 3
 MISSION_STATE_COMPLETE = 5
-MAV_STATE_FLIGHT_TERMINATION = 8
-
-# Disarm at the end of a landing the script ordered: an override when the vehicle moved down faster
-# than DESCENT_LIMIT_MS between (last armed heartbeat - DESCENT_MARGIN_S) and
-# (disarmed heartbeat + DISARM_TEXT_WAIT_S)
-DESCENT_LIMIT_MS = 0.4
-DESCENT_MARGIN_S = 0.5
-# the first fall sample and PX4 "Disarmed by <reason>" STATUSTEXT may follow the disarmed heartbeat
-DISARM_TEXT_WAIT_S = 0.5
-DISARM_TEXT_PREFIX = "Disarmed by "
-DESCENT_SAMPLES_MAX = 1000
 
 # PX4 OFFBOARD on the ground: a setpoint above the position estimate starts a takeoff, so the idle
 # setpoint is below it by more than the estimate drifts
@@ -202,8 +191,7 @@ class FlightController:
     """Autopilot state, pose history and commands.
 
     Motion commands need EXTERNAL (GUIDED); goto_local and move also need the vehicle armed and in the
-    air. After someone else changes the flight mode, disarms or kills the motors they and arm() raise
-    PilotOverride until the script sets a mode itself.
+    air. A call that finds or sees another mode or arm state than it needs raises FcError(WRONG_STATE).
     """
 
     def __init__(self, url: str = DEFAULT_URL, lock_path: str = DEFAULT_LOCK_PATH,
@@ -229,9 +217,6 @@ class FlightController:
         self._landed_ns: Optional[int] = None
         self._home: Optional[Tuple[float, float, float]] = None
         self._configured = False
-        # (recv_ns, m/s down) from LOCAL_POSITION_NED and GLOBAL_POSITION_INT
-        self._descent: collections.deque = collections.deque(maxlen=DESCENT_SAMPLES_MAX)
-        self._disarm_text: Optional[Tuple[int, str]] = None
         self._params = {}
         self._clock = ClockSync()
         self._positions = History(_lerp)
@@ -239,20 +224,8 @@ class FlightController:
 
         # one mode command at a time
         self._mode_lock = threading.RLock()
-        # mode set by the facade; it becomes expected after the ACK and the first heartbeat showing it
-        self._expected: Optional[FlightMode] = None
-        self._pending: Optional[FlightMode] = None
-        self._pending_acked = False
-        # modes a pending command may still show: the expected one and the one shown at the call
-        self._pending_from: FrozenSet = frozenset()
-        self._pending_override = False
-        self._overridden = False
-        self._override_reason = ""
-        self._last_armed_ns: Optional[int] = None
-        self._landing = False  # at the last armed heartbeat
-        self._disarming = False  # disarm() waits for its heartbeat
-        # landing disarm waiting for later samples or STATUSTEXT: (window start ns, window end ns)
-        self._disarm_undecided: Optional[Tuple[int, int]] = None
+        # PX4 set_mode(EXTERNAL) from the stream start to the end of the switch
+        self._entering_external = False
 
         self._landed_interval_requested = False
         self._closed = False
@@ -271,13 +244,11 @@ class FlightController:
     def _on_message(self, msg, recv_ns: int) -> None:
         mtype = msg.get_type()
         with self._cond:
-            self._decide_disarm_locked(recv_ns)
             if mtype == "HEARTBEAT":
                 self._on_heartbeat(msg, recv_ns)
             elif mtype == "LOCAL_POSITION_NED":
                 self._positions.add(self._boot_ns(msg.time_boot_ms, recv_ns), (msg.x, msg.y, msg.z))
                 self._position_ns = recv_ns
-                self._add_descent_locked(recv_ns, msg.vz)
                 self._cond.notify_all()
             elif mtype == "ATTITUDE":
                 self._attitudes.add(self._boot_ns(msg.time_boot_ms, recv_ns),
@@ -286,8 +257,6 @@ class FlightController:
             elif mtype == "GLOBAL_POSITION_INT":
                 self._gps = GeoPoint(msg.lat / 1e7, msg.lon / 1e7, msg.alt / 1000.0, msg.relative_alt / 1000.0)
                 self._gps_ns = recv_ns
-                # ArduCopter sends it without GPS, LOCAL_POSITION_NED not; PX4 the other way round
-                self._add_descent_locked(recv_ns, msg.vz / 100.0)
             elif mtype == "DISTANCE_SENSOR":
                 self._on_distance_sensor(msg, recv_ns)
             elif mtype == "SYS_STATUS":
@@ -302,24 +271,6 @@ class FlightController:
             elif mtype == "HOME_POSITION":
                 self._home = (msg.x, msg.y, msg.z)
                 self._cond.notify_all()
-            elif mtype == "STATUSTEXT":
-                # PX4 ends it with a tab
-                text = msg.text.rstrip("\x00").strip()
-                if text.startswith(DISARM_TEXT_PREFIX):
-                    self._disarm_text = (recv_ns, text[len(DISARM_TEXT_PREFIX):])
-                    self._decide_disarm_locked(recv_ns)
-
-    def _add_descent_locked(self, recv_ns: int, down_ms: float) -> None:
-        self._descent.append((recv_ns, down_ms))
-        # kept from DESCENT_MARGIN_S before the last armed heartbeat, also across a link gap,
-        # and from the window start of an undecided disarm
-        if self._disarm_undecided is not None:
-            cut = self._disarm_undecided[0]
-        else:
-            keep_from = (self._last_armed_ns if self._armed and self._last_armed_ns is not None else recv_ns)
-            cut = keep_from - int(DESCENT_MARGIN_S * _NS)
-        while self._descent[0][0] < cut:
-            self._descent.popleft()
 
     def _boot_ns(self, time_boot_ms: int, recv_ns: int) -> int:
         boot_ns = time_boot_ms * 1_000_000
@@ -373,99 +324,18 @@ class FlightController:
         if not self._landed_interval_requested:
             self._landed_interval_requested = self._request_landed_interval_locked()
         armed = bool(msg.base_mode & 128)  # MAV_MODE_FLAG_SAFETY_ARMED
-        was_armed = self._armed
-        if armed != was_armed:
-            if not armed:
-                # PX4 climbs towards the stream target at the next arm
-                self._ground_target_locked()
-            self._armed = armed
-            self._cond.notify_all()
+        if armed != self._armed and not armed:
+            # PX4 climbs towards the stream target at the next arm
+            self._ground_target_locked()
+        self._armed = armed
         try:
             mode = self._link.backend.decode_mode(msg.custom_mode)
         except FcError:
             mode = None  # unsupported autopilot
         self._mode = mode
-        if (self._pending is not None and self._pending_acked and mode == self._pending
-                and not self._pending_override):
-            self._expected, self._pending = mode, None
-            self._overridden = False
-            self._cond.notify_all()
-        if armed:
-            if self._expected is not None or self._pending is not None:
-                self._on_armed_heartbeat(msg, mode, recv_ns)
-            self._last_armed_ns = recv_ns
-            self._landing = self._landing_locked()
-        elif self._expected is not None or self._pending is not None:
-            if was_armed:
-                self._on_disarm_locked(recv_ns)
-            if self._pending is None:
-                self._expected = mode
-        # kept while a switch into EXTERNAL is pending: heartbeats still show the old mode
-        if mode != FlightMode.EXTERNAL and self._pending != FlightMode.EXTERNAL:
+        # kept while switching into EXTERNAL: heartbeats still show the old mode
+        if mode != FlightMode.EXTERNAL and not self._entering_external:
             self._setpoints.stop()
-
-    def _on_armed_heartbeat(self, msg, mode: Optional[FlightMode], recv_ns: int) -> None:
-        if self._disarm_undecided is not None:
-            self._decide_disarm_locked(recv_ns, force=True)
-        if msg.system_status == MAV_STATE_FLIGHT_TERMINATION:
-            self._override_locked("flight termination (kill switch)")
-        elif self._pending is not None:
-            if mode != self._pending and mode not in self._pending_from:
-                self._override_locked("flight mode changed to {0}".format(mode))
-        elif mode != self._expected:
-            if (self._expected == FlightMode.AUTO and mode == FlightMode.LOITER
-                    and self._mission_state == MISSION_STATE_COMPLETE):
-                # PX4 switches to LOITER at the end of a mission
-                self._expected = mode
-            else:
-                self._override_locked("flight mode changed to {0}".format(mode))
-
-    def _landing_locked(self) -> bool:
-        """A landing the script ordered: LAND or RTL."""
-        return self._expected in (FlightMode.LAND, FlightMode.RTL)
-
-    def _on_disarm_locked(self, recv_ns: int) -> None:
-        """Armed -> disarmed, also across a link gap: classified with the state at the last armed heartbeat."""
-        if self._disarming:
-            return
-        if not self._landing:
-            self._override_locked("disarmed by someone else")
-            return
-        since = self._last_armed_ns - int(DESCENT_MARGIN_S * _NS)
-        self._disarm_undecided = (since, recv_ns + int(DISARM_TEXT_WAIT_S * _NS))
-        self._decide_disarm_locked(recv_ns)
-
-    def _decide_disarm_locked(self, now_ns: int, force: bool = False) -> None:
-        undecided = self._disarm_undecided
-        if undecided is None:
-            return
-        since, until = undecided
-        text = self._disarm_text
-        if text is not None and text[0] >= since and self._link.backend.disarm_statustext:
-            reason = None if text[1] == "landing" else "disarmed by " + text[1]
-        elif force or now_ns >= until:
-            speeds = [v for t, v in self._descent if since <= t <= until]
-            if not speeds:
-                reason = "disarmed, no vertical speed received"
-            elif max(speeds) > DESCENT_LIMIT_MS:
-                reason = "disarmed while descending at {0:.1f} m/s".format(max(speeds))
-            else:
-                reason = None
-        else:
-            return
-        self._disarm_undecided = None
-        self._cond.notify_all()
-        if reason is not None:
-            self._override_locked(reason)
-
-    def _override_locked(self, reason: str) -> None:
-        if not self._overridden:
-            log.warning("pilot override: %s", reason)
-            self._override_reason = reason
-        self._overridden = True
-        if self._pending is not None:
-            self._pending_override = True
-        self._setpoints.stop()
         self._cond.notify_all()
 
     # -- state --
@@ -545,12 +415,6 @@ class FlightController:
             return None
         return index if index is not None and (count is None or index < count) else None
 
-    @property
-    def pilot_override(self) -> bool:
-        with self._cond:
-            self._decide_disarm_locked(time.monotonic_ns())
-            return self._overridden
-
     # -- parameters and home --
 
     def _param(self, name: str) -> float:
@@ -613,23 +477,36 @@ class FlightController:
                 raise FcError("flight controller not connected", FcReason.NOT_CONNECTED)
         return target
 
-    def _raise_if_overridden_locked(self) -> None:
-        self._decide_disarm_locked(time.monotonic_ns())
-        if self._overridden:
-            raise PilotOverride("{0}; call set_mode() to take control again".format(self._override_reason))
-
     def _check_external_locked(self) -> None:
-        self._raise_if_overridden_locked()
         if self._mode != FlightMode.EXTERNAL:
-            raise FcError("flight mode is {0}, EXTERNAL is required".format(self._mode), FcReason.WRONG_MODE)
+            raise FcError("flight mode is {0}, EXTERNAL is required".format(self._mode), FcReason.WRONG_STATE)
 
     def _require_external(self) -> Tuple[int, int]:
         target = self._require()
         with self._cond:
             self._check_external_locked()
-            if self._expected is None and self._pending is None:
-                self._expected = FlightMode.EXTERNAL
         return target
+
+    def _wait_locked(self, done: Callable[[], bool], valid: Callable[[], Optional[str]],
+                     timeout_s: Optional[float], what: str) -> None:
+        """Waits with self._cond held until done(); valid() returning a text ends it with WRONG_STATE."""
+        deadline = None if timeout_s is None else time.monotonic_ns() + int(timeout_s * _NS)
+        while True:
+            if self._closed or not self._connected_locked():
+                raise FcError("flight controller not connected", FcReason.NOT_CONNECTED)
+            if done():
+                return
+            problem = valid()
+            if problem is not None:
+                raise FcError(problem, FcReason.WRONG_STATE)
+            now = time.monotonic_ns()
+            if deadline is not None and now >= deadline:
+                raise FcError("{0} not done within {1:.0f} s".format(what, timeout_s), FcReason.TIMEOUT)
+            # wakes at the latest when the connection would time out
+            wake = self._heartbeat_ns + int(CONNECTION_TIMEOUT_S * _NS)
+            if deadline is not None:
+                wake = min(wake, deadline)
+            self._cond.wait(max(wake - now, 0) / _NS)
 
     def _require_pose(self) -> Pose:
         pose = self.pose
@@ -639,54 +516,8 @@ class FlightController:
 
     # -- modes and arming --
 
-    def _change_mode(self, mode: FlightMode, command: int, *params: float, stream: Optional[Setpoint] = None,
-                     keep_target: bool = False, only_if: Optional[Callable[[], bool]] = None,
-                     keep_sending: Optional[Callable[[], bool]] = None) -> bool:
-        """`stream`: PX4 OFFBOARD target, sent before the command (PX4 refuses OFFBOARD without setpoints).
-        `keep_target`: the stream of a confirmed EXTERNAL keeps its target instead of `stream`, as
-        ArduCopter keeps its target on a switch into the current mode.
-        `only_if`: checked under the lock before the command; False skips the command and returns False.
-        `keep_sending`: checked before each send of the command, see Link.command_long."""
-        self._require()
-        with self._mode_lock:
-            with self._cond:
-                # an earlier disarm is reported before this command, not as an override during it
-                self._settle_disarm_locked()
-                if only_if is not None and not only_if():
-                    return False
-                # a failed switch into EXTERNAL while EXTERNAL is confirmed keeps the stream and its target
-                previous = None
-                if (stream is not None and self._pending is None and self._expected == FlightMode.EXTERNAL
-                        and self._mode == FlightMode.EXTERNAL and not self._overridden):
-                    previous = self._setpoints.target
-                if stream is not None:
-                    self._start_stream_locked(previous if keep_target and previous is not None else stream)
-                self._pending, self._pending_acked = mode, False
-                self._pending_from = frozenset((self._expected, self._mode))
-                self._pending_override = False
-            try:
-                self._link.command_long(command, *params, keep_sending=keep_sending)
-                with self._cond:
-                    self._pending_acked = True
-                    if not self._cond.wait_for(lambda: self._pending is None or self._pending_override,
-                                               timeout=MODE_CONFIRM_TIMEOUT_S):
-                        raise FcError("mode {0} accepted but not reported in the heartbeat".format(mode),
-                                      FcReason.MODE_NOT_CONFIRMED)
-                    if self._pending_override:
-                        raise PilotOverride("{0} while switching to {1}".format(self._override_reason, mode))
-            except BaseException:
-                with self._cond:
-                    self._pending = None
-                    if stream is not None:
-                        if previous is not None and self._mode == FlightMode.EXTERNAL and not self._overridden:
-                            self._setpoints.set(previous)
-                        else:
-                            self._setpoints.stop()
-                raise
-        return True
-
     def set_mode(self, mode: FlightMode) -> None:
-        """Returns when the autopilot heartbeat shows the mode. Also takes control again after PilotOverride.
+        """Returns when the autopilot heartbeat shows the mode.
 
         LAND and RTL go through land() and rtl().
         """
@@ -701,28 +532,63 @@ class FlightController:
             self.rtl()
             return
         self._require()
-        stream = None
-        ground = False
-        if mode == FlightMode.EXTERNAL:
-            pose = self._require_pose()
-            if self._link.backend.uses_setpoint_loop:
+        if mode != FlightMode.EXTERNAL:
+            self._set_mode(mode)
+            return
+        pose = self._require_pose()
+        self._check_config()
+        if not self._link.backend.uses_setpoint_loop:
+            self._set_mode(mode)
+            return
+        with self._cond:
+            ground = self._armed is False or self._landed_locked() is True
+        down = pose.down + GROUND_SETPOINT_BELOW_M if ground else pose.down
+        stream = Setpoint(pose.north, pose.east, down, pose.yaw)
+        with self._mode_lock:
+            with self._cond:
+                running = self._mode == FlightMode.EXTERNAL and self._setpoints.running
+                # ArduCopter keeps its target on a switch into the current mode
+                if running and not ground:
+                    stream = self._setpoints.target or stream
+                self._entering_external = True
+                try:
+                    # PX4 refuses OFFBOARD without setpoints
+                    self._start_stream_locked(stream)
+                except BaseException:
+                    self._entering_external = False
+                    raise
+            try:
+                self._set_mode(mode)
+            except BaseException:
                 with self._cond:
-                    ground = self._armed is False or self._landed_locked() is True
-                down = pose.down + GROUND_SETPOINT_BELOW_M if ground else pose.down
-                stream = Setpoint(pose.north, pose.east, down, pose.yaw)
-        if mode == FlightMode.EXTERNAL:
-            self._check_config()
-        self._set_mode(mode, stream=stream, keep_target=not ground)
+                    # a failed switch keeps a stream that ran in EXTERNAL before the call
+                    if not running or self._mode != FlightMode.EXTERNAL:
+                        self._setpoints.stop()
+                raise
+            finally:
+                with self._cond:
+                    self._entering_external = False
 
-    def _set_mode(self, mode: FlightMode, stream: Optional[Setpoint] = None,
-                  keep_target: bool = False, only_if: Optional[Callable[[], bool]] = None,
-                  keep_sending: Optional[Callable[[], bool]] = None) -> bool:
-        params = self._link.backend.set_mode_params(mode)
-        return self._change_mode(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *params, stream=stream,
-                                 keep_target=keep_target, only_if=only_if, keep_sending=keep_sending)
+    def _set_mode(self, mode: FlightMode) -> None:
+        self._switch(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *self._link.backend.set_mode_params(mode))
+
+    def _switch(self, mode: FlightMode, command: int, *params: float) -> None:
+        """Mode command, resent only while the heartbeat shows the mode at the call or `mode`; returns
+        when the heartbeat shows `mode`."""
+        self._require()
+        with self._mode_lock:
+            with self._cond:
+                start = self._mode
+            allowed = (start, mode)
+            self._link.command_long(command, *params, keep_sending=lambda: self._mode in allowed)
+            with self._cond:
+                self._wait_locked(lambda: self._mode == mode,
+                                  lambda: None if self._mode in allowed else
+                                  "flight mode changed to {0} while switching to {1}".format(self._mode, mode),
+                                  MODE_CONFIRM_TIMEOUT_S, "mode {0}".format(mode))
 
     def land(self) -> None:
-        self._require()
+        self._require_armed()
         self._set_mode(FlightMode.LAND)
 
     def rtl(self) -> None:
@@ -733,46 +599,27 @@ class FlightController:
         """MAV_CMD_MISSION_START; ArduCopter switches to AUTO itself."""
         self._require_armed()
         self._check_config()
-        self._change_mode(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
+        self._switch(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
 
     def _require_armed(self) -> None:
         self._require()
         with self._cond:
             if self._armed is not True:
-                raise FcError("vehicle is not armed", FcReason.REJECTED, "not armed")
+                raise FcError("vehicle is not armed", FcReason.WRONG_STATE, "not armed")
 
     def _arm_disarm(self, arm: bool) -> None:
         self._link.command_long(self._link.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1 if arm else 0)
         with self._cond:
-            if not self._cond.wait_for(lambda: self._armed is arm, timeout=MODE_CONFIRM_TIMEOUT_S):
-                raise FcError("{0} accepted but not reported in the heartbeat".format("arm" if arm else "disarm"),
-                              FcReason.ARM_NOT_CONFIRMED)
-
-    def _settle_disarm_locked(self) -> None:
-        """Waits until a landing disarm is decided, at most until its window ends."""
-        undecided = self._disarm_undecided
-        if undecided is not None:
-            self._cond.wait_for(lambda: self._disarm_undecided is None,
-                                timeout=max(undecided[1] - time.monotonic_ns(), 0) / _NS)
-            self._decide_disarm_locked(time.monotonic_ns(), force=True)
+            self._wait_locked(lambda: self._armed is arm, lambda: None, MODE_CONFIRM_TIMEOUT_S,
+                              "arm" if arm else "disarm")
 
     def arm(self) -> None:
-        """PilotOverride while pilot_override is set: set_mode() first."""
         self._require()
-        with self._cond:
-            self._settle_disarm_locked()
-            self._raise_if_overridden_locked()
         self._arm_disarm(True)
 
     def disarm(self) -> None:
         self._require()
-        with self._cond:
-            self._disarming = True
-        try:
-            self._arm_disarm(False)
-        finally:
-            with self._cond:
-                self._disarming = False
+        self._arm_disarm(False)
 
     def upload_mission(self, items: Iterable[MissionItem]) -> None:
         """Replaces the autopilot mission with `items` (rpanion_drone.mission).
@@ -800,7 +647,7 @@ class FlightController:
         self._require_external()
         self._require_armed()
         if self.state.landed is False:
-            raise FcError("vehicle is already in the air", FcReason.REJECTED, "already in the air")
+            raise FcError("vehicle is already in the air", FcReason.WRONG_STATE, "already in the air")
         self._check_config()
         if not self._link.backend.uses_setpoint_loop:
             self._link.command_long(self._link.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt)
@@ -851,9 +698,9 @@ class FlightController:
     def _check_airborne_locked(self) -> None:
         # PX4 OFFBOARD takes off towards a target above the vehicle, ArduCopter GUIDED ignores it on the ground
         if self._armed is not True:
-            raise FcError("vehicle is not armed", FcReason.REJECTED, "not armed, call arm() and takeoff() first")
+            raise FcError("vehicle is not armed", FcReason.WRONG_STATE, "not armed, call arm() and takeoff() first")
         if self._landed_locked() is True:
-            raise FcError("vehicle is on the ground", FcReason.REJECTED, "on the ground, call takeoff() first")
+            raise FcError("vehicle is on the ground", FcReason.WRONG_STATE, "on the ground, call takeoff() first")
 
     def _start_stream_locked(self, target: Setpoint) -> None:
         if self._closed:
@@ -867,7 +714,7 @@ class FlightController:
             if not takeoff:
                 self._check_airborne_locked()
             elif self._armed is not True:
-                raise FcError("vehicle is not armed", FcReason.REJECTED, "not armed")
+                raise FcError("vehicle is not armed", FcReason.WRONG_STATE, "not armed")
             self._start_stream_locked(target)
 
     def _ground_target_locked(self) -> None:

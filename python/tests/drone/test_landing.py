@@ -68,14 +68,14 @@ class LandingCase(FcCase):
 class LandTest(LandingCase):
     def test_land_modes(self):
         for autopilot in self.each():
-            self.begin(autopilot)
+            self.begin(autopilot, armed=True)
             self.fc.land()
             self.assertEqual(self.mode_commands(), [LAND_PARAMS[autopilot]])
             self.assertEqual(self.fc.state.mode, FlightMode.LAND)
 
     def test_set_mode_land_is_land(self):
         for autopilot in self.each():
-            self.begin(autopilot)
+            self.begin(autopilot, armed=True)
             self.fc.set_mode(FlightMode.LAND)
             self.assertEqual(self.mode_commands(), [LAND_PARAMS[autopilot]])
 

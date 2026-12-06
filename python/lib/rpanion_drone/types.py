@@ -117,16 +117,12 @@ class FcReason(str, enum.Enum):
     NOT_CONNECTED = "NOT_CONNECTED"
     IN_USE = "IN_USE"
     UNSUPPORTED_VEHICLE = "UNSUPPORTED_VEHICLE"
-    WRONG_MODE = "WRONG_MODE"
+    NOT_CONFIGURED = "NOT_CONFIGURED"
+    WRONG_STATE = "WRONG_STATE"
     REJECTED = "REJECTED"
     TIMEOUT = "TIMEOUT"
-    MODE_NOT_CONFIRMED = "MODE_NOT_CONFIRMED"
-    ARM_NOT_CONFIRMED = "ARM_NOT_CONFIRMED"
-    MISSION_REJECTED = "MISSION_REJECTED"
     NO_TELEMETRY = "NO_TELEMETRY"
     TARGET_NOT_BELOW = "TARGET_NOT_BELOW"
-    NOT_CONFIGURED = "NOT_CONFIGURED"
-    PILOT_OVERRIDE = "PILOT_OVERRIDE"
 
 
 class FcError(RuntimeError):
@@ -139,13 +135,6 @@ class FcError(RuntimeError):
         super().__init__(message)
         self.reason = reason
         self.detail = detail
-
-
-class PilotOverride(FcError):
-    """Someone else changed the flight mode. set_mode() takes control again."""
-
-    def __init__(self, message: str):
-        super().__init__(message, FcReason.PILOT_OVERRIDE)
 
 
 @dataclass(frozen=True)

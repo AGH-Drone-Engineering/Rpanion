@@ -1,13 +1,13 @@
-"""Modes, pilot_override and motion setpoints."""
+"""Modes and motion setpoints."""
 
 import math
+import time
 import unittest
 from unittest import mock
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
-from rpanion_drone.backends import ArduPilotBackend
-from rpanion_drone import PilotOverride, FcError, FcReason, FlightMode
+from rpanion_drone import FcError, FcReason, FlightMode
 from rpanion_drone import fc as fc_module
 from rpanion_drone.fc import TYPE_MASK_POSITION_YAW
 
@@ -43,27 +43,54 @@ class ModeTest(FcCase):
         self.assertEqual(self.fc.state.mode, FlightMode.AUTO)
         cmd = self.ap.messages("COMMAND_LONG")[-1]
         self.assertEqual((cmd.command, cmd.param1, cmd.param2), (mavlink.MAV_CMD_MISSION_START, 0, 0))
-        self.assertFalse(self.fc.pilot_override)
 
-    def test_mode_accepted_but_never_reported(self):
+    def test_mode_not_shown_is_a_timeout(self):
         self.start()
         self.ap.apply_modes = False
         with mock.patch.object(fc_module, "MODE_CONFIRM_TIMEOUT_S", 0.3):
-            with self.assertRaisesRegex(FcError, "not reported"):
+            with self.assertRaises(FcError) as cm:
                 self.fc.set_mode(FlightMode.LOITER)
+        self.assertEqual(cm.exception.reason, FcReason.TIMEOUT)
 
-    def test_unreported_mode_change_does_not_suspend_loss_detection(self):
+    def test_resend_stops_after_a_pilot_mode_change(self):
+        self.start()
+        self.ap.results[mavlink.MAV_CMD_DO_SET_MODE] = [DROP]
+        self.ap.after(0.1, self.ap.set_mode_now, 2)
+        with self.assertRaises(FcError) as cm:
+            self.fc.set_mode(FlightMode.LOITER)
+        self.assertEqual(cm.exception.reason, FcReason.WRONG_STATE)
+        self.assertEqual([c for c, _ in self.commands()], [mavlink.MAV_CMD_DO_SET_MODE])
+
+    def test_third_mode_during_confirmation(self):
+        self.start()
+        self.ap.apply_modes = False
+        self.ap.mode_after_ack = (0.05, 2)
+        started = time.monotonic()
+        with self.assertRaises(FcError) as cm:
+            self.fc.set_mode(FlightMode.LOITER)
+        self.assertEqual(cm.exception.reason, FcReason.WRONG_STATE)
+        self.assertLess(time.monotonic() - started, fc_module.MODE_CONFIRM_TIMEOUT_S)
+
+    def test_unanswered_mode_change_raises(self):
         self.start(mode=LOITER)
+        self.give_pose()
+        self.ap.results[mavlink.MAV_CMD_DO_SET_MODE] = [DROP] * 4
+        with self.assertRaises(FcError) as cm:
+            self.fc.set_mode(FlightMode.EXTERNAL)
+        self.assertEqual(cm.exception.reason, FcReason.TIMEOUT)
+
+    def test_pilot_mode_change_is_not_an_error(self):
+        self.start(mode=LOITER)
+        self.ap.landed_state = mavlink.MAV_LANDED_STATE_IN_AIR
         self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.landed is False))
         self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
-        self.ap.apply_modes = False
-        with mock.patch.object(fc_module, "MODE_CONFIRM_TIMEOUT_S", 0.3):
-            with self.assertRaisesRegex(FcError, "not reported"):
-                self.fc.set_mode(FlightMode.LOITER)
-        self.assertIsNone(self.fc._pending)
-        self.ap.mode = LAND
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.pilot_override))
+        self.ap.set_mode_now(LOITER)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
+        with self.assertRaises(FcError) as cm:
+            self.fc.goto_local(0, 0, -5)
+        self.assertEqual(cm.exception.reason, FcReason.WRONG_STATE)
 
     def test_arm_disarm(self):
         self.start()
@@ -72,94 +99,6 @@ class ModeTest(FcCase):
         self.fc.disarm()
         self.assertTrue(self.ap.wait_for(lambda: not self.fc.state.armed))
         self.assertEqual([m.param1 for m in self.ap.messages("COMMAND_LONG")], [1, 0])
-
-
-class PilotOverrideTest(FcCase):
-    def start(self, **kw):
-        # mode changes by someone else count only while armed
-        fc = super().start(**kw)
-        self.ap.armed = True
-        self.assertTrue(self.ap.wait_for(lambda: fc.state.armed))
-        return fc
-
-    def other_change(self, mode):
-        self.ap.mode = mode
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == ArduPilotBackend().decode_mode(mode)))
-
-    def test_own_mode_change_is_not_a_loss(self):
-        self.start(mode=LOITER)
-        self.give_pose()
-        self.fc.set_mode(FlightMode.EXTERNAL)
-        self.fc.set_mode(FlightMode.LOITER)
-        self.assertFalse(self.ap.wait_for(lambda: self.fc.pilot_override, 0.3))
-
-    def test_late_heartbeat_with_the_old_mode_is_not_a_loss(self):
-        self.start(mode=LOITER)
-        self.give_pose()
-        self.ap.stale_heartbeats = 3
-        self.fc.set_mode(FlightMode.EXTERNAL)
-        self.assertFalse(self.ap.wait_for(lambda: self.fc.pilot_override, 0.3))
-        self.fc.move(1, 0, 0)
-
-    def test_change_by_someone_else_stops_motion_only(self):
-        self.start(mode=LOITER)
-        self.give_pose()
-        self.fc.set_mode(FlightMode.EXTERNAL)
-        self.fc.move(1, 0, 0)
-        self.other_change(LOITER)
-        self.assertTrue(self.fc.pilot_override)
-        self.other_change(GUIDED)
-        sent = len(self.ap.messages("SET_POSITION_TARGET_LOCAL_NED"))
-        for call in (lambda: self.fc.move(1, 0, 0), lambda: self.fc.goto_local(1, 1, -1, 0.0),
-                     lambda: self.fc.takeoff(3)):
-            with self.assertRaises(PilotOverride):
-                call()
-        self.assertEqual(len(self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")), sent)
-        with self.assertRaises(PilotOverride):
-            self.fc.arm()
-        self.fc.land()
-        self.assertFalse(self.fc.pilot_override)
-
-    def test_own_mode_change_clears_the_loss(self):
-        self.start(mode=LOITER)
-        self.give_pose()
-        self.fc.set_mode(FlightMode.EXTERNAL)
-        self.other_change(LOITER)
-        self.assertTrue(self.fc.pilot_override)
-        self.fc.set_mode(FlightMode.EXTERNAL)
-        self.assertFalse(self.fc.pilot_override)
-        self.fc.move(1, 0, 0)
-
-    def test_rtl_clears_the_loss(self):
-        self.start(mode=LOITER)
-        self.give_pose()
-        self.fc.set_mode(FlightMode.EXTERNAL)
-        self.other_change(LOITER)
-        self.fc.rtl()
-        self.assertFalse(self.fc.pilot_override)
-
-    def test_refused_mode_change_keeps_the_previous_expectation(self):
-        self.start(mode=LOITER)
-        self.give_pose()
-        self.fc.set_mode(FlightMode.EXTERNAL)
-        self.ap.results[mavlink.MAV_CMD_DO_SET_MODE] = [mavlink.MAV_RESULT_DENIED]
-        with self.assertRaises(FcError):
-            self.fc.set_mode(FlightMode.LOITER)
-        self.assertFalse(self.fc.pilot_override)
-        self.other_change(LOITER)
-        self.assertTrue(self.fc.pilot_override)
-
-    def test_unanswered_mode_change_raises(self):
-        self.start(mode=LOITER)
-        self.ap.results[mavlink.MAV_CMD_DO_SET_MODE] = [DROP] * 4
-        with self.assertRaises(FcError):
-            self.fc.set_mode(FlightMode.EXTERNAL)
-
-    def test_external_mode_set_elsewhere_is_adopted_on_the_first_motion_command(self):
-        self.start(mode=GUIDED)
-        self.fc.move(1, 0, 0)
-        self.other_change(LOITER)
-        self.assertTrue(self.fc.pilot_override)
 
 
 class MotionTest(FcCase):
@@ -286,7 +225,7 @@ class GroundMotionTest(FcCase):
                      lambda: self.fc.move(forward=2.0), lambda: self.fc.move(up=3.0)):
             with self.assertRaises(FcError) as cm:
                 call()
-            self.assertEqual((cm.exception.reason, cm.exception.detail), (FcReason.REJECTED, detail))
+            self.assertEqual((cm.exception.reason, cm.exception.detail), (FcReason.WRONG_STATE, detail))
 
     def assert_ground_target(self, autopilot, since=0):
         """ArduPilot: no setpoint; PX4: the setpoints from `since` are below the vehicle."""
@@ -331,7 +270,6 @@ class GroundMotionTest(FcCase):
         self.assertTrue(self.ap.wait_for(lambda: self.setpoints()[-1:] == [(5.0, 5.0, -10.0)]))
         self.fc.disarm()
         sent = len(self.setpoints())
-        self.assertFalse(self.fc.pilot_override)
         self.assert_ground_target(PX4, since=sent)
         self.fc.arm()
         self.assert_ground_target(PX4, since=sent)

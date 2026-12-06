@@ -4,7 +4,7 @@ from unittest import mock
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
-from rpanion_drone import FcError, FcReason, FlightController, FlightMode, PilotOverride
+from rpanion_drone import FcError, FcReason, FlightController, FlightMode
 from rpanion_drone import fc as fc_module
 from .fake_autopilot import DROP, FcCase
 
@@ -22,6 +22,9 @@ class ErrorReasonTest(FcCase):
         self.assertEqual(FcReason.NOT_CONNECTED, "NOT_CONNECTED")
 
     def test_every_fc_error_has_a_reason(self):
+        self.assertEqual({r.value for r in FcReason},
+                         {"NOT_CONNECTED", "IN_USE", "UNSUPPORTED_VEHICLE", "NOT_CONFIGURED", "WRONG_STATE", "REJECTED",
+                          "TIMEOUT", "NO_TELEMETRY", "TARGET_NOT_BELOW"})
         self.start(wait=False)
         self.assertEqual(self.reason(self.fc.arm), FcReason.NOT_CONNECTED)
         self.assertEqual(self.reason(lambda: FlightController(self.ap.url, self.lock_path)), FcReason.IN_USE)
@@ -38,22 +41,22 @@ class ErrorReasonTest(FcCase):
 
     def test_command_and_mode_reasons(self):
         self.start(mode=LOITER)
-        self.assertEqual(self.reason(lambda: self.fc.goto_local(1, 1, -1, 0.0)), FcReason.WRONG_MODE)
+        self.assertEqual(self.reason(lambda: self.fc.goto_local(1, 1, -1, 0.0)), FcReason.WRONG_STATE)
         self.ap.results[mavlink.MAV_CMD_COMPONENT_ARM_DISARM] = [mavlink.MAV_RESULT_DENIED]
         self.assertEqual(self.reason(self.fc.arm), FcReason.REJECTED)
         self.ap.results[mavlink.MAV_CMD_COMPONENT_ARM_DISARM] = [DROP] * 4
         self.assertEqual(self.reason(self.fc.arm), FcReason.TIMEOUT)
 
-    def test_mode_not_confirmed(self):
+    def test_mode_not_shown(self):
         self.start()
         self.ap.apply_modes = False
         with mock.patch.object(fc_module, "MODE_CONFIRM_TIMEOUT_S", 0.3):
-            self.assertEqual(self.reason(lambda: self.fc.set_mode(FlightMode.LOITER)), FcReason.MODE_NOT_CONFIRMED)
+            self.assertEqual(self.reason(lambda: self.fc.set_mode(FlightMode.LOITER)), FcReason.TIMEOUT)
 
     def test_mission_rejected(self):
         self.start()
         self.ap.mission_result = mavlink.MAV_MISSION_NO_SPACE
-        self.assertEqual(self.reason(lambda: self.fc.upload_mission([])), FcReason.MISSION_REJECTED)
+        self.assertEqual(self.reason(lambda: self.fc.upload_mission([])), FcReason.REJECTED)
 
     def test_no_attitude(self):
         self.start()
@@ -61,17 +64,16 @@ class ErrorReasonTest(FcCase):
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.assertEqual(self.reason(lambda: self.fc.goto_local(1, 1, -1)), FcReason.NO_TELEMETRY)
 
-    def test_pilot_override(self):
+    def test_unordered_disarm_is_only_state(self):
         self.start(mode=LOITER)
+        self.ap.landed_state = mavlink.MAV_LANDED_STATE_IN_AIR
         self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.landed is False))
         self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
-        self.ap.mode = LOITER
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.pilot_override))
-        with self.assertRaises(PilotOverride) as cm:
-            self.fc.move(1, 0, 0)
-        self.assertEqual(cm.exception.reason, FcReason.PILOT_OVERRIDE)
-        self.assertIsInstance(cm.exception, FcError)
+        self.ap.armed = False
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed is False))
+        self.assertEqual(self.reason(lambda: self.fc.goto_local(1, 1, -1, 0.0)), FcReason.WRONG_STATE)
 
     def test_rejected_carries_the_last_statustext(self):
         self.start()

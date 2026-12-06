@@ -172,10 +172,9 @@ class OffboardTest(OffboardCase):
     def test_stop_on_mode_change_by_someone_else(self):
         self.external()
         self.ap.armed = True
-        self.ap.mode = LOITER
-        self.ap.heartbeat()
+        self.ap.set_mode_now(LOITER)
         changed = time.monotonic()
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.pilot_override))
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
         time.sleep(0.5)
         with self.ap.lock:
             last = self.ap.setpoint_times[-1]
@@ -187,7 +186,6 @@ class OffboardTest(OffboardCase):
         self.fc.land()
         self.assertEqual(loop_threads(), [])
         self.assert_silent()
-        self.assertFalse(self.fc.pilot_override)
 
     def test_stop_on_close(self):
         self.external()
@@ -212,7 +210,7 @@ class OffboardTest(OffboardCase):
         with mock.patch.object(fc_module, "MODE_CONFIRM_TIMEOUT_S", 0.3):
             with self.assertRaises(FcError) as cm:
                 self.fc.set_mode(FlightMode.EXTERNAL)
-        self.assertEqual(cm.exception.reason, FcReason.MODE_NOT_CONFIRMED)
+        self.assertEqual(cm.exception.reason, FcReason.TIMEOUT)
         self.assert_silent()
 
     def test_failed_reentry_keeps_the_stream(self):
@@ -288,8 +286,8 @@ class OffboardTest(OffboardCase):
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.fc.goto_local(1.0, 1.0, -1.0, 0.0)
         self.target(1.0, 1.0, -1.0, 0.0)
-        self.ap.mode = LOITER
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.pilot_override))
+        self.ap.set_mode_now(LOITER)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
         self.assert_silent()
 
     def test_ardupilot_has_no_stream(self):
@@ -342,18 +340,9 @@ class LinkLossTest(OffboardCase):
         sent = len(self.setpoints())
         self.assertTrue(self.ap.wait_for(lambda: len(self.setpoints()) >= sent + 3, 1.0))
 
-    def test_px4_failsafe_mode_after_reconnect_is_an_override(self):
-        self.external()
-        self.gap(fc_module.CONNECTION_TIMEOUT_S + 0.5, mode=4 << 16 | 5 << 24)  # AUTO.RTL
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.pilot_override))
-        with self.assertRaises(FcError):
-            self.fc.goto_local(0.0, 0.0, -3.0, 0.0)
-        self.assert_silent()
-
     def test_reconnect_in_offboard_needs_a_new_command(self):
         self.external()
         self.gap(fc_module.CONNECTION_TIMEOUT_S + 0.5)
-        self.assertFalse(self.fc.pilot_override)
         self.assert_silent()
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.assertEqual(len(loop_threads()), 1)

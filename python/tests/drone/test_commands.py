@@ -50,13 +50,13 @@ class CommandRulesTest(FcCase):
             self.ap.apply_arm = False
             with mock.patch.object(fc_module, "MODE_CONFIRM_TIMEOUT_S", 0.3):
                 err = self.reason(self.fc.arm)
-            self.assertEqual(err.reason, FcReason.ARM_NOT_CONFIRMED)
+            self.assertEqual(err.reason, FcReason.TIMEOUT)
 
     def test_takeoff_needs_armed(self):
         for autopilot in self.each():
             self.start(autopilot=autopilot, mode=EXTERNAL_MODE[autopilot])
             err = self.reason(lambda: self.fc.takeoff(3))
-            self.assertEqual((err.reason, err.detail), (FcReason.REJECTED, "not armed"))
+            self.assertEqual((err.reason, err.detail), (FcReason.WRONG_STATE, "not armed"))
             self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
     def test_takeoff_in_the_air_refused(self):
@@ -66,7 +66,7 @@ class CommandRulesTest(FcCase):
             self.ap.send_extended_sys_state(2)
             self.assertTrue(self.ap.wait_for(lambda: self.fc.state.landed is False))
             err = self.reason(lambda: self.fc.takeoff(3))
-            self.assertEqual((err.reason, err.detail), (FcReason.REJECTED, "already in the air"))
+            self.assertEqual((err.reason, err.detail), (FcReason.WRONG_STATE, "already in the air"))
             self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
     def test_takeoff_with_unknown_landed_state(self):
@@ -88,16 +88,23 @@ class CommandRulesTest(FcCase):
         for autopilot in self.each():
             self.start(autopilot=autopilot)
             err = self.reason(self.fc.start_mission)
-            self.assertEqual((err.reason, err.detail), (FcReason.REJECTED, "not armed"))
+            self.assertEqual((err.reason, err.detail), (FcReason.WRONG_STATE, "not armed"))
             self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
     def test_rtl_needs_armed(self):
         for autopilot in self.each():
             self.start(autopilot=autopilot, mode=LOITER_MODE[autopilot])
             err = self.reason(self.fc.rtl)
-            self.assertEqual((err.reason, err.detail), (FcReason.REJECTED, "not armed"))
+            self.assertEqual((err.reason, err.detail), (FcReason.WRONG_STATE, "not armed"))
             self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
             self.assertEqual(self.ap.messages("PARAM_REQUEST_READ"), [])
+
+    def test_land_needs_armed(self):
+        for autopilot in self.each():
+            self.start(autopilot=autopilot, mode=LOITER_MODE[autopilot])
+            err = self.reason(self.fc.land)
+            self.assertEqual((err.reason, err.detail), (FcReason.WRONG_STATE, "not armed"))
+            self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
     def test_takeoff_after_an_idle_wait_on_px4(self):
         # F1: PX4 armed in OFFBOARD on the ground with the setpoint at its position detected a takeoff
