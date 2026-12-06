@@ -1,8 +1,7 @@
 """d.fc: ArduCopter through MAVLink (mavlink_link).
 
 Nothing here acts without a call from the script, except the PX4 OFFBOARD setpoint stream
-(setpoints.py), which resends the script's target, and the PX4 switch to AUTO.PRECLAND at a
-Land(precision=True) item of the script's mission. Telemetry rates are set on the autopilot
+(setpoints.py), which resends the script's target. Telemetry rates are set on the autopilot
 (SRn_* up to ArduCopter 4.6, MAVn_* from 4.7); the facade requests only EXTENDED_SYS_STATE on
 ArduPilot, once per connection and after an autopilot reboot.
 """
@@ -15,10 +14,11 @@ import logging
 import math
 import threading
 import time
-from typing import Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
+from typing import Callable, FrozenSet, Iterable, List, Optional, Tuple
 
+from .backends import fill_mission
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL, Link
-from .mission import Land, ReturnToLaunch
+from .mission import MissionItem
 from .setpoints import Setpoint, SetpointLoop
 from .types import Battery, FcError, FcReason, FcState, FlightMode, GeoPoint, PilotOverride, Pose, Stamp, finite
 
@@ -68,9 +68,6 @@ RTL_HOME_RADIUS_M = 2.0
 RTL_TIME_BASE_S = 30.0
 RTL_TIME_PER_M_S = 2.0
 
-# PX4 mission Land(precision=True): AUTO.PRECLAND below this horizontal distance from the land coordinates
-MISSION_PRECLAND_RADIUS_M = 2.0
-EARTH_RADIUS_M = 6378137.0
 
 # ArduPilot precland uses the rangefinder after >= 5 good readings; 0.5 s at 10 Hz
 RANGEFINDER_STREAK_S = 0.5
@@ -234,16 +231,8 @@ class FlightController:
         self._landed_state: Optional[int] = None
         self._landed_ns: Optional[int] = None
         self._home: Optional[Tuple[float, float, float]] = None
-        # set by land/rtl(precision=True); missions: indices of Land(precision=True) in the last upload
+        # set by land/rtl(precision=True)
         self._precision = False
-        self._precision_items: FrozenSet[int] = frozenset()
-        # indices of Land and ReturnToLaunch in the last upload
-        self._landing_items: FrozenSet[int] = frozenset()
-        # PX4: Land(precision=True) index -> uploaded (lat, lon); the index switched to AUTO.PRECLAND
-        self._precland_at: Dict[int, Tuple[float, float]] = {}
-        self._precland_started: Optional[int] = None
-        # index reported by mission_progress after the switch to AUTO.PRECLAND
-        self._precland_progress: Optional[int] = None
         # (recv_ns, m/s down) from LOCAL_POSITION_NED and GLOBAL_POSITION_INT
         self._descent: collections.deque = collections.deque(maxlen=DESCENT_SAMPLES_MAX)
         self._disarm_text: Optional[Tuple[int, str]] = None
@@ -303,8 +292,6 @@ class FlightController:
                 self._gps_ns = recv_ns
                 # ArduCopter sends it without GPS, LOCAL_POSITION_NED not; PX4 the other way round
                 self._add_descent_locked(recv_ns, msg.vz / 100.0)
-                if self._precland_at:
-                    self._mission_precland_locked()
             elif mtype == "DISTANCE_SENSOR":
                 self._on_distance_sensor(msg, recv_ns)
             elif mtype == "SYS_STATUS":
@@ -437,21 +424,8 @@ class FlightController:
                 self._override_locked("flight mode changed to {0}".format(mode))
 
     def _landing_locked(self) -> bool:
-        """A landing the script ordered: LAND, RTL, or AUTO at a Land or ReturnToLaunch item
-        or after a mission ending with one."""
-        if self._expected in (FlightMode.LAND, FlightMode.RTL):
-            return True
-        if self._expected != FlightMode.AUTO:
-            return False
-        if self._mission_state == MISSION_STATE_COMPLETE:
-            return self._mission_len is not None and self._mission_len - 1 in self._landing_items
-        if self._mission_seq is None:
-            return False
-        try:
-            index = self._link.backend.mission_index(self._mission_seq)
-        except FcError:
-            return False
-        return index in self._landing_items
+        """A landing the script ordered: LAND or RTL."""
+        return self._expected in (FlightMode.LAND, FlightMode.RTL)
 
     def _on_disarm_locked(self, recv_ns: int) -> None:
         """Armed -> disarmed, also across a link gap: classified with the state at the last armed heartbeat."""
@@ -558,18 +532,14 @@ class FlightController:
 
     @property
     def mission_progress(self) -> Optional[int]:
-        """Index in the uploaded item list of the current mission item in AUTO, and of the
-        Land(precision=True) item after the facade's PX4 switch to AUTO.PRECLAND; None in other modes,
+        """Index in the uploaded item list of the current mission item in AUTO; None in other modes,
         while disarmed or on the ground, before MISSION_CURRENT, before the start and after the end."""
         with self._cond:
             seq, state, count = self._mission_seq, self._mission_state, self._mission_len
             armed, mode, landed = self._armed, self._mode, self._landed_locked()
-            precland = self._precland_progress if self._precision else None
         # ArduCopter resets the mission to its first item at touchdown, before the disarm
         if not armed or landed is True:
             return None
-        if mode == FlightMode.LAND and precland is not None:
-            return precland
         if seq is None or mode != FlightMode.AUTO or state in (MISSION_STATE_NO_MISSION, MISSION_STATE_NOT_STARTED,
                                                                MISSION_STATE_COMPLETE):
             return None
@@ -669,7 +639,6 @@ class FlightController:
                 if only_if is not None and not only_if():
                     return False
                 self._precision = False
-                self._precland_progress = None
                 # a failed switch into EXTERNAL while EXTERNAL is confirmed keeps the stream and its target
                 previous = None
                 if (stream is not None and self._pending is None and self._expected == FlightMode.EXTERNAL
@@ -789,71 +758,19 @@ class FlightController:
     def _end_precision(self) -> None:
         with self._cond:
             self._precision = False
-            self._precland_progress = None
 
     def _begin_precision(self) -> None:
         with self._cond:
             self._precision = not self._overridden
 
     def _precision_active(self) -> bool:
-        progress = self.mission_progress
         with self._cond:
-            if self._precision:
-                return True
-            return self._mode == FlightMode.AUTO and progress is not None and progress in self._precision_items
-
-    def _precland_item_locked(self) -> Optional[int]:
-        """Index of the current Land(precision=True) item while the script's mission runs on PX4."""
-        # ACTIVE: PX4 reports the old seq with MISSION_STATE_NO_MISSION after an upload
-        if (self._closed or not self._armed or self._overridden or self._pending is not None
-                or self._mode != FlightMode.AUTO or self._expected != FlightMode.AUTO or self._mission_seq is None
-                or self._mission_state != MISSION_STATE_ACTIVE):
-            return None
-        try:
-            index = self._link.backend.mission_index(self._mission_seq)
-        except FcError:
-            return None
-        return index if index in self._precland_at else None
-
-    def _mission_precland_locked(self) -> None:
-        index = self._precland_item_locked()
-        if index is None or index == self._precland_started or self._gps is None:
-            return
-        lat, lon = self._precland_at[index]
-        north = math.radians(self._gps.lat - lat) * EARTH_RADIUS_M
-        east = math.radians(self._gps.lon - lon) * EARTH_RADIUS_M * math.cos(math.radians(lat))
-        if math.hypot(north, east) >= MISSION_PRECLAND_RADIUS_M:
-            return
-        self._precland_started = index
-        # mode commands block on the receive thread's COMMAND_ACK
-        threading.Thread(target=self._switch_to_precland, args=(index,), name="rpanion-fc-precland",
-                         daemon=True).start()
-
-    def _switch_to_precland(self, index: int) -> None:
-        try:
-            with self._mode_lock:
-                if self._set_mode(FlightMode.LAND, precision=True,
-                                  only_if=lambda: self._precland_item_locked() == index,
-                                  keep_sending=self._precland_switch_valid):
-                    log.info("mission item %d: switched to the precision landing", index)
-                    with self._cond:
-                        self._precision = not self._overridden
-                        self._precland_progress = index
-        except (FcError, OSError) as exc:
-            log.warning("mission item %d: switch to the precision landing failed: %s", index, exc)
-
-    def _precland_switch_valid(self) -> bool:
-        """Before each send of the switch: no override and the last heartbeat shows AUTO or the landing."""
-        with self._cond:
-            return (not self._overridden and not self._pending_override
-                    and self._mode in (FlightMode.AUTO, FlightMode.LAND))
+            return self._precision
 
     def start_mission(self) -> None:
         """MAV_CMD_MISSION_START; ArduCopter switches to AUTO itself."""
         self._end_precision()
         self._require_armed()
-        with self._cond:
-            self._precland_started = None
         self._change_mode(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
 
     def _require_armed(self) -> None:
@@ -895,34 +812,23 @@ class FlightController:
             with self._cond:
                 self._disarming = False
 
-    def upload_mission(self, items: Iterable) -> None:
-        """Replaces the autopilot mission with `items` (rpanion_drone.mission)."""
+    def upload_mission(self, items: Iterable[MissionItem]) -> None:
+        """Replaces the autopilot mission with `items` (rpanion_drone.mission).
+
+        TypeError for an item that is not Takeoff, Waypoint, Land or ReturnToLaunch, ValueError for a Land
+        without coordinates and without a previous item, NO_TELEMETRY for a Takeoff without a recent position."""
         self._require()
-        items = list(items)
-        backend = self._link.backend
-        precision = frozenset(i for i, item in enumerate(items) if isinstance(item, Land) and item.precision)
-        if precision:
-            backend.check_precision(self._param, self._optional_param)
-        landing = frozenset(i for i, item in enumerate(items) if isinstance(item, (Land, ReturnToLaunch)))
         with self._cond:
             position = None
             if (self._gps is not None and self._gps_ns is not None
                     and time.monotonic_ns() - self._gps_ns < TELEMETRY_MAX_AGE_S * _NS
                     and (self._gps.lat, self._gps.lon) != (0.0, 0.0)):
                 position = (self._gps.lat, self._gps.lon)
-        fields = backend.mission_fields(items, position)
-        with self._cond:
-            self._precision_items = self._landing_items = frozenset()
-            self._precland_at = {}
+        items = list(items)
+        fields = fill_mission(items, position)
         self._link.upload_mission(fields)
         with self._cond:
             self._mission_len = len(items)
-            self._precision_items = precision
-            self._landing_items = landing
-            self._precland_started = None
-            self._precland_progress = None
-            if backend.mission_precland_switch:
-                self._precland_at = {i: (fields[i][5], fields[i][6]) for i in precision}
 
     # -- motion (EXTERNAL only) --
 
@@ -1024,7 +930,7 @@ class FlightController:
     def landing_target(self, x: float, y: float, height: Optional[float] = None) -> str:
         """LANDING_TARGET for a target at angles x, y (radians from the camera axis, x > 0 right, y < 0 ahead).
 
-        Only during a precision landing: land/rtl(precision=True), or AUTO on a Land(precision=True) item;
+        Only during a precision landing: land/rtl(precision=True);
         FcError(WRONG_MODE) otherwise. `height`: camera height above the target in metres.
         Returns the distance source: "rangefinder" (downward DISTANCE_SENSOR), "altitude" (ArduPilot: altitude
         above home, target at home elevation) or "given" (`height`).

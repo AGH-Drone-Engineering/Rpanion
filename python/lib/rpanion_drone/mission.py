@@ -1,7 +1,7 @@
 """Mission items for FlightController.upload_mission().
 
 Positions are in MAV_FRAME_GLOBAL_RELATIVE_ALT_INT: degrees and metres above home.
-Latitude and longitude 0 mean the current position; on PX4 the facade fills them in at upload.
+Takeoff and Land latitude and longitude are filled in at upload, on both autopilots.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from .types import finite
 
 MAV_FRAME_GLOBAL_RELATIVE_ALT_INT = 6
 MAV_CMD_NAV_WAYPOINT = 16
-MAV_CMD_NAV_LOITER_TIME = 19
 MAV_CMD_NAV_RETURN_TO_LAUNCH = 20
 MAV_CMD_NAV_LAND = 21
 MAV_CMD_NAV_TAKEOFF = 22
@@ -48,6 +47,8 @@ class MissionItem:
 
 @dataclass(frozen=True)
 class Takeoff(MissionItem):
+    """Lat and lon: the position at upload."""
+
     alt: float
 
     def _fields(self):
@@ -61,33 +62,24 @@ class Waypoint(MissionItem):
     alt: float
     hold: float = 0.0  # seconds
 
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.lat == 0 and self.lon == 0:
+            raise ValueError("Waypoint needs lat and lon, 0 and 0 is not a position")
+
     def _fields(self):
         return MAV_CMD_NAV_WAYPOINT, self.hold, 0.0, 0.0, 0.0, self.lat, self.lon, self.alt
 
 
 @dataclass(frozen=True)
-class LoiterTime(MissionItem):
-    seconds: float
-    lat: float = 0.0
-    lon: float = 0.0
-    alt: float = 0.0  # 0 keeps the current altitude
-
-    def _fields(self):
-        return MAV_CMD_NAV_LOITER_TIME, self.seconds, 0.0, 0.0, 0.0, self.lat, self.lon, self.alt
-
-
-@dataclass(frozen=True)
 class Land(MissionItem):
-    """`precision`: the facade accepts landing_target() while this item is current in AUTO; on PX4 it
-    switches to AUTO.PRECLAND near the land coordinates."""
+    """lat and lon 0: the position of the previous item."""
 
     lat: float = 0.0
     lon: float = 0.0
-    precision: bool = False
 
     def _fields(self):
-        # param2: PRECISION_LAND_MODE, 1 opportunistic
-        return MAV_CMD_NAV_LAND, 0.0, 1.0 if self.precision else 0.0, 0.0, 0.0, self.lat, self.lon, 0.0
+        return MAV_CMD_NAV_LAND, 0.0, 0.0, 0.0, 0.0, self.lat, self.lon, 0.0
 
 
 @dataclass(frozen=True)

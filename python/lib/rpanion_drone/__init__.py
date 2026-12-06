@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Optional
 
 from .fc import FlightController
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL
-from .mission import Land, LoiterTime, MissionItem, ReturnToLaunch, Takeoff, Waypoint
+from .mission import Land, MissionItem, ReturnToLaunch, Takeoff, Waypoint
 from .types import (Battery, Calibration, CalibrationError, CameraError, CameraInfo, FcError, FcReason, FcState, FlightMode,
                     GeoPoint, PilotOverride, Pose, Source, Stamp, StreamInfo, VideoMode)
 from .types import finite
@@ -33,7 +33,6 @@ __all__ = [
     "GeoPoint",
     "PilotOverride",
     "Land",
-    "LoiterTime",
     "MissionItem",
     "Pose",
     "ReturnToLaunch",

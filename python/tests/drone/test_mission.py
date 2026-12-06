@@ -1,24 +1,33 @@
-"""Mission upload with a home placeholder at seq 0, both request types, PX4 coordinates, and mission_progress."""
+"""Mission upload with a home placeholder at seq 0, both request types, filled coordinates, and mission_progress."""
 
 import time
 import unittest
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
-from rpanion_drone import FcError, FcReason, FlightMode, Land, LoiterTime, ReturnToLaunch, Takeoff, Waypoint
+from rpanion_drone import FcError, FcReason, FlightMode, Land, ReturnToLaunch, Takeoff, Waypoint
 
 from .fake_autopilot import FcCase
 
-ITEMS = [Takeoff(10.0), Waypoint(47.1234567, 19.7654321, 30.0, hold=2.0), LoiterTime(5.0), Land(), ReturnToLaunch()]
+ITEMS = [Takeoff(10.0), Waypoint(47.1234567, 19.7654321, 30.0, hold=2.0), Land(), ReturnToLaunch()]
 ARDU, PX4 = mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, mavlink.MAV_AUTOPILOT_PX4
-TAKEOFF, WAYPOINT, LOITER_TIME, LAND = (mavlink.MAV_CMD_NAV_TAKEOFF, mavlink.MAV_CMD_NAV_WAYPOINT,
-                                        mavlink.MAV_CMD_NAV_LOITER_TIME, mavlink.MAV_CMD_NAV_LAND)
+TAKEOFF, WAYPOINT, LAND, RTL = (mavlink.MAV_CMD_NAV_TAKEOFF, mavlink.MAV_CMD_NAV_WAYPOINT,
+                                mavlink.MAV_CMD_NAV_LAND, mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH)
 HERE = (47.0, 19.0)
 AUTO = {ARDU: 3, PX4: 4 << 16 | 4 << 24}
 LOITER = {ARDU: 5, PX4: 4 << 16 | 3 << 24}
 
 
-class UploadTest(FcCase):
+class MissionCase(FcCase):
+    def start(self, position=HERE, **kw):
+        super().start(**kw)
+        if position is not None:
+            self.ap.global_position = position
+            self.assertTrue(self.ap.wait_for(lambda: self.fc.gps is not None and self.fc.gps.lat != 0))
+        return self.fc
+
+
+class UploadTest(MissionCase):
     def check_items(self):
         items = self.ap.mission_items
         self.assertEqual(self.ap.mission_count, len(ITEMS) + 1)
@@ -30,14 +39,12 @@ class UploadTest(FcCase):
         home = items[0]
         self.assertEqual((home.command, home.frame, home.x, home.y), (mavlink.MAV_CMD_NAV_WAYPOINT, 0, 0, 0))
         self.assertEqual([items[i].command for i in range(1, len(ITEMS) + 1)],
-                         [mavlink.MAV_CMD_NAV_TAKEOFF, mavlink.MAV_CMD_NAV_WAYPOINT, mavlink.MAV_CMD_NAV_LOITER_TIME,
-                          mavlink.MAV_CMD_NAV_LAND, mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH])
+                         [TAKEOFF, WAYPOINT, LAND, RTL])
         for i in range(1, len(ITEMS) + 1):
             self.assertEqual(items[i].frame, mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT)
         self.assertEqual(items[1].z, 10.0)
         wp = items[2]
         self.assertEqual((wp.x, wp.y, wp.z, wp.param1), (471234567, 197654321, 30.0, 2.0))
-        self.assertEqual(items[3].param1, 5.0)
 
     def test_mission_request_int(self):
         self.start(request_type="MISSION_REQUEST_INT")
@@ -114,11 +121,9 @@ class UploadTest(FcCase):
         self.check_items()
 
 
-class Px4UploadTest(FcCase):
+class Px4UploadTest(MissionCase):
     def test_px4_mission_has_no_home_placeholder(self):
-        self.start(autopilot=mavlink.MAV_AUTOPILOT_PX4)
-        self.ap.global_position = HERE
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.gps is not None))
+        self.start(autopilot=PX4)
         self.fc.upload_mission(ITEMS)
         items = self.ap.mission_items
         self.assertEqual(self.ap.mission_count, len(ITEMS))
@@ -126,120 +131,128 @@ class Px4UploadTest(FcCase):
         self.assertEqual(items[0].frame, mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT)
         self.assertEqual(sorted(items), list(range(len(ITEMS))))
 
+    def test_px4_waypoints_uploaded_as_given(self):
+        self.start(autopilot=PX4, position=None)
+        self.fc.upload_mission([Waypoint(47.1, 8.2, 10, hold=3)])
+        item = self.ap.mission_items[0]
+        self.assertEqual((item.command, item.x, item.y, item.z, item.param1), (WAYPOINT, 471000000, 82000000, 10, 3))
 
-class Px4CoordinatesTest(FcCase):
-    """PX4 takes lat/lon 0 as 0 N 0 E: the facade fills them in at upload."""
 
-    def px4(self, position=HERE):
-        self.start(autopilot=PX4)
-        if position is not None:
-            self.ap.global_position = position
-            self.assertTrue(self.ap.wait_for(lambda: self.fc.gps is not None and self.fc.gps.lat != 0))
+class ItemTest(MissionCase):
+    def test_waypoint_needs_coordinates(self):
+        with self.assertRaises(ValueError):
+            Waypoint(0, 0, 10)
+        Waypoint(0, 1, 10)
+
+    def test_unknown_item(self):
+        self.start()
+        with self.assertRaises(TypeError):
+            self.fc.upload_mission([Waypoint(1, 1, 5), object()])
+        self.assertEqual(self.ap.messages("MISSION_COUNT"), [])
+
+    def test_return_to_launch_item(self):
+        self.start()
+        self.fc.upload_mission([Takeoff(5), ReturnToLaunch()])
+        items = self.ap.mission_items
+        self.assertEqual(items[max(items)].command, RTL)
+
+
+class CoordinatesTest(MissionCase):
+    """Takeoff and Land coordinates are filled in at upload, the same on both autopilots."""
+
+    def setUp(self):
+        super().setUp()
+        self.autopilot = ARDU
+
+    def start(self, position=HERE, **kw):
+        return super().start(position=position, autopilot=self.autopilot, **kw)
 
     def coordinates(self):
         items = self.ap.mission_items
-        return [(items[i].command, items[i].x, items[i].y, items[i].z) for i in sorted(items)]
+        return [(items[i].command, items[i].x, items[i].y, items[i].z, items[i].param2) for i in sorted(items)
+                if not (self.autopilot == ARDU and i == 0)]
 
-    def rejected(self, items):
-        with self.assertRaises(FcError) as cm:
-            self.fc.upload_mission(items)
-        self.assertEqual(cm.exception.reason, FcReason.MISSION_REJECTED)
-        self.assertEqual(self.ap.messages("MISSION_COUNT"), [])
-        return cm.exception
+    def each(self):
+        for autopilot in (ARDU, PX4):
+            self.autopilot = autopilot
+            with self.subTest(autopilot=autopilot):
+                yield autopilot
+            self.fc.close()
+            self.ap.close()
+
+    def test_ardupilot_fills_coordinates(self):
+        self.start(position=(47.0, 8.0))
+        self.fc.upload_mission([Takeoff(5), Waypoint(47.1, 8.1, 10), Land()])
+        items = self.ap.mission_items
+        self.assertEqual((items[1].x, items[1].y), (470000000, 80000000))
+        self.assertEqual((items[3].x, items[3].y, items[3].param2), (471000000, 81000000, 0))
 
     def test_takeoff_at_the_vehicle_position(self):
-        self.px4()
-        self.fc.upload_mission([Takeoff(10.0), Waypoint(47.1, 19.1, 30.0)])
-        self.assertEqual(self.coordinates(), [(TAKEOFF, 470000000, 190000000, 10.0),
-                                              (WAYPOINT, 471000000, 191000000, 30.0)])
+        for _ in self.each():
+            self.start()
+            self.fc.upload_mission([Takeoff(10.0), Waypoint(47.1, 19.1, 30.0)])
+            self.assertEqual(self.coordinates(), [(TAKEOFF, 470000000, 190000000, 10.0, 0),
+                                                  (WAYPOINT, 471000000, 191000000, 30.0, 0)])
 
     def test_zero_coordinates_take_the_previous_item(self):
-        self.px4()
-        self.fc.upload_mission([Takeoff(10.0), LoiterTime(5.0), Waypoint(47.1, 19.1, 30.0), LoiterTime(5.0), Land(),
-                                Land(47.2, 19.2), LoiterTime(3.0, alt=12.0), LoiterTime(3.0, 47.3, 19.3)])
-        self.assertEqual(self.coordinates(), [
-            (TAKEOFF, 470000000, 190000000, 10.0),
-            (LOITER_TIME, 470000000, 190000000, 10.0),
-            (WAYPOINT, 471000000, 191000000, 30.0),
-            (LOITER_TIME, 471000000, 191000000, 30.0),
-            (LAND, 471000000, 191000000, 0.0),
-            (LAND, 472000000, 192000000, 0.0),
-            (LOITER_TIME, 472000000, 192000000, 12.0),
-            (LOITER_TIME, 473000000, 193000000, 12.0),
-        ])
+        for _ in self.each():
+            self.start()
+            self.fc.upload_mission([Takeoff(10.0), Land(), Waypoint(47.1, 19.1, 30.0), Land(), Land(47.2, 19.2)])
+            self.assertEqual(self.coordinates(), [
+                (TAKEOFF, 470000000, 190000000, 10.0, 0),
+                (LAND, 470000000, 190000000, 0.0, 0),
+                (WAYPOINT, 471000000, 191000000, 30.0, 0),
+                (LAND, 471000000, 191000000, 0.0, 0),
+                (LAND, 472000000, 192000000, 0.0, 0),
+            ])
 
     def test_mission_without_takeoff_needs_no_position(self):
-        self.px4(position=None)
-        self.fc.upload_mission([Waypoint(47.1, 19.1, 30.0), Land()])
-        self.assertEqual(self.coordinates()[1], (LAND, 471000000, 191000000, 0.0))
+        for _ in self.each():
+            self.start(position=None)
+            self.fc.upload_mission([Waypoint(47.1, 19.1, 30.0), Land()])
+            self.assertEqual(self.coordinates()[1], (LAND, 471000000, 191000000, 0.0, 0))
 
-    def test_takeoff_without_a_position(self):
-        self.px4(position=None)
-        err = self.rejected([Takeoff(10.0), Waypoint(47.1, 19.1, 30.0)])
-        self.assertIn("position", err.detail)
-
-    def test_takeoff_with_a_stale_position(self):
-        self.px4()
-        self.ap.global_position = None
-        time.sleep(1.2)
-        self.rejected([Takeoff(10.0)])
-
-    def test_takeoff_with_a_zero_position(self):
-        self.px4(position=None)
-        self.ap.global_position = (0.0, 0.0)
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.gps is not None))
-        self.rejected([Takeoff(10.0)])
-
-    def test_zero_coordinates_without_a_previous_item(self):
-        for items in ([Land()], [LoiterTime(5.0)], [Waypoint(47.1, 19.1, 30.0), ReturnToLaunch(), Land()]):
-            with self.subTest(items=items):
-                self.px4()
-                err = self.rejected(items)
-                self.assertIn("lat and lon", err.detail)
-                self.fc.close()
-                self.ap.close()
-
-    def test_ardupilot_keeps_zero_coordinates(self):
-        self.start(autopilot=ARDU)
-        self.ap.global_position = HERE
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.gps is not None and self.fc.gps.lat != 0))
-        self.fc.upload_mission([Takeoff(10.0), LoiterTime(5.0), Land()])
-        self.assertEqual(self.coordinates()[1:], [(TAKEOFF, 0, 0, 10.0), (LOITER_TIME, 0, 0, 0.0), (LAND, 0, 0, 0.0)])
-
-
-class PrecisionLandItemTest(FcCase):
-    def land_items(self):
-        lands = [m for m in self.ap.mission_items.values() if m.command == LAND]
-        return [(m.param2, m.x, m.y) for m in sorted(lands, key=lambda m: m.seq)]
-
-    def test_land_item_precision_param2_ardupilot(self):
-        self.start(autopilot=ARDU)
-        self.ap.configure_precision()
-        self.fc.upload_mission([Land(), Land(1.0, 2.0, precision=True)])
-        self.assertEqual(self.land_items(), [(0.0, 0, 0), (1.0, 10000000, 20000000)])
-
-    def test_land_item_without_param2_on_px4(self):
-        # the facade switches PX4 to AUTO.PRECLAND near the land coordinates
-        self.start(autopilot=PX4)
-        self.ap.configure_precision()
-        self.fc.upload_mission([Waypoint(3.0, 4.0, 10.0), Land(), Land(1.0, 2.0, precision=True)])
-        self.assertEqual(self.land_items(), [(0.0, 30000000, 40000000), (0.0, 10000000, 20000000)])
-
-    def test_precision_land_item_not_configured(self):
-        self.start()
-        self.ap.params["PLND_ENABLED"] = (0, mavlink.MAV_PARAM_TYPE_INT8)
+    def no_telemetry(self, items):
         with self.assertRaises(FcError) as cm:
-            self.fc.upload_mission([Takeoff(5.0), Land(precision=True)])
-        self.assertEqual((cm.exception.reason, cm.exception.detail), (FcReason.NOT_CONFIGURED, "PLND_ENABLED=0"))
+            self.fc.upload_mission(items)
+        self.assertEqual(cm.exception.reason, FcReason.NO_TELEMETRY)
         self.assertEqual(self.ap.messages("MISSION_COUNT"), [])
 
-    def test_plain_land_item_reads_no_parameters(self):
+    def test_takeoff_without_a_position(self):
+        for _ in self.each():
+            self.start(position=None)
+            self.no_telemetry([Takeoff(10.0), Waypoint(47.1, 19.1, 30.0)])
+
+    def test_takeoff_with_a_stale_position(self):
+        for _ in self.each():
+            self.start()
+            self.ap.global_position = None
+            time.sleep(1.2)
+            self.no_telemetry([Takeoff(10.0)])
+
+    def test_takeoff_with_a_zero_position(self):
+        for _ in self.each():
+            self.start(position=None)
+            self.ap.global_position = (0.0, 0.0)
+            self.assertTrue(self.ap.wait_for(lambda: self.fc.gps is not None))
+            self.no_telemetry([Takeoff(10.0)])
+
+    def test_land_without_a_previous_item(self):
+        for items in ([Land()], [ReturnToLaunch(), Land()]):
+            for _ in self.each():
+                self.start()
+                with self.assertRaises(ValueError):
+                    self.fc.upload_mission(items)
+                self.assertEqual(self.ap.messages("MISSION_COUNT"), [])
+
+    def test_land_first_without_coordinates(self):
         self.start()
-        self.fc.upload_mission(ITEMS)
-        self.assertEqual(self.ap.messages("PARAM_REQUEST_READ"), [])
+        with self.assertRaises(ValueError):
+            self.fc.upload_mission([Land()])
+        self.assertEqual(self.ap.messages("MISSION_COUNT"), [])
 
 
-class ProgressTest(FcCase):
+class ProgressTest(MissionCase):
     def current(self, seq, state=0):
         self.ap.send(self.ap.mav.mission_current_encode(seq, 6, state))
 

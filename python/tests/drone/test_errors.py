@@ -176,12 +176,10 @@ class InputTest(FcCase):
             self.assertEqual(self.ap.messages("LANDING_TARGET"), [])
 
     def test_mission_items(self):
-        from rpanion_drone import Land, LoiterTime, Takeoff, Waypoint
+        from rpanion_drone import Land, Takeoff, Waypoint
         for bad in (NAN, INF, -INF):
             for make in (lambda v: Takeoff(v), lambda v: Waypoint(v, 19.0, 10.0), lambda v: Waypoint(47.0, v, 10.0),
                          lambda v: Waypoint(47.0, 19.0, v), lambda v: Waypoint(47.0, 19.0, 10.0, hold=v),
-                         lambda v: LoiterTime(v), lambda v: LoiterTime(5.0, v, 19.0, 10.0),
-                         lambda v: LoiterTime(5.0, 47.0, v, 10.0), lambda v: LoiterTime(5.0, 47.0, 19.0, v),
                          lambda v: Land(v, 19.0), lambda v: Land(47.0, v)):
                 with self.assertRaises(ValueError):
                     make(bad)
