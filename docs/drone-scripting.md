@@ -149,7 +149,7 @@ Rangefinder: a downward `DISTANCE_SENSOR` with the `id` of `Drone(rangefinder_id
 Precision landing happens only while the script sends `landing_target_pixel` during `land()` or `rtl()`. A `landing_target_pixel` loop after `land()` or `rtl()` until the disarm works on both autopilots. The `Land` item of a mission uses the target when the script sends one on ArduPilot.
 
 - ArduPilot has no precision mode: LAND and RTL use the target with `PLND_ENABLED = 1` at any time.
-- PX4 `land()` uses AUTO.LAND and `rtl()` AUTO.RTL, both land vertically without a target. PX4 precision landing uses a target only when one arrives as the landing starts. The first `landing_target_pixel` after `land()` or `rtl()` sends the target and then switches to AUTO.PRECLAND, while the mode is still the one `land()` or `rtl()` set. That call returns when the heartbeat shows AUTO.PRECLAND. A refusal raises `FcError(REJECTED)` once and the drone goes on landing in its mode; later targets are sent without a new switch. Each new `land()` or `rtl()` allows one switch.
+- PX4 `land()` uses AUTO.LAND and `rtl()` AUTO.RTL, both land vertically without a target. PX4 precision landing uses a target only when one arrives as the landing starts. The first `landing_target_pixel` after `land()` or `rtl()` sends the target and then switches to AUTO.PRECLAND, while the mode is still the one `land()` or `rtl()` set. That call returns when the heartbeat shows AUTO.PRECLAND. The first `landing_target_pixel` during `rtl()` ends the return flight on PX4 wherever the drone is, and the drone lands where it is when the target is lost because `PLD_SRCH_TOUT = 0`; ArduPilot keeps returning and uses the target in the final descent. The first target call raises `REJECTED`, `TIMEOUT`, `NOT_CONNECTED` or `WRONG_STATE` on PX4. A refusal raises `FcError(REJECTED)` once and the drone goes on landing in its mode; later targets are sent without a new switch. Each new `land()` or `rtl()` allows one switch.
 - `state.mode` shows AUTO.PRECLAND as `LAND`, so `wait_done` after `land()` or `rtl()` keeps waiting for the disarm.
 
 ```python
@@ -331,6 +331,7 @@ NaN or infinity in a position, offset, yaw, altitude, angle, pixel, height or mi
 | Target during `land()` or `rtl()` | used in LAND and RTL | used after the facade switches to AUTO.PRECLAND at the first target |
 | Script dies in `EXTERNAL` | stays in GUIDED and hovers at the last target | holds after `COM_OF_LOSS_T` with `COM_OBL_RC_ACT = 5` |
 | Link loss | stays in GUIDED; the next motion command works | holds; the next motion command raises `WRONG_STATE` |
+| First target during `rtl()` | the return flight goes on; the target is used in the final descent | switches to AUTO.PRECLAND at once and ends the return flight; the drone lands where it is when the target is lost |
 | Target lost during precision landing | `PLND_*` | `PLD_*` |
 | Camera offset | `PLND_CAM_POS_*` | none |
 | `LANDING_TARGET` message | angles and distance | target position in `MAV_FRAME_LOCAL_NED` |

@@ -718,8 +718,17 @@ class FlightController:
             self._arm_disarm(True, in_external)
             with self._cond:
                 self._home = None
+
+            def external() -> bool:
+                with self._cond:
+                    return self._mode == FlightMode.EXTERNAL
             try:
-                self._link.command_long(self._link.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt)
+                # the arm wait ends on armed before it checks the mode
+                if not external():
+                    raise FcError("flight mode changed to {0} during takeoff".format(self._mode),
+                                  FcReason.WRONG_STATE)
+                self._link.command_long(self._link.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt,
+                                        keep_sending=external)
             except BaseException:
                 try:
                     self._arm_disarm(False)

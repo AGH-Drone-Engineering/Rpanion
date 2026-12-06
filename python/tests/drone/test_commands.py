@@ -7,7 +7,7 @@ from pymavlink.dialects.v20 import ardupilotmega as mavlink
 from rpanion_drone import FcError, FcReason, FlightMode, Takeoff, Waypoint
 from rpanion_drone import fc as fc_module
 
-from .fake_autopilot import FcCase
+from .fake_autopilot import DROP, FcCase
 
 AUTOPILOTS = (mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, mavlink.MAV_AUTOPILOT_PX4)
 EXTERNAL_MODE = {mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA: 4, mavlink.MAV_AUTOPILOT_PX4: 6 << 16}
@@ -87,6 +87,42 @@ class CommandRulesTest(FcCase):
         self.assertEqual([(m.command, m.param1) for m in self.sent_commands(ARM, TAKEOFF)],
                          [(ARM, 1), (TAKEOFF, 0), (ARM, 0)])
         self.assertIs(self.fc.state.armed, False)
+
+    def test_takeoff_mode_changed_with_arm_sends_no_takeoff(self):
+        loiter = LOITER_MODE[mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA]
+        self.ground_external(mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        self.ap.apply_arm = False
+        original = self.ap._accept
+
+        def accept(m):
+            original(m)
+            if m.command == ARM and m.param1 == 1:
+                self.ap.heartbeats = False
+                self.ap.armed = True
+                self.ap.mode = loiter
+                self.ap.heartbeat()
+                self.ap.heartbeats = True
+        self.ap._accept = accept
+        err = self.reason(lambda: self.fc.takeoff(5))
+        self.assertEqual(err.reason, FcReason.WRONG_STATE)
+        self.assertEqual(self.sent_commands(TAKEOFF), [])
+        self.assertEqual([m.param1 for m in self.sent_commands(ARM)][:2], [1, 0])
+        self.assertEqual(self.ap.mode, loiter)
+
+    def test_takeoff_not_resent_after_mode_change(self):
+        loiter = LOITER_MODE[mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA]
+        self.ground_external(mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+        self.ap.results[TAKEOFF] = [DROP]
+        original = self.ap._on_command_long
+
+        def on_command(m):
+            original(m)
+            if m.command == TAKEOFF:
+                self.ap.set_mode_now(loiter)
+        self.ap._on_command_long = on_command
+        err = self.reason(lambda: self.fc.takeoff(5))
+        self.assertEqual(err.reason, FcReason.WRONG_STATE)
+        self.assertEqual(len(self.sent_commands(TAKEOFF)), 1)
 
     def test_takeoff_without_pose_sends_nothing(self):
         self.start(mode=LOITER_MODE[mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA])
