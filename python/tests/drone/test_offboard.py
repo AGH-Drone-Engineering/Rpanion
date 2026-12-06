@@ -173,7 +173,7 @@ class OffboardTest(OffboardCase):
         self.assertTrue(self.ap.wait_for(lambda: abs(self.fc.pose.down + 5.0) < 1e-6))
         self.assertEqual(self.ap.mode, OFFBOARD)
         self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
-        self.assertEqual(self.fc._target, Setpoint(1.0, 2.0, -5.0, 0.0))
+        self.assertEqual(self.fc._op, ("point", Setpoint(1.0, 2.0, -5.0, 0.0)))
 
     def test_px4_refused_arm_resets_the_target(self):
         self.px4()
@@ -326,7 +326,7 @@ class OffboardTest(OffboardCase):
         self.assertEqual(loop_threads(), [])
         self.fc.move(forward=1.0)
         self.assertTrue(self.ap.wait_for(lambda: len(self.setpoints()) == 2))
-        self.assertEqual(self.setpoints()[-1].coordinate_frame, mavlink.MAV_FRAME_BODY_OFFSET_NED)
+        self.assertEqual(self.setpoints()[-1].coordinate_frame, mavlink.MAV_FRAME_LOCAL_NED)
 
 
 class LinkLossTest(OffboardCase):

@@ -54,6 +54,9 @@ RANGEFINDER_MAX_AGE_S = 0.5
 TELEMETRY_MAX_AGE_S = 1.0
 MIN_NED_DOWN = 0.1
 MIN_ALTITUDE_M = 0.1
+DONE_RADIUS_M = 0.5
+# WGS84 equatorial radius
+EARTH_RADIUS_M = 6378137.0
 _PARAM_OPS = {"==": operator.eq, ">=": operator.ge, ">": operator.gt}
 
 
@@ -186,9 +189,9 @@ class History:
 class FlightController:
     """Autopilot state, pose history and commands.
 
-    takeoff() arms; it needs EXTERNAL set by set_mode() since the last disarm. goto_local and move need
+    takeoff() arms; it needs EXTERNAL set by set_mode() since the last disarm. goto, goto_local and move need
     EXTERNAL and the vehicle armed and in the air. A call that finds or sees another mode or arm state than
-    it needs raises FcError(WRONG_STATE).
+    it needs raises FcError(WRONG_STATE). wait_done() waits for the last motion or landing command.
     """
 
     def __init__(self, url: str = DEFAULT_URL, lock_path: str = DEFAULT_LOCK_PATH,
@@ -213,7 +216,8 @@ class FlightController:
         self._landed_state: Optional[int] = None
         self._landed_ns: Optional[int] = None
         self._home: Optional[Tuple[float, float, float]] = None
-        self._target: Optional[Setpoint] = None
+        # operation for wait_done: ("point", target) or ("landing", None)
+        self._op: Optional[Tuple[str, Optional[Setpoint]]] = None
         # set_mode(EXTERNAL) confirmed since the last disarm
         self._external_set = False
         self._mission_starts_with_takeoff = False
@@ -534,6 +538,8 @@ class FlightController:
         self._require()
         if mode != FlightMode.EXTERNAL:
             self._set_mode(mode)
+            with self._cond:
+                self._op = None
             return
         with self._cond:
             self._check_external_entry_locked()
@@ -562,8 +568,7 @@ class FlightController:
                         self._setpoints.stop()
             with self._cond:
                 self._external_set = True
-                if airborne:
-                    self._target = here
+                self._op = None
 
     def _check_external_entry_locked(self) -> bool:
         """True when armed; WRONG_STATE when armed on the ground."""
@@ -596,10 +601,14 @@ class FlightController:
     def land(self) -> None:
         self._require_armed()
         self._set_mode(FlightMode.LAND)
+        with self._cond:
+            self._op = ("landing", None)
 
     def rtl(self) -> None:
         self._require_armed()
         self._set_mode(FlightMode.RTL)
+        with self._cond:
+            self._op = ("landing", None)
 
     def start_mission(self) -> None:
         """MAV_CMD_MISSION_START; needs the vehicle armed. ArduCopter switches to AUTO itself."""
@@ -613,6 +622,8 @@ class FlightController:
                               FcReason.WRONG_STATE, "mission starts with Takeoff, start it with a Waypoint after takeoff()")
         self._check_config()
         self._switch(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
+        with self._cond:
+            self._op = None
 
     def _require_armed(self) -> None:
         self._require()
@@ -628,6 +639,8 @@ class FlightController:
     def disarm(self) -> None:
         self._require()
         self._arm_disarm(False)
+        with self._cond:
+            self._op = None
 
     def upload_mission(self, items: Iterable[MissionItem]) -> None:
         """Replaces the autopilot mission with `items` (rpanion_drone.mission).
@@ -707,7 +720,7 @@ class FlightController:
                     log.warning("disarm after the failed takeoff command failed: %s", exc)
                 raise
         with self._cond:
-            self._target = target
+            self._op = ("point", target)
         # both autopilots set home at the arm; _home_ned requests it again while it is missing
         try:
             self._link.request_message(242)  # HOME_POSITION
@@ -726,10 +739,30 @@ class FlightController:
             if attitude is None:
                 raise FcError("no ATTITUDE received yet, pass yaw", FcReason.NO_TELEMETRY)
             yaw = quat_to_euler(attitude[1])[2]
+        target = Setpoint(north, east, down, yaw)
         if self._link.backend.uses_setpoint_loop:
-            self._stream(Setpoint(north, east, down, yaw))
-            return
-        self._setpoint(self._link.mavlink.MAV_FRAME_LOCAL_NED, north, east, down, yaw)
+            self._stream(target)
+        else:
+            self._send_setpoint(target)
+        with self._cond:
+            self._op = ("point", target)
+
+    def goto(self, lat: float, lon: float, alt: float, yaw: Optional[float] = None) -> None:
+        """Position target at lat, lon (degrees) and `alt` metres above home; yaw as in goto_local.
+
+        NO_TELEMETRY without a recent GLOBAL_POSITION_INT, a pose or HOME_POSITION."""
+        lat, lon, alt = finite("lat", lat), finite("lon", lon), finite("alt", alt)
+        self._require_airborne()
+        with self._cond:
+            gps, gps_ns = self._gps, self._gps_ns
+        if gps is None or gps_ns is None or time.monotonic_ns() - gps_ns >= TELEMETRY_MAX_AGE_S * _NS:
+            raise FcError("no recent GLOBAL_POSITION_INT", FcReason.NO_TELEMETRY)
+        pose = self._require_pose()
+        home_down = self._home_ned()[2]
+        # offset from the current position, flat earth
+        north = pose.north + math.radians(lat - gps.lat) * EARTH_RADIUS_M
+        east = pose.east + math.radians(lon - gps.lon) * EARTH_RADIUS_M * math.cos(math.radians(gps.lat))
+        self.goto_local(north, east, home_down - alt, yaw)
 
     def move(self, forward: float = 0.0, right: float = 0.0, up: float = 0.0,
              yaw: Optional[float] = None) -> None:
@@ -737,16 +770,28 @@ class FlightController:
         forward, right, up = finite("forward", forward), finite("right", right), finite("up", up)
         yaw = None if yaw is None else finite("yaw", yaw)
         self._require_airborne()
-        self._check_config()
-        if self._link.backend.uses_setpoint_loop:
-            turn = 0.0 if yaw is None else yaw
-            pose = self._require_pose()
-            c, s = math.cos(pose.yaw), math.sin(pose.yaw)
-            self._stream(Setpoint(pose.north + forward * c - right * s, pose.east + forward * s + right * c,
-                                  pose.down - up, pose.yaw + turn))
-            return
-        self._setpoint(self._link.mavlink.MAV_FRAME_BODY_OFFSET_NED, forward, right, -up,
-                       0.0 if yaw is None else yaw)
+        pose = self._require_pose()
+        c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+        self.goto_local(pose.north + forward * c - right * s, pose.east + forward * s + right * c,
+                        pose.down - up, pose.yaw + (0.0 if yaw is None else yaw))
+
+    def _hover_above(self, x: float, y: float, above: float, height: Optional[float]) -> None:
+        """Target `above` metres over the point at camera angles x, y (as in _landing_target).
+
+        `height`: camera height above the point; None uses the downward rangefinder, never the altitude."""
+        x, y, above = finite("x", x), finite("y", y), finite("above", above)
+        if above < 0.0:
+            raise ValueError("above must not be negative, got {0:g}".format(above))
+        height = None if height is None else finite("height", height)
+        if height is not None and height <= 0.0:
+            raise FcError("height {0:g} m: the point is not below the camera".format(height),
+                          FcReason.TARGET_NOT_BELOW)
+        self._require_airborne()
+        now = time.monotonic_ns()
+        with self._cond:
+            h, _ = self._height_locked(now, height, allow_altitude=False)
+            north, east, down = self._target_point_locked(now, x, y, h)
+        self.goto_local(north, east, down - above)
 
     def _require_airborne(self) -> None:
         self._require_external()
@@ -780,6 +825,50 @@ class FlightController:
         self._link.send(self._link.mav.set_position_target_local_ned_encode(
             0, ts, tc, frame, TYPE_MASK_POSITION_YAW, float(x), float(y), float(z),
             0, 0, 0, 0, 0, 0, float(yaw), 0))
+
+    # -- waits --
+
+    def wait_done(self, timeout: Optional[float] = None, radius: float = DONE_RADIUS_M) -> None:
+        """Returns when the last motion command is within `radius` metres of its target or the vehicle
+        disarmed after land() or rtl(); at once when there is none.
+
+        WRONG_STATE when the vehicle leaves EXTERNAL or disarms before a target, or leaves LAND or RTL before
+        the disarm. A target set by another thread during the wait replaces the old one."""
+        def done() -> bool:
+            if self._op is None:
+                return True
+            kind, target = self._op
+            if kind == "landing":
+                return self._armed is False
+            last = self._positions.last()
+            return last is not None and math.dist(last[1], target[:3]) < radius
+
+        def valid() -> Optional[str]:
+            kind = self._op[0]
+            if kind == "landing":
+                if self._mode not in (FlightMode.LAND, FlightMode.RTL):
+                    return "flight mode changed to {0} before the disarm".format(self._mode)
+                return None
+            if self._armed is not True:
+                return "vehicle disarmed before the target"
+            if self._mode != FlightMode.EXTERNAL:
+                return "flight mode changed to {0} before the target".format(self._mode)
+            return None
+
+        with self._cond:
+            if self._op is None:
+                return
+            try:
+                self._wait_locked(done, valid, timeout, "operation")
+            finally:
+                self._op = None
+
+    def wait_mode(self, mode: FlightMode, timeout: Optional[float] = None) -> None:
+        """Returns when the heartbeat shows `mode`."""
+        if not isinstance(mode, FlightMode):
+            raise TypeError("mode must be a FlightMode")
+        with self._cond:
+            self._wait_locked(lambda: self._mode == mode, lambda: None, timeout, "mode {0}".format(mode))
 
     # -- sensors --
 

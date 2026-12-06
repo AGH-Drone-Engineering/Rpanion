@@ -121,15 +121,45 @@ class MotionTest(FcCase):
         self.assertEqual(self.ap.messages("SET_POSITION_TARGET_LOCAL_NED"), [])
         self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
-    def test_move_is_a_body_offset_with_z_down(self):
+    def test_move_is_computed_from_the_pose_on_ardupilot(self):
         self.start(sysid=3)
-        self.fc.move(1.5, -2.0, 3.0)
+        self.ap.attitude = (0.0, 0.0, math.pi / 2)
+        self.ap.position = (1.0, 2.0, -3.0)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.pose is not None))
+        self.fc.move(forward=2)
         sp = self.setpoints()[-1]
         self.assertEqual((sp.target_system, sp.target_component), (3, 1))
-        self.assertEqual(sp.coordinate_frame, mavlink.MAV_FRAME_BODY_OFFSET_NED)
-        self.assertEqual((sp.x, sp.y, sp.z), (1.5, -2.0, -3.0))
-        self.assertEqual(sp.yaw, 0.0)
+        self.assertEqual(sp.coordinate_frame, mavlink.MAV_FRAME_LOCAL_NED)
+        self.assertAlmostEqual(sp.x, 1.0, places=5)
+        self.assertAlmostEqual(sp.y, 4.0, places=5)
+        self.assertAlmostEqual(sp.z, -3.0, places=5)
+        self.assertAlmostEqual(sp.yaw, math.pi / 2, places=5)
         self.assertEqual(sp.type_mask, TYPE_MASK_POSITION_YAW)
+
+    def test_goto_converts_to_local(self):
+        self.start()
+        self.ap.position = (10.0, 20.0, -5.0)
+        self.ap.global_position = (47.0, 8.0)
+        self.ap.home = (0.0, 0.0, 0.0)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.pose is not None and self.fc.gps is not None))
+        self.fc.goto(47.0 + 1e-5, 8.0, 7)
+        sp = self.setpoints()[-1]
+        self.assertEqual(sp.coordinate_frame, mavlink.MAV_FRAME_LOCAL_NED)
+        self.assertAlmostEqual(sp.x, 11.113, delta=0.01)
+        self.assertAlmostEqual(sp.y, 20.0, delta=0.01)
+        self.assertAlmostEqual(sp.z, -7.0, delta=0.01)
+
+    def test_goto_with_stale_gps(self):
+        self.start()
+        self.ap.position = (10.0, 20.0, -5.0)
+        self.ap.home = (0.0, 0.0, 0.0)
+        self.ap.send_global(47.0, 8.0)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.pose is not None and self.fc.gps is not None))
+        time.sleep(1.5)
+        with self.assertRaises(FcError) as cm:
+            self.fc.goto(47.0, 8.0, 7)
+        self.assertEqual(cm.exception.reason, FcReason.NO_TELEMETRY)
+        self.assertEqual(self.ap.messages("SET_POSITION_TARGET_LOCAL_NED"), [])
 
     def test_type_mask_uses_position_and_yaw_only(self):
         m = mavlink
@@ -144,6 +174,7 @@ class MotionTest(FcCase):
 
     def test_move_yaw_is_relative(self):
         self.start()
+        self.give_pose()
         self.fc.move(yaw=0.5)
         sp = self.setpoints()[-1]
         self.assertEqual((sp.x, sp.y, sp.z), (0.0, 0.0, 0.0))
@@ -151,6 +182,7 @@ class MotionTest(FcCase):
 
     def test_move_axes_default_to_zero(self):
         self.start()
+        self.give_pose()
         self.fc.move(up=2)
         sp = self.setpoints()[-1]
         self.assertEqual((sp.x, sp.y, sp.z), (0.0, 0.0, -2.0))
@@ -260,8 +292,7 @@ class GroundMotionTest(FcCase):
         for autopilot in self.each():
             self.external(autopilot, armed=True)
             self.fc.move(forward=2.0)
-            self.assertTrue(self.ap.wait_for(lambda: self.setpoints()[-1:] == [
-                (2.0, 0.0, 0.0) if autopilot == ARDU else (3.0, 2.0, -3.0)]))
+            self.assertTrue(self.ap.wait_for(lambda: self.setpoints()[-1:] == [(3.0, 2.0, -3.0)]))
 
 
 if __name__ == "__main__":

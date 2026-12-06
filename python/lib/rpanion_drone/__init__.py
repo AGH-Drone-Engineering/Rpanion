@@ -89,17 +89,29 @@ class Drone:
 
         CalibrationError without a fitting calibration, CameraError before the camera info is available.
         """
+        height = None if height is None else finite("height", height)
+        return self.fc._landing_target(*self._pixel_angles(u, v), height=height)
+
+    def hover_above_pixel(self, u: float, v: float, above: float, height: Optional[float] = None) -> None:
+        """EXTERNAL target `above` metres over the point seen at buffer pixel (u, v).
+
+        `height`: camera height above the point; None uses the downward rangefinder, FcError(NO_TELEMETRY)
+        without it. Errors as landing_target_pixel.
+        """
+        height = None if height is None else finite("height", height)
+        self.fc._hover_above(*self._pixel_angles(u, v), above, height)
+
+    def _pixel_angles(self, u: float, v: float):
         from .calibration import pixel_angles
 
         u, v = finite("u", u), finite("v", v)
-        height = None if height is None else finite("height", height)
         info = self.camera.info
         if info is None:
             raise CameraError("camera info not available yet, the producer has not been read")
         cal = info.calibration
         if cal is None:
             raise CalibrationError("no calibration file, pass Drone(calibration=...)")
-        return self.fc._landing_target(*pixel_angles(cal, u, v), height=height)
+        return pixel_angles(cal, u, v)
 
     def close(self) -> None:
         with self._camera_lock:

@@ -74,8 +74,9 @@ class CommandRulesTest(FcCase):
         self.assertEqual([m.command for m in sent],
                          [ARM, TAKEOFF, mavlink.MAV_CMD_REQUEST_MESSAGE])
         self.assertEqual((sent[0].param1, sent[1].param7, sent[2].param1), (1, 5, 242))
-        self.assertEqual(self.fc._target.down, -7.0)
-        self.assertAlmostEqual(self.fc._target.yaw, 0.3, places=5)
+        kind, target = self.fc._op
+        self.assertEqual((kind, target.down), ("point", -7.0))
+        self.assertAlmostEqual(target.yaw, 0.3, places=5)
         self.assertTrue(self.ap.wait_for(lambda: self.fc.pose.down == -7.0))
 
     def test_takeoff_refused_disarms(self):
@@ -182,7 +183,7 @@ class CommandRulesTest(FcCase):
             self.assertEqual(err.reason, FcReason.NO_TELEMETRY)
             self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
-    def test_set_mode_external_in_the_air_targets_the_position(self):
+    def test_set_mode_external_in_the_air_ends_the_operation(self):
         for autopilot in self.each():
             self.start(autopilot=autopilot, mode=LOITER_MODE[autopilot])
             self.ap.attitude = (0.0, 0.0, 0.3)
@@ -191,9 +192,9 @@ class CommandRulesTest(FcCase):
             self.arm_fake()
             self.assertTrue(self.ap.wait_for(lambda: self.fc.pose is not None and self.fc.state.landed is False))
             self.fc.set_mode(FlightMode.EXTERNAL)
-            target = self.fc._target
-            self.assertEqual((target.north, target.east, target.down), (1.0, 2.0, -3.0))
-            self.assertAlmostEqual(target.yaw, 0.3, places=5)
+            self.assertIsNone(self.fc._op)
+            if autopilot == mavlink.MAV_AUTOPILOT_PX4:
+                self.assertEqual(self.ap.last_setpoint, (1.0, 2.0, -3.0))
 
     def test_land_fails_when_disarmed_before_the_mode(self):
         self.start(mode=EXTERNAL_MODE[mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA])
