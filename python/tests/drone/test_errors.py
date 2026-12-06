@@ -124,7 +124,6 @@ class InputTest(FcCase):
 
     def begin(self, autopilot):
         self.start(autopilot=autopilot, mode=START_MODE[autopilot])
-        self.ap.configure_precision()
         self.ap.home = (0.0, 0.0, 0.0)
         self.ap.position = (1.0, 2.0, -10.0)
         self.ap.armed = True
@@ -158,20 +157,18 @@ class InputTest(FcCase):
     def test_landing_target_arguments(self):
         for autopilot in self.each():
             self.begin(autopilot)
-            self.fc.land(precision=True)
             self.assert_value_errors([
-                lambda v: self.fc.landing_target(v, 0.0, height=5.0), lambda v: self.fc.landing_target(0.0, v, 5.0),
-                lambda v: self.fc.landing_target(0.0, 0.0, height=v)])
+                lambda v: self.fc._landing_target(v, 0.0, height=5.0), lambda v: self.fc._landing_target(0.0, v, 5.0),
+                lambda v: self.fc._landing_target(0.0, 0.0, height=v)])
 
     def test_landing_target_height_not_above_zero(self):
         # a negative height puts the PX4 target on the other side of the vehicle
         for autopilot in self.each():
             self.begin(autopilot)
             self.ap.send_altitude(10.0)
-            self.fc.land(precision=True)
             for height in (0.0, -0.5):
                 with self.assertRaises(FcError) as cm:
-                    self.fc.landing_target(0.1, 0.0, height=height)
+                    self.fc._landing_target(0.1, 0.0, height=height)
                 self.assertEqual(cm.exception.reason, FcReason.TARGET_NOT_BELOW)
             self.assertEqual(self.ap.messages("LANDING_TARGET"), [])
 

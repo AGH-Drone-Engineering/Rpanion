@@ -1,8 +1,8 @@
-"""Per-autopilot differences: flight mode coding, missions and precision landing parameters."""
+"""Per-autopilot differences: flight mode coding, missions and required parameters."""
 
 from __future__ import annotations
 
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .mission import Fields, Land, MissionItem, ReturnToLaunch, Takeoff, Waypoint
 from .types import FcError, FcReason, FlightMode
@@ -12,16 +12,8 @@ MAV_AUTOPILOT_PX4 = 12
 
 _CUSTOM_MODE_ENABLED = 1  # MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
 
-ParamReader = Callable[[str], float]
-# None when the autopilot reports the parameter does not exist
-OptionalParamReader = Callable[[str], Optional[float]]
-
-
-def _require_param(param: ParamReader, name: str, needed: float, purpose: str) -> None:
-    value = param(name)
-    if value != needed:
-        raise FcError("{0} needs {1}={2:g}, the autopilot has {3:g}".format(purpose, name, needed, value),
-                      FcReason.NOT_CONFIGURED, "{0}={1:g}".format(name, value))
+# (name, op, value, optional); op is "==", ">=" or ">"
+RequiredParam = Tuple[str, str, float, bool]
 
 
 class Backend:
@@ -33,24 +25,19 @@ class Backend:
     disarm_statustext = False  # STATUSTEXT "Disarmed by <reason>"
     # EXTENDED_SYS_STATE is in no stream group: the facade requests it with SET_MESSAGE_INTERVAL
     requests_landed_interval = False
+    # an optional parameter the autopilot does not have passes
+    required_params: Tuple[RequiredParam, ...] = ()
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         raise NotImplementedError
 
-    def set_mode_params(self, mode: FlightMode, precision: bool = False) -> Tuple[float, float, float]:
+    def set_mode_params(self, mode: FlightMode) -> Tuple[float, float, float]:
         """param1..3 of MAV_CMD_DO_SET_MODE."""
         raise NotImplementedError
 
     def mission_index(self, seq: int) -> Optional[int]:
         """Index in the user's item list for an autopilot mission sequence number; None for the placeholder."""
         raise NotImplementedError
-
-    def check_precision(self, param: ParamReader, optional: OptionalParamReader) -> None:
-        """FcError(NOT_CONFIGURED) when the autopilot would not use LANDING_TARGET."""
-        raise NotImplementedError
-
-    def check_rtl(self, param: ParamReader) -> None:
-        """FcError(NOT_CONFIGURED) when RTL would not end in a plain landing."""
 
 
 def fill_mission(items: Sequence[MissionItem], position: Optional[Tuple[float, float]]) -> List[Fields]:
@@ -99,23 +86,19 @@ class ArduPilotBackend(Backend):
     name = "ArduPilot"
     mission_home_placeholder = True
     requests_landed_interval = True
+    # PLND_TYPE 1: MAVLink LANDING_TARGET
+    required_params = (("PLND_ENABLED", "==", 1, False), ("PLND_TYPE", "==", 1, False),
+                       ("RTL_ALT_FINAL", "==", 0, False))
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         mode = _ARDU_COMMON.get(custom_mode)
         return mode if mode is not None else FlightMode.other(_ARDU_NAMES.get(custom_mode, str(custom_mode)))
 
-    def set_mode_params(self, mode: FlightMode, precision: bool = False) -> Tuple[float, float, float]:
-        if precision and mode == FlightMode.LAND:
-            return (_CUSTOM_MODE_ENABLED, 9, 0)
+    def set_mode_params(self, mode: FlightMode) -> Tuple[float, float, float]:
         return (_CUSTOM_MODE_ENABLED, _ARDU_SET[mode], 0)
 
     def mission_index(self, seq: int) -> Optional[int]:
         return seq - 1 if seq >= 1 else None
-
-    def check_precision(self, param: ParamReader, optional: OptionalParamReader) -> None:
-        _require_param(param, "PLND_ENABLED", 1, "precision landing")
-        # 1: MAVLink LANDING_TARGET
-        _require_param(param, "PLND_TYPE", 1, "precision landing")
 
 
 # PX4 custom_mode: main_mode << 16 | sub_mode << 24
@@ -125,7 +108,7 @@ _PX4_AUTO = {3: FlightMode.LOITER, 4: FlightMode.AUTO, 5: FlightMode.RTL, 6: Fli
              9: FlightMode.LAND}
 _PX4_AUTO_OTHER = {1: "READY", 2: "TAKEOFF", 8: "FOLLOW_TARGET", 10: "VTOL_TAKEOFF"}
 _PX4_SET = {FlightMode.EXTERNAL: (6, 0), FlightMode.AUTO: (4, 4), FlightMode.LOITER: (4, 3),
-            FlightMode.RTL: (4, 5), FlightMode.LAND: (4, 6)}
+            FlightMode.RTL: (4, 5), FlightMode.LAND: (4, 9)}
 
 
 class PX4Backend(Backend):
@@ -133,6 +116,10 @@ class PX4Backend(Backend):
     uses_setpoint_loop = True
     landing_target_px4 = True
     disarm_statustext = True
+    # VTE_EN=1: the vision target estimator publishes its own landing_target_pose
+    required_params = (("COM_OBL_RC_ACT", "==", 5, False), ("RTL_PLD_MD", "==", 2, False),
+                       ("PLD_SRCH_TOUT", "==", 0, False), ("RTL_LAND_DELAY", ">=", 0, False),
+                       ("COM_DISARM_LAND", ">", 0, False), ("VTE_EN", "==", 0, True))
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         main = (custom_mode >> 16) & 0xFF
@@ -149,26 +136,12 @@ class PX4Backend(Backend):
                 return mode
         return FlightMode.other("{0}.{1}".format(main, sub))
 
-    def set_mode_params(self, mode: FlightMode, precision: bool = False) -> Tuple[float, float, float]:
-        if precision and mode == FlightMode.LAND:
-            return (_CUSTOM_MODE_ENABLED, 4, 9)
+    def set_mode_params(self, mode: FlightMode) -> Tuple[float, float, float]:
         main, sub = _PX4_SET[mode]
         return (_CUSTOM_MODE_ENABLED, main, sub)
 
     def mission_index(self, seq: int) -> Optional[int]:
         return seq
-
-    def check_precision(self, param: ParamReader, optional: OptionalParamReader) -> None:
-        # LOCAL_NED positions need no landing target estimator; vision_target_estimator publishes its own
-        # landing_target_pose, also from the mission land position
-        value = optional("VTE_EN")
-        if value is not None and value != 0:
-            raise FcError("precision landing needs VTE_EN=0, the autopilot has {0:g}".format(value),
-                          FcReason.NOT_CONFIGURED, "VTE_EN={0:g}, needs VTE_EN=0".format(value))
-
-    def check_rtl(self, param: ParamReader) -> None:
-        # other values make PX4 land with precision at the end of every RTL
-        _require_param(param, "RTL_PLD_MD", 0, "rtl()")
 
 
 def backend_for(autopilot: int) -> Backend:

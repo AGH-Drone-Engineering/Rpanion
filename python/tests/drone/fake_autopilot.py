@@ -58,8 +58,14 @@ class FakeAutopilot:
         self.px4_bytewise = autopilot == mavlink.MAV_AUTOPILOT_PX4
         # PX4 answers a read of an unknown parameter with PARAM_ERROR DOES_NOT_EXIST
         self.param_errors = autopilot == mavlink.MAV_AUTOPILOT_PX4
+        # values the facade requires; VTE_EN is left out, PX4 builds without it answer DOES_NOT_EXIST
         if autopilot == mavlink.MAV_AUTOPILOT_PX4:
-            self.params["RTL_PLD_MD"] = (0, mavlink.MAV_PARAM_TYPE_INT32)
+            for name, value in (("COM_OBL_RC_ACT", 5), ("RTL_PLD_MD", 2), ("PLD_SRCH_TOUT", 0),
+                                ("RTL_LAND_DELAY", 0), ("COM_DISARM_LAND", 2)):
+                self.params[name] = (value, mavlink.MAV_PARAM_TYPE_INT32)
+        else:
+            for name, value in (("PLND_ENABLED", 1), ("PLND_TYPE", 1), ("RTL_ALT_FINAL", 0)):
+                self.params[name] = (value, mavlink.MAV_PARAM_TYPE_INT8)
         self.home_delay = 0.0  # seconds between the ACK and HOME_POSITION
         self.home = None  # (x, y, z) sent in answer to REQUEST_MESSAGE 242
         self.setpoint_times = []  # monotonic receive time of each SET_POSITION_TARGET_LOCAL_NED
@@ -147,21 +153,16 @@ class FakeAutopilot:
     def send_mission_current(self, seq, state):
         self.send(self.mav.mission_current_encode(seq, 0, state))
 
-    def send_distance(self, current_cm, orientation=mavlink.MAV_SENSOR_ROTATION_PITCH_270, min_cm=20, max_cm=1200):
+    def send_distance(self, current_cm, orientation=mavlink.MAV_SENSOR_ROTATION_PITCH_270, min_cm=20, max_cm=1200,
+                      sensor_id=0):
         self.send(self.mav.distance_sensor_encode(self.boot_ms(), min_cm, max_cm, current_cm,
-                                                  mavlink.MAV_DISTANCE_SENSOR_LASER, 0, orientation, 0))
+                                                  mavlink.MAV_DISTANCE_SENSOR_LASER, sensor_id, orientation, 0))
 
     def send_extended_sys_state(self, landed_state):
         self.send(self.mav.extended_sys_state_encode(0, landed_state))
 
     def send_home(self, x, y, z):
         self.send(self.mav.home_position_encode(0, 0, 0, x, y, z, [1, 0, 0, 0], 0, 0, 0))
-
-    def configure_precision(self):
-        """Parameters the facade checks before a precision landing; none on PX4."""
-        if self.autopilot != mavlink.MAV_AUTOPILOT_PX4:
-            self.params["PLND_ENABLED"] = (1, mavlink.MAV_PARAM_TYPE_INT8)
-            self.params["PLND_TYPE"] = (1, mavlink.MAV_PARAM_TYPE_INT8)
 
     def _on_param_request_read(self, m):
         entry = self.params.get(m.param_id)
@@ -345,12 +346,12 @@ class FcCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def start(self, wait=True, **kw):
+    def start(self, wait=True, fc_kwargs=None, **kw):
         self.ap = FakeAutopilot(**kw)
         self.addCleanup(self.ap.close)
         if not wait:
             self.ap.heartbeats = False
-        self.fc = FlightController(self.ap.url, self.lock_path)
+        self.fc = FlightController(self.ap.url, self.lock_path, **(fc_kwargs or {}))
         self.addCleanup(self.fc.close)
         if wait:
             self.assertTrue(self.ap.wait_for(lambda: self.fc.state.connected), "no autopilot heartbeat")

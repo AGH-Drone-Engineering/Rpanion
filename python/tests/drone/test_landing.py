@@ -1,15 +1,12 @@
-"""land(), rtl(), precision landing state and LANDING_TARGET on ArduPilot and PX4."""
+"""land(), rtl() and LANDING_TARGET on ArduPilot and PX4."""
 
 import math
-import threading
 import time
 import unittest
-from unittest import mock
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
-from rpanion_drone import FcError, FcReason, FlightMode, PilotOverride
-from rpanion_drone import fc as fc_module
+from rpanion_drone import FcError, FcReason, FlightMode
 
 from .fake_autopilot import FcCase
 
@@ -17,10 +14,10 @@ ARDU = mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
 PX4 = mavlink.MAV_AUTOPILOT_PX4
 AUTOPILOTS = (ARDU, PX4)
 LOITER_MODE = {ARDU: 5, PX4: 4 << 16 | 3 << 24}
+EXTERNAL_MODE = {ARDU: 4, PX4: 6 << 16}
 # param2, param3 of MAV_CMD_DO_SET_MODE
 RTL_PARAMS = {ARDU: (6, 0), PX4: (4, 5)}
-LAND_PARAMS = {ARDU: (9, 0), PX4: (4, 6)}
-PRECLAND_PARAMS = {ARDU: (9, 0), PX4: (4, 9)}
+LAND_PARAMS = {ARDU: (9, 0), PX4: (4, 9)}
 
 
 class LandingCase(FcCase):
@@ -31,10 +28,8 @@ class LandingCase(FcCase):
                 self.fc.close()
                 self.ap.close()
 
-    def begin(self, autopilot=ARDU, configured=True, armed=False, **kw):
-        self.start(autopilot=autopilot, mode=LOITER_MODE[autopilot], **kw)
-        if configured:
-            self.ap.configure_precision()
+    def begin(self, autopilot=ARDU, armed=False, mode=None, **kw):
+        self.start(autopilot=autopilot, mode=LOITER_MODE[autopilot] if mode is None else mode, **kw)
         if armed:
             self.ap.armed = True
             self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
@@ -71,292 +66,72 @@ class LandingCase(FcCase):
 
 
 class LandTest(LandingCase):
-    def test_land_plain_modes(self):
+    def test_land_modes(self):
         for autopilot in self.each():
             self.begin(autopilot)
             self.fc.land()
             self.assertEqual(self.mode_commands(), [LAND_PARAMS[autopilot]])
             self.assertEqual(self.fc.state.mode, FlightMode.LAND)
-            self.assertFalse(self.fc._precision_active())
 
-    def test_land_precision_modes(self):
+    def test_set_mode_land_is_land(self):
         for autopilot in self.each():
             self.begin(autopilot)
-            self.fc.land(precision=True)
-            self.assertEqual(self.mode_commands(), [PRECLAND_PARAMS[autopilot]])
-            self.assertEqual(self.fc.state.mode, FlightMode.LAND)
-            self.assertTrue(self.fc._precision_active())
-
-    def test_land_precision_not_configured_ardupilot(self):
-        for name, value in (("PLND_ENABLED", 0), ("PLND_TYPE", 2)):
-            with self.subTest(name=name):
-                self.begin(ARDU)
-                self.ap.params[name] = (value, mavlink.MAV_PARAM_TYPE_INT8)
-                err = self.error(lambda: self.fc.land(precision=True))
-                self.assertEqual(err.reason, FcReason.NOT_CONFIGURED)
-                self.assertEqual(err.detail, "{0}={1}".format(name, value))
-                self.assertEqual(self.mode_commands(), [])
-                self.fc.close()
-                self.ap.close()
-
-    def test_land_precision_on_px4_without_vte_en(self):
-        # LOCAL_NED target positions need no landing target estimator; VTE_EN is absent on board builds
-        self.begin(PX4, configured=False)
-        started = time.monotonic()
-        self.fc.land(precision=True)
-        self.assertLess(time.monotonic() - started, 0.5)
-        self.fc.land(precision=True)
-        self.assertEqual(self.mode_commands(), [PRECLAND_PARAMS[PX4]] * 2)
-        self.assertEqual([m.param_id for m in self.ap.messages("PARAM_REQUEST_READ")], ["VTE_EN"])
-
-    def test_px4_vte_en(self):
-        # vision_target_estimator publishes its own landing_target_pose
-        for value in (0, 1):
-            with self.subTest(VTE_EN=value):
-                self.begin(PX4, configured=False)
-                self.ap.params["VTE_EN"] = (value, mavlink.MAV_PARAM_TYPE_INT32)
-                self.ap.armed = True
-                self.ap.home = (0.0, 0.0, 0.0)
-                self.stream_pose(10.0, 0.0, -10.0)
-                self.ap.global_position = (47.0, 19.0)
-                self.assertTrue(self.ap.wait_for(lambda: self.fc.gps is not None and self.fc.state.armed))
-                calls = (lambda: self.fc.land(precision=True), lambda: self.fc.rtl(precision=True))
-                if value:
-                    for call in calls:
-                        err = self.error(call)
-                        self.assertEqual((err.reason, err.detail),
-                                         (FcReason.NOT_CONFIGURED, "VTE_EN=1, needs VTE_EN=0"))
-                    self.assertEqual(self.mode_commands(), [])
-                else:
-                    self.fc.land(precision=True)
-                    self.assertEqual(self.mode_commands(), [PRECLAND_PARAMS[PX4]])
-                self.assertEqual([m.param_id for m in self.ap.messages("PARAM_REQUEST_READ")].count("VTE_EN"), 1)
-                self.fc.close()
-                self.ap.close()
-
-    def test_px4_vte_en_unanswered(self):
-        self.begin(PX4, configured=False)
-        self.ap.param_errors = False
-        self.assertEqual(self.error(lambda: self.fc.land(precision=True)).reason, FcReason.TIMEOUT)
-        self.assertEqual(self.mode_commands(), [])
-
-    def test_set_mode_land_is_a_plain_land(self):
-        for autopilot in self.each():
-            self.begin(autopilot)
-            self.fc.land(precision=True)
             self.fc.set_mode(FlightMode.LAND)
-            self.assertEqual(self.mode_commands(), [PRECLAND_PARAMS[autopilot], LAND_PARAMS[autopilot]])
-            self.assertFalse(self.fc._precision_active())
-
-    def test_precision_loiter_removed(self):
-        self.begin()
-        self.assertFalse(hasattr(self.fc, "precision_loiter"))
+            self.assertEqual(self.mode_commands(), [LAND_PARAMS[autopilot]])
 
 
 class RtlTest(LandingCase):
-    def begin(self, autopilot=ARDU, configured=True, **kw):
-        super().begin(autopilot, configured, armed=True, **kw)
-
-    def test_rtl_plain_modes(self):
+    def test_rtl_modes(self):
         for autopilot in self.each():
-            self.begin(autopilot, configured=False)
+            self.begin(autopilot, armed=True)
             self.fc.rtl()
             self.assertEqual(self.mode_commands(), [RTL_PARAMS[autopilot]])
             self.assertEqual(self.fc.state.mode, FlightMode.RTL)
 
-    def test_px4_rtl_needs_rtl_pld_md_zero(self):
-        self.begin(PX4)
-        self.ap.params["RTL_PLD_MD"] = (2, mavlink.MAV_PARAM_TYPE_INT32)
-        self.ap.home = (0.0, 0.0, 0.0)
-        self.stream_pose(10.0, 0.0, -10.0)
-        for call in (self.fc.rtl, lambda: self.fc.rtl(precision=True), lambda: self.fc.set_mode(FlightMode.RTL)):
-            err = self.error(call)
-            self.assertEqual(err.reason, FcReason.NOT_CONFIGURED)
-            self.assertEqual(err.detail, "RTL_PLD_MD=2")
-        self.assertEqual(self.mode_commands(), [])
 
-    def test_rtl_precision_not_configured(self):
-        self.begin(ARDU, configured=False)
-        self.ap.params["PLND_ENABLED"] = (0, mavlink.MAV_PARAM_TYPE_INT8)
-        self.ap.home = (0.0, 0.0, 0.0)
-        self.stream_pose(10.0, 0.0, -10.0)
-        err = self.error(lambda: self.fc.rtl(precision=True))
-        self.assertEqual((err.reason, err.detail), (FcReason.NOT_CONFIGURED, "PLND_ENABLED=0"))
-        self.assertEqual(self.mode_commands(), [])
-
-    def test_rtl_precision_needs_pose(self):
-        self.begin(ARDU)
-        self.ap.home = (0.0, 0.0, 0.0)
-        self.assertEqual(self.error(lambda: self.fc.rtl(precision=True)).reason, FcReason.NO_TELEMETRY)
-        self.assertEqual(self.mode_commands(), [])
-
-    def far_from_home(self, autopilot):
-        self.begin(autopilot)
-        self.ap.armed = True
-        self.ap.home = (0.0, 0.0, 0.0)
-        self.stream_pose(10.0, 0.0, -10.0)
-
-    def after(self, delay, fn, *args):
-        timer = threading.Timer(delay, fn, args)
-        timer.start()
-        self.addCleanup(timer.cancel)
-        return time.monotonic()
-
-    def test_rtl_precision_blocks_until_over_home(self):
+class LandingTargetTest(LandingCase):
+    def test_landing_target_any_time(self):
         for autopilot in self.each():
-            self.far_from_home(autopilot)
-            started = self.after(0.5, setattr, self.ap, "position", (1.5, 0.5, -10.0))
-            self.fc.rtl(precision=True)
-            elapsed = time.monotonic() - started
-            self.assertGreaterEqual(elapsed, 0.5)
-            # woken by LOCAL_POSITION_NED; without a notify the wait lasts until the connection check
-            self.assertLess(elapsed, 0.5 + 0.6)
-            self.assertEqual(self.mode_commands(), [RTL_PARAMS[autopilot], PRECLAND_PARAMS[autopilot]])
-            self.assertEqual(self.fc.state.mode, FlightMode.LAND)
-            self.assertTrue(self.fc._precision_active())
+            self.begin(autopilot, armed=True, mode=EXTERNAL_MODE[autopilot])
+            self.stream_pose(0.0, 0.0, -5.0)
+            self.assertEqual(self.fc._landing_target(0.0, 0.0, height=5.0), "given")
+            self.assertEqual(len(self.sent()), 1)
+            self.assertEqual(self.mode_commands(), [])
 
-    def test_rtl_precision_landing_target_only_after_the_switch(self):
-        self.far_from_home(ARDU)
-        self.ap.send_altitude(10.0)
-        errors = []
-        self.after(0.2, lambda: errors.append(self.error(lambda: self.fc.landing_target(0.0, 0.0)).reason))
-        self.after(0.5, setattr, self.ap, "position", (0.0, 0.0, -10.0))
-        self.fc.rtl(precision=True)
-        self.assertEqual(errors, [FcReason.WRONG_MODE])
-        self.assertEqual(self.fc.landing_target(0.0, 0.0, height=10.0), "given")
-
-    def test_rtl_precision_pilot_override(self):
-        for autopilot in self.each():
-            self.far_from_home(autopilot)
-            started = self.after(0.3, setattr, self.ap, "mode", LOITER_MODE[autopilot])
-            with self.assertRaises(PilotOverride):
-                self.fc.rtl(precision=True)
-            self.assertLess(time.monotonic() - started, 0.3 + 0.6)
-            self.assertEqual(self.mode_commands(), [RTL_PARAMS[autopilot]])
-            self.assertFalse(self.fc._precision_active())
-
-    def test_rtl_precision_link_lost(self):
-        self.far_from_home(ARDU)
-        started = self.after(0.3, setattr, self.ap, "heartbeats", False)
-        err = self.error(lambda: self.fc.rtl(precision=True))
-        self.assertEqual(err.reason, FcReason.NOT_CONNECTED)
-        self.assertLessEqual(time.monotonic() - started, 0.3 + fc_module.CONNECTION_TIMEOUT_S + 1.0)
-        self.assertEqual(self.mode_commands(), [RTL_PARAMS[ARDU]])
-
-    def test_rtl_precision_survives_one_lost_1hz_heartbeat(self):
-        for autopilot in self.each():
-            self.begin(autopilot, heartbeat_period=1.0)
-            self.ap.home = (0.0, 0.0, 0.0)
-            self.stream_pose(10.0, 0.0, -10.0)
-
-            def flight():
-                if self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.RTL, 10.0):
-                    self.ap.late_s = 0.5
-                    self.ap.skip_heartbeats = 1
-                    time.sleep(3.0)
-                    self.ap.position = (0.5, 0.0, -10.0)
-            thread = threading.Thread(target=flight, daemon=True)
-            thread.start()
-            self.addCleanup(thread.join)
-            self.fc.rtl(precision=True)
-            self.assertEqual(self.mode_commands(), [RTL_PARAMS[autopilot], PRECLAND_PARAMS[autopilot]])
-            self.assertTrue(self.fc._precision_active())
-
-    def test_rtl_precision_timeout(self):
-        self.far_from_home(ARDU)
-        # limit = base + per metre x 10 m
-        with mock.patch.object(fc_module, "RTL_TIME_BASE_S", 0.3), \
-                mock.patch.object(fc_module, "RTL_TIME_PER_M_S", 0.05):
-            started = time.monotonic()
-            err = self.error(lambda: self.fc.rtl(precision=True))
-        elapsed = time.monotonic() - started
-        self.assertEqual(err.reason, FcReason.TIMEOUT)
-        self.assertGreaterEqual(elapsed, 0.8)
-        self.assertLess(elapsed, 0.8 + 0.6)
-        self.assertEqual(self.mode_commands(), [RTL_PARAMS[ARDU]])
-
-    def test_rtl_limits(self):
-        self.assertEqual((fc_module.RTL_HOME_RADIUS_M, fc_module.RTL_TIME_BASE_S, fc_module.RTL_TIME_PER_M_S),
-                         (2.0, 30.0, 2.0))
-
-
-class PrecisionStateTest(LandingCase):
-    def test_landing_target_outside_precision(self):
-        for autopilot in self.each():
-            self.begin(autopilot)
-            self.assertEqual(self.error(lambda: self.fc.landing_target(0.0, 0.0, height=5.0)).reason,
-                             FcReason.WRONG_MODE)
-            self.fc.land()
-            self.assertEqual(self.error(lambda: self.fc.landing_target(0.0, 0.0, height=5.0)).reason,
-                             FcReason.WRONG_MODE)
-            self.assertEqual(self.ap.messages("LANDING_TARGET"), [])
-
-    def test_landing_target_after_landing(self):
-        self.begin(ARDU)
-        self.ap.attitude = (0.0, 0.0, 0.0)
-        self.ap.position = (0.0, 0.0, -5.0)
-        self.fc.arm()
-        self.fc.land(precision=True)
-        self.assertEqual(self.fc.landing_target(0.0, 0.0, height=5.0), "given")
-        self.ap.send_extended_sys_state(mavlink.MAV_LANDED_STATE_ON_GROUND)
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.landed is True))
-        self.ap.armed = False
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed is False))
-        self.assertEqual(self.error(lambda: self.fc.landing_target(0.0, 0.0, height=5.0)).reason, FcReason.WRONG_MODE)
-
-    def test_landed_ends_precision(self):
-        self.begin(ARDU)
-        self.fc.land(precision=True)
-        self.ap.send_extended_sys_state(mavlink.MAV_LANDED_STATE_ON_GROUND)
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.landed is True))
-        self.ap.send_extended_sys_state(mavlink.MAV_LANDED_STATE_IN_AIR)
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.landed is False))
-        self.assertFalse(self.fc._precision_active())
-
-    def test_disarm_ends_precision(self):
-        self.begin(ARDU)
-        self.fc.arm()
-        self.fc.land(precision=True)
-        self.ap.armed = False
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed is False))
-        self.assertFalse(self.fc._precision_active())
-
-    def test_pilot_override_ends_precision(self):
-        self.begin(ARDU)
-        self.ap.armed = True
-        self.fc.land(precision=True)
-        self.ap.mode = LOITER_MODE[ARDU]
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.pilot_override))
-        self.ap.mode = PRECLAND_PARAMS[ARDU][0]
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LAND))
-        self.assertFalse(self.fc._precision_active())
-
-    def test_next_mode_command_ends_precision(self):
-        for call in (lambda: self.fc.set_mode(FlightMode.LOITER), lambda: self.fc.land(), lambda: self.fc.rtl()):
-            with self.subTest(call=call):
-                self.begin(ARDU, armed=True)
-                self.fc.land(precision=True)
-                call()
-                self.assertFalse(self.fc._precision_active())
+    def test_second_rangefinder_ignored(self):
+        for rangefinder_id, expected_down in ((None, -10.0 + 4.0), (1, -10.0 + 1.5)):
+            with self.subTest(rangefinder_id=rangefinder_id):
+                self.begin(PX4, fc_kwargs={"rangefinder_id": rangefinder_id})
+                self.stream_pose(0.0, 0.0, -10.0)
+                end = time.monotonic() + 0.6
+                while time.monotonic() < end:
+                    self.ap.send_distance(400, sensor_id=0)
+                    self.ap.send_distance(150, sensor_id=1)
+                    time.sleep(0.1)
+                self.ap.send_distance(400, sensor_id=0)
+                self.ap.send_distance(150, sensor_id=1)
+                time.sleep(0.05)
+                self.assertEqual(self.fc._landing_target(0.0, 0.0), "rangefinder")
+                self.assertAlmostEqual(self.sent()[0].z, expected_down, places=4)
                 self.fc.close()
                 self.ap.close()
 
-    def test_failed_mode_command_ends_precision(self):
-        self.begin(ARDU)
-        self.fc.land(precision=True)
-        self.ap.params["PLND_ENABLED"] = (0, mavlink.MAV_PARAM_TYPE_INT8)
-        self.fc._params.clear()
-        with self.assertRaises(FcError):
-            self.fc.land(precision=True)
-        self.assertFalse(self.fc._precision_active())
-
+    def test_px4_altitude_source(self):
+        self.begin(PX4)
+        self.stream_pose(1.0, 2.0, -8.0)
+        self.ap.send_altitude(8.0)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.gps is not None))
+        self.assertEqual(self.fc._landing_target(0.0, 0.0), "altitude")
+        msg = self.sent()[0]
+        self.assertEqual((msg.frame, msg.position_valid), (mavlink.MAV_FRAME_LOCAL_NED, 1))
+        for got, want in zip((msg.x, msg.y, msg.z), (1.0, 2.0, 0.0)):
+            self.assertAlmostEqual(got, want, places=4)
 
 
 class ArduPilotLandingTargetTest(LandingCase):
     def setUp(self):
         super().setUp()
         self.begin(ARDU)
-        self.fc.land(precision=True)
 
     def telemetry(self, alt=10.0, roll=0.0, pitch=0.0, yaw=0.0):
         self.ap.send_altitude(alt)
@@ -366,7 +141,7 @@ class ArduPilotLandingTargetTest(LandingCase):
 
     def test_given_height(self):
         self.telemetry()
-        self.assertEqual(self.fc.landing_target(0.1, -0.2, height=4.5), "given")
+        self.assertEqual(self.fc._landing_target(0.1, -0.2, height=4.5), "given")
         msg = self.sent()[0]
         self.assertEqual(msg.frame, mavlink.MAV_FRAME_BODY_FRD)
         self.assertAlmostEqual(msg.angle_x, 0.1, places=6)
@@ -377,23 +152,23 @@ class ArduPilotLandingTargetTest(LandingCase):
 
     def test_given_height_tilted(self):
         self.telemetry(pitch=0.3)
-        self.fc.landing_target(0.0, 0.0, height=10.0)
+        self.fc._landing_target(0.0, 0.0, height=10.0)
         self.assertAlmostEqual(self.sent()[0].distance, 10.0 / math.cos(0.3), places=3)
 
     def test_given_height_needs_attitude(self):
         with self.assertRaisesRegex(FcError, "ATTITUDE"):
-            self.fc.landing_target(0.0, 0.0, height=4.0)
+            self.fc._landing_target(0.0, 0.0, height=4.0)
 
     def test_rangefinder_sends_zero(self):
         self.telemetry()
         self.rangefinder(0.6)
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "rangefinder")
+        self.assertEqual(self.fc._landing_target(0.0, 0.0), "rangefinder")
         self.assertEqual(self.sent()[0].distance, 0.0)
 
     def test_rangefinder_streak_too_short(self):
         self.telemetry()
         self.rangefinder(0.2)
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
+        self.assertEqual(self.fc._landing_target(0.0, 0.0), "altitude")
         self.assertAlmostEqual(self.sent()[0].distance, 10.0, places=4)
 
     def test_rangefinder_out_of_range_breaks_the_streak(self):
@@ -402,19 +177,19 @@ class ArduPilotLandingTargetTest(LandingCase):
         self.ap.send_distance(1500)
         self.ap.send_distance(300)
         time.sleep(0.1)
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
+        self.assertEqual(self.fc._landing_target(0.0, 0.0), "altitude")
 
     def test_rangefinder_wrong_orientation(self):
         self.telemetry()
         self.rangefinder(0.7, orientation=mavlink.MAV_SENSOR_ROTATION_NONE)
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
+        self.assertEqual(self.fc._landing_target(0.0, 0.0), "altitude")
 
     def test_rangefinder_stale(self):
         self.telemetry()
         self.rangefinder(0.6)
         time.sleep(0.6)
         self.telemetry()
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
+        self.assertEqual(self.fc._landing_target(0.0, 0.0), "altitude")
 
     def test_rangefinder_gap_resets_the_streak(self):
         self.telemetry()
@@ -422,20 +197,20 @@ class ArduPilotLandingTargetTest(LandingCase):
         time.sleep(0.7)
         self.ap.send_distance(300)
         self.telemetry()
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
+        self.assertEqual(self.fc._landing_target(0.0, 0.0), "altitude")
         time.sleep(0.3)
         self.ap.send_distance(300)
         self.telemetry()
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
+        self.assertEqual(self.fc._landing_target(0.0, 0.0), "altitude")
 
     def test_altitude_level(self):
         self.telemetry(alt=7.0, yaw=1.0)
-        self.assertEqual(self.fc.landing_target(0.0, 0.0), "altitude")
+        self.assertEqual(self.fc._landing_target(0.0, 0.0), "altitude")
         self.assertAlmostEqual(self.sent()[0].distance, 7.0, places=4)
 
     def check_altitude(self, expected, roll=0.0, pitch=0.0, ax=0.0, ay=0.0):
         self.telemetry(alt=10.0, roll=roll, pitch=pitch, yaw=0.7)
-        self.fc.landing_target(ax, ay)
+        self.fc._landing_target(ax, ay)
         self.assertAlmostEqual(self.sent()[0].distance, expected, places=3)
 
     # Down component of the unit target vector in NED: d = -sin(p)*vx + sin(r)*cos(p)*vy + cos(r)*cos(p)*vz,
@@ -462,39 +237,39 @@ class ArduPilotLandingTargetTest(LandingCase):
 
     def test_altitude_floor(self):
         self.telemetry(alt=0.0)
-        self.fc.landing_target(0.0, 0.0)
+        self.fc._landing_target(0.0, 0.0)
         self.assertAlmostEqual(self.sent()[0].distance, 0.1, places=4)
 
     def test_missing_altitude(self):
         self.ap.send_attitude(0, 0, 0)
         self.ap.wait_for(lambda: self.fc._euler is not None)
         with self.assertRaisesRegex(FcError, "GLOBAL_POSITION_INT"):
-            self.fc.landing_target(0.0, 0.0)
+            self.fc._landing_target(0.0, 0.0)
         self.assertEqual(self.ap.messages("LANDING_TARGET"), [])
 
     def test_missing_attitude(self):
         self.ap.send_altitude(5.0)
         self.ap.wait_for(lambda: self.fc.gps is not None)
         with self.assertRaisesRegex(FcError, "ATTITUDE"):
-            self.fc.landing_target(0.0, 0.0)
+            self.fc._landing_target(0.0, 0.0)
 
     def test_stale_telemetry(self):
         self.telemetry()
         time.sleep(1.1)
         with self.assertRaises(FcError):
-            self.fc.landing_target(0.0, 0.0)
+            self.fc._landing_target(0.0, 0.0)
 
     def test_target_above_horizon(self):
         self.telemetry(pitch=-1.5)
         with self.assertRaisesRegex(FcError, "not below") as cm:
-            self.fc.landing_target(0.0, 0.0)
+            self.fc._landing_target(0.0, 0.0)
         self.assertEqual(cm.exception.reason, FcReason.TARGET_NOT_BELOW)
         self.assertEqual(self.ap.messages("LANDING_TARGET"), [])
 
     def test_not_a_command(self):
         self.telemetry()
         commands = len(self.ap.messages("COMMAND_LONG"))
-        self.fc.landing_target(0.1, 0.1, height=3.0)
+        self.fc._landing_target(0.1, 0.1, height=3.0)
         self.sent()
         self.assertEqual(len(self.ap.messages("COMMAND_LONG")), commands)
 
@@ -503,12 +278,11 @@ class Px4LandingTargetTest(LandingCase):
     def setUp(self):
         super().setUp()
         self.begin(PX4)
-        self.fc.land(precision=True)
 
     def test_px4_landing_target_rangefinder(self):
         self.stream_pose(1.0, 2.0, -10.0)
         self.rangefinder(0.6, cm=300)
-        self.assertEqual(self.fc.landing_target(math.atan(0.5), 0.0), "rangefinder")
+        self.assertEqual(self.fc._landing_target(math.atan(0.5), 0.0), "rangefinder")
         self.check_position((1.0, 2.0 + 1.5, -7.0))
 
     def test_px4_landing_target_rangefinder_tilted(self):
@@ -516,20 +290,14 @@ class Px4LandingTargetTest(LandingCase):
         self.stream_pose(1.0, 2.0, -10.0, roll=0.3)
         self.rangefinder(0.6, cm=400)
         # right side down: a target straight below is 0.3 rad right of the camera axis
-        self.fc.landing_target(0.3, 0.0)
+        self.fc._landing_target(0.3, 0.0)
         self.check_position((1.0, 2.0, -10.0 + 4.0 * math.cos(0.3)))
 
     def test_px4_rangefinder_needs_position(self):
         self.ap.send_attitude(0.0, 0.0, 0.0)
         self.assertTrue(self.ap.wait_for(lambda: self.fc._euler is not None))
         self.rangefinder(0.6)
-        self.assertEqual(self.error(lambda: self.fc.landing_target(0.0, 0.0)).reason, FcReason.NO_TELEMETRY)
-        self.assertEqual(self.ap.messages("LANDING_TARGET"), [])
-
-    def test_px4_no_rangefinder(self):
-        self.stream_pose(1.0, 2.0, -10.0)
-        self.rangefinder(0.2)
-        self.assertEqual(self.error(lambda: self.fc.landing_target(0.0, 0.0)).reason, FcReason.NO_RANGEFINDER)
+        self.assertEqual(self.error(lambda: self.fc._landing_target(0.0, 0.0)).reason, FcReason.NO_TELEMETRY)
         self.assertEqual(self.ap.messages("LANDING_TARGET"), [])
 
     def check_position(self, expected):
@@ -540,25 +308,19 @@ class Px4LandingTargetTest(LandingCase):
 
     def test_px4_landing_target_height(self):
         self.stream_pose(1.0, 2.0, -10.0)
-        self.assertEqual(self.fc.landing_target(0.0, 0.0, height=10.0), "given")
+        self.assertEqual(self.fc._landing_target(0.0, 0.0, height=10.0), "given")
         self.check_position((1.0, 2.0, 0.0))
 
     def test_px4_landing_target_height_rotated(self):
         # facing east, a target to the right lies south
         self.stream_pose(1.0, 2.0, -10.0, yaw=math.pi / 2)
-        self.fc.landing_target(math.atan(0.2), 0.0, height=10.0)
+        self.fc._landing_target(math.atan(0.2), 0.0, height=10.0)
         self.check_position((1.0 - 2.0, 2.0, 0.0))
-
-    def test_px4_height_reads_no_parameters(self):
-        self.stream_pose(1.0, 2.0, -10.0)
-        reads = len(self.ap.messages("PARAM_REQUEST_READ"))
-        self.fc.landing_target(0.0, 0.0, height=10.0)
-        self.assertEqual(len(self.ap.messages("PARAM_REQUEST_READ")), reads)
 
     def test_px4_height_needs_position(self):
         self.ap.send_attitude(0.0, 0.0, 0.0)
         self.assertTrue(self.ap.wait_for(lambda: self.fc._euler is not None))
-        self.assertEqual(self.error(lambda: self.fc.landing_target(0.0, 0.0, height=10.0)).reason,
+        self.assertEqual(self.error(lambda: self.fc._landing_target(0.0, 0.0, height=10.0)).reason,
                          FcReason.NO_TELEMETRY)
 
 

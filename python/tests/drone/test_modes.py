@@ -46,7 +46,7 @@ class DecodeTest(unittest.TestCase):
         ardu = {F.EXTERNAL: (1, 4, 0), F.AUTO: (1, 3, 0), F.LOITER: (1, 5, 0), F.RTL: (1, 6, 0),
                 F.LAND: (1, 9, 0)}
         px = {F.EXTERNAL: (1, 6, 0), F.AUTO: (1, 4, 4), F.LOITER: (1, 4, 3), F.RTL: (1, 4, 5),
-              F.LAND: (1, 4, 6)}
+              F.LAND: (1, 4, 9)}
         for backend, table in ((ArduPilotBackend(), ardu), (PX4Backend(), px)):
             self.assertEqual(set(table), set(F.SETTABLE))
             for mode, params in table.items():
@@ -54,8 +54,6 @@ class DecodeTest(unittest.TestCase):
                 # what is set reads back as the same mode
                 custom = int(params[1]) if backend.name == "ArduPilot" else px4(int(params[1]), int(params[2]))
                 self.assertEqual(backend.decode_mode(custom), mode)
-        self.assertEqual(ArduPilotBackend().set_mode_params(F.LAND, precision=True), (1, 9, 0))
-        self.assertEqual(PX4Backend().set_mode_params(F.LAND, precision=True), (1, 4, 9))
 
     def test_backend_attributes(self):
         ardu, px = backend_for(3), backend_for(12)

@@ -1,0 +1,102 @@
+"""Autopilot parameter check before the first command that needs a configured autopilot."""
+
+import unittest
+
+from pymavlink.dialects.v20 import ardupilotmega as mavlink
+
+from rpanion_drone import FcError, FcReason, FlightMode
+
+from .fake_autopilot import FcCase
+
+ARDU = mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
+PX4 = mavlink.MAV_AUTOPILOT_PX4
+LOITER_MODE = {ARDU: 5, PX4: 4 << 16 | 3 << 24}
+INT32 = mavlink.MAV_PARAM_TYPE_INT32
+INT8 = mavlink.MAV_PARAM_TYPE_INT8
+ARDU_PARAMS = ["PLND_ENABLED", "PLND_TYPE", "RTL_ALT_FINAL"]
+
+
+class ConfigTest(FcCase):
+    def begin(self, autopilot=ARDU, **kw):
+        self.start(autopilot=autopilot, mode=LOITER_MODE[autopilot], **kw)
+        self.give_pose()
+
+    def trigger(self):
+        self.fc.set_mode(FlightMode.EXTERNAL)
+
+    def reads(self):
+        return [m.param_id for m in self.ap.messages("PARAM_REQUEST_READ")]
+
+    def test_checked_once_before_the_first_command(self):
+        self.begin()
+        self.trigger()
+        self.trigger()
+        self.assertEqual(sorted(self.reads()), sorted(ARDU_PARAMS))
+        with self.ap.lock:
+            types = [m.get_type() for m in self.ap.received]
+        self.assertLess(max(i for i, t in enumerate(types) if t == "PARAM_REQUEST_READ"),
+                        types.index("COMMAND_LONG"))
+
+    def test_wrong_values_listed_together(self):
+        self.begin(PX4)
+        self.ap.params["RTL_PLD_MD"] = (0, INT32)
+        self.ap.params["COM_DISARM_LAND"] = (0, INT32)
+        with self.assertRaises(FcError) as cm:
+            self.trigger()
+        self.assertEqual(cm.exception.reason, FcReason.NOT_CONFIGURED)
+        self.assertIn("RTL_PLD_MD=0, needs RTL_PLD_MD == 2", str(cm.exception))
+        self.assertIn("COM_DISARM_LAND=0, needs COM_DISARM_LAND > 0", str(cm.exception))
+        self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
+
+    def test_fixed_param_is_read_again(self):
+        self.begin()
+        self.ap.params["PLND_TYPE"] = (2, INT8)
+        with self.assertRaises(FcError):
+            self.trigger()
+        self.ap.params["PLND_TYPE"] = (1, INT8)
+        self.trigger()
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+
+    def test_ge_accepts_larger(self):
+        self.begin(PX4)
+        self.ap.params["RTL_LAND_DELAY"] = (5, INT32)
+        self.trigger()
+
+    def test_missing_optional_param_passes(self):
+        self.begin(PX4)
+        self.assertNotIn("VTE_EN", self.ap.params)
+        self.trigger()
+        self.assertIn("VTE_EN", self.reads())
+
+    def test_optional_param_with_wrong_value(self):
+        self.begin(PX4)
+        self.ap.params["VTE_EN"] = (1, INT32)
+        with self.assertRaises(FcError) as cm:
+            self.trigger()
+        self.assertEqual(cm.exception.reason, FcReason.NOT_CONFIGURED)
+        self.assertIn("VTE_EN=1", str(cm.exception))
+
+    def test_safety_commands_skip_the_check(self):
+        self.begin()
+        self.ap.params["PLND_ENABLED"] = (0, INT8)
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
+        self.fc.land()
+        self.fc.rtl()
+        self.fc.set_mode(FlightMode.LOITER)
+        self.fc._landing_target(0.0, 0.0, height=5.0)
+        self.fc.disarm()
+        self.assertEqual(self.reads(), [])
+
+    def test_read_timeout_is_retried(self):
+        self.begin()
+        del self.ap.params["PLND_TYPE"]
+        with self.assertRaises(FcError) as cm:
+            self.trigger()
+        self.assertEqual(cm.exception.reason, FcReason.TIMEOUT)
+        self.ap.params["PLND_TYPE"] = (1, INT8)
+        self.trigger()
+
+
+if __name__ == "__main__":
+    unittest.main()

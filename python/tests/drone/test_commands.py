@@ -94,9 +94,8 @@ class CommandRulesTest(FcCase):
     def test_rtl_needs_armed(self):
         for autopilot in self.each():
             self.start(autopilot=autopilot, mode=LOITER_MODE[autopilot])
-            for precision in (False, True):
-                err = self.reason(lambda: self.fc.rtl(precision=precision))
-                self.assertEqual((err.reason, err.detail), (FcReason.REJECTED, "not armed"))
+            err = self.reason(self.fc.rtl)
+            self.assertEqual((err.reason, err.detail), (FcReason.REJECTED, "not armed"))
             self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
             self.assertEqual(self.ap.messages("PARAM_REQUEST_READ"), [])
 

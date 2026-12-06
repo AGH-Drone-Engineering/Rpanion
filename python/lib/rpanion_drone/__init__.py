@@ -55,12 +55,13 @@ class Drone:
 
     def __init__(self, calibration: Optional[str] = None, *, fc_url: str = DEFAULT_URL,
                  fc_lock_path: str = DEFAULT_LOCK_PATH, vision_path: Optional[str] = None,
-                 vision_ctl_path: Optional[str] = None):
+                 vision_ctl_path: Optional[str] = None, rangefinder_id: Optional[int] = None):
         self._calibration = calibration
         self._vision_path = vision_path
         self._vision_ctl_path = vision_ctl_path
         self._camera = None
         self._camera_lock = threading.Lock()
+        self._rangefinder_id = rangefinder_id
         self._fc_url = fc_url
         self._fc_lock_path = fc_lock_path
         self._fc: Optional[FlightController] = None
@@ -71,7 +72,7 @@ class Drone:
         """Opens the connection on first access; FcError when another process holds d.fc."""
         with self._fc_lock:
             if self._fc is None:
-                self._fc = FlightController(self._fc_url, self._fc_lock_path)
+                self._fc = FlightController(self._fc_url, self._fc_lock_path, self._rangefinder_id)
             return self._fc
 
     @property
@@ -85,7 +86,7 @@ class Drone:
             return self._camera
 
     def landing_target_pixel(self, u: float, v: float, height: Optional[float] = None) -> str:
-        """Landing target at buffer pixel (u, v); see FlightController.landing_target for the return value.
+        """Landing target at buffer pixel (u, v); returns the height source: "given", "rangefinder" or "altitude".
 
         CalibrationError without a fitting calibration, CameraError before the camera info is available.
         """
@@ -99,7 +100,7 @@ class Drone:
         cal = info.calibration
         if cal is None:
             raise CalibrationError("no calibration file, pass Drone(calibration=...)")
-        return self.fc.landing_target(*pixel_angles(cal, u, v), height=height)
+        return self.fc._landing_target(*pixel_angles(cal, u, v), height=height)
 
     def close(self) -> None:
         with self._camera_lock:

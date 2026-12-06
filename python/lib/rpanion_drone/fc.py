@@ -12,6 +12,7 @@ import bisect
 import collections
 import logging
 import math
+import operator
 import threading
 import time
 from typing import Callable, FrozenSet, Iterable, List, Optional, Tuple
@@ -62,19 +63,13 @@ GROUND_SETPOINT_BELOW_M = 2.0
 # the nose towards the target.
 TYPE_MASK_POSITION_YAW = 8 | 16 | 32 | 64 | 128 | 256 | 2048
 
-# rtl(precision=True): LAND starts below this horizontal distance from home, within
-# RTL_TIME_BASE_S + RTL_TIME_PER_M_S x the distance at the call
-RTL_HOME_RADIUS_M = 2.0
-RTL_TIME_BASE_S = 30.0
-RTL_TIME_PER_M_S = 2.0
-
-
 # ArduPilot precland uses the rangefinder after >= 5 good readings; 0.5 s at 10 Hz
 RANGEFINDER_STREAK_S = 0.5
 RANGEFINDER_MAX_AGE_S = 0.5
 TELEMETRY_MAX_AGE_S = 1.0
 MIN_NED_DOWN = 0.1
 MIN_ALTITUDE_M = 0.1
+_PARAM_OPS = {"==": operator.eq, ">=": operator.ge, ">": operator.gt}
 
 
 # ---- time and interpolation ----
@@ -211,7 +206,8 @@ class FlightController:
     PilotOverride until the script sets a mode itself.
     """
 
-    def __init__(self, url: str = DEFAULT_URL, lock_path: str = DEFAULT_LOCK_PATH):
+    def __init__(self, url: str = DEFAULT_URL, lock_path: str = DEFAULT_LOCK_PATH,
+                 rangefinder_id: Optional[int] = None):
         self._cond = threading.Condition()
         self._heartbeat_ns: Optional[int] = None
         self._armed: Optional[bool] = None
@@ -222,6 +218,7 @@ class FlightController:
         self._euler: Optional[Tuple[float, float, float]] = None
         self._euler_ns: Optional[int] = None
         self._position_ns: Optional[int] = None
+        self._rangefinder_id = rangefinder_id
         self._rf_last_ns: Optional[int] = None
         self._rf_streak_ns: Optional[int] = None
         self._rf_distance_m = 0.0
@@ -231,8 +228,7 @@ class FlightController:
         self._landed_state: Optional[int] = None
         self._landed_ns: Optional[int] = None
         self._home: Optional[Tuple[float, float, float]] = None
-        # set by land/rtl(precision=True)
-        self._precision = False
+        self._configured = False
         # (recv_ns, m/s down) from LOCAL_POSITION_NED and GLOBAL_POSITION_INT
         self._descent: collections.deque = collections.deque(maxlen=DESCENT_SAMPLES_MAX)
         self._disarm_text: Optional[Tuple[int, str]] = None
@@ -241,7 +237,7 @@ class FlightController:
         self._positions = History(_lerp)
         self._attitudes = History(_slerp)
 
-        # one mode command at a time: the script's and the facade's PX4 precision landing switch
+        # one mode command at a time
         self._mode_lock = threading.RLock()
         # mode set by the facade; it becomes expected after the ACK and the first heartbeat showing it
         self._expected: Optional[FlightMode] = None
@@ -303,8 +299,6 @@ class FlightController:
                 self._mission_state = msg.mission_state
             elif mtype == "EXTENDED_SYS_STATE":
                 self._landed_state, self._landed_ns = msg.landed_state, recv_ns
-                if msg.landed_state == 1:  # MAV_LANDED_STATE_ON_GROUND
-                    self._precision = False
             elif mtype == "HOME_POSITION":
                 self._home = (msg.x, msg.y, msg.z)
                 self._cond.notify_all()
@@ -360,6 +354,10 @@ class FlightController:
     def _on_distance_sensor(self, msg, recv_ns: int) -> None:
         if msg.orientation != 25:  # MAV_SENSOR_ROTATION_PITCH_270
             return
+        if self._rangefinder_id is None:
+            self._rangefinder_id = msg.id
+        elif msg.id != self._rangefinder_id:
+            return
         if self._rf_last_ns is not None and recv_ns - self._rf_last_ns > RANGEFINDER_MAX_AGE_S * _NS:
             self._rf_streak_ns = None
         self._rf_last_ns = recv_ns
@@ -378,7 +376,6 @@ class FlightController:
         was_armed = self._armed
         if armed != was_armed:
             if not armed:
-                self._precision = False
                 # PX4 climbs towards the stream target at the next arm
                 self._ground_target_locked()
             self._armed = armed
@@ -466,7 +463,6 @@ class FlightController:
             log.warning("pilot override: %s", reason)
             self._override_reason = reason
         self._overridden = True
-        self._precision = False
         if self._pending is not None:
             self._pending_override = True
         self._setpoints.stop()
@@ -588,6 +584,26 @@ class FlightController:
                 raise FcError("no HOME_POSITION from the autopilot", FcReason.NO_TELEMETRY)
             return self._home
 
+    def _check_config(self) -> None:
+        """FcError(NOT_CONFIGURED) listing every required parameter with a wrong value; checked until it passes."""
+        if self._configured:
+            return
+        self._require()
+        wrong = []
+        names = []
+        for name, op, wanted, optional in self._link.backend.required_params:
+            names.append(name)
+            value = self._optional_param(name) if optional else self._param(name)
+            if value is not None and not _PARAM_OPS[op](value, wanted):
+                wrong.append("{0}={1:g}, needs {0} {2} {3:g}".format(name, value, op, wanted))
+        if wrong:
+            # read again at the next call, after the user fixed them
+            with self._cond:
+                for name in names:
+                    self._params.pop(name, None)
+            raise FcError("autopilot parameters: " + "; ".join(wrong), FcReason.NOT_CONFIGURED)
+        self._configured = True
+
     # -- checks --
 
     def _require(self) -> Tuple[int, int]:
@@ -638,7 +654,6 @@ class FlightController:
                 self._settle_disarm_locked()
                 if only_if is not None and not only_if():
                     return False
-                self._precision = False
                 # a failed switch into EXTERNAL while EXTERNAL is confirmed keeps the stream and its target
                 previous = None
                 if (stream is not None and self._pending is None and self._expected == FlightMode.EXTERNAL
@@ -685,7 +700,6 @@ class FlightController:
         if mode == FlightMode.RTL:
             self.rtl()
             return
-        self._end_precision()
         self._require()
         stream = None
         ground = False
@@ -696,81 +710,29 @@ class FlightController:
                     ground = self._armed is False or self._landed_locked() is True
                 down = pose.down + GROUND_SETPOINT_BELOW_M if ground else pose.down
                 stream = Setpoint(pose.north, pose.east, down, pose.yaw)
+        if mode == FlightMode.EXTERNAL:
+            self._check_config()
         self._set_mode(mode, stream=stream, keep_target=not ground)
 
-    def _set_mode(self, mode: FlightMode, precision: bool = False, stream: Optional[Setpoint] = None,
+    def _set_mode(self, mode: FlightMode, stream: Optional[Setpoint] = None,
                   keep_target: bool = False, only_if: Optional[Callable[[], bool]] = None,
                   keep_sending: Optional[Callable[[], bool]] = None) -> bool:
-        params = self._link.backend.set_mode_params(mode, precision)
+        params = self._link.backend.set_mode_params(mode)
         return self._change_mode(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *params, stream=stream,
                                  keep_target=keep_target, only_if=only_if, keep_sending=keep_sending)
 
-    def land(self, precision: bool = False) -> None:
-        """LAND. With `precision` landing_target() is accepted until landed, disarmed or another mode."""
-        self._end_precision()
+    def land(self) -> None:
         self._require()
-        if precision:
-            self._link.backend.check_precision(self._param, self._optional_param)
-        self._set_mode(FlightMode.LAND, precision)
-        if precision:
-            self._begin_precision()
+        self._set_mode(FlightMode.LAND)
 
-    def rtl(self, precision: bool = False) -> None:
-        """RTL. With `precision` returns once over home (RTL_HOME_RADIUS_M) and switched to a precision LAND.
-
-        Waiting raises PilotOverride when someone else changes the mode, FcError(NOT_CONNECTED) when the
-        link is lost and FcError(TIMEOUT) after RTL_TIME_BASE_S + RTL_TIME_PER_M_S x the distance to home.
-        """
-        self._end_precision()
+    def rtl(self) -> None:
         self._require_armed()
-        backend = self._link.backend
-        backend.check_rtl(self._param)
-        if not precision:
-            self._set_mode(FlightMode.RTL)
-            return
-        backend.check_precision(self._param, self._optional_param)
-        pose = self._require_pose()
-        home = self._home_ned()
-        distance = math.hypot(pose.north - home[0], pose.east - home[1])
-        limit_s = RTL_TIME_BASE_S + RTL_TIME_PER_M_S * distance
         self._set_mode(FlightMode.RTL)
-        self._wait_over_home(home, time.monotonic_ns() + int(limit_s * _NS), limit_s)
-        self._set_mode(FlightMode.LAND, precision=True)
-        self._begin_precision()
-
-    def _wait_over_home(self, home: Tuple[float, float, float], deadline_ns: int, limit_s: float) -> None:
-        with self._cond:
-            while True:
-                if self._closed or not self._connected_locked():
-                    raise FcError("flight controller connection lost during RTL", FcReason.NOT_CONNECTED)
-                if self._overridden:
-                    raise PilotOverride("{0} during RTL".format(self._override_reason))
-                last = self._positions.last()
-                if last is not None and math.hypot(last[1][0] - home[0], last[1][1] - home[1]) < RTL_HOME_RADIUS_M:
-                    return
-                now = time.monotonic_ns()
-                if now >= deadline_ns:
-                    raise FcError("RTL did not reach home within {0:.0f} s".format(limit_s), FcReason.TIMEOUT)
-                # nothing notifies when heartbeats stop: wake when the connection would time out
-                wake = min(deadline_ns, self._heartbeat_ns + int(CONNECTION_TIMEOUT_S * _NS))
-                self._cond.wait(max(wake - now, 0) / _NS + 0.01)
-
-    def _end_precision(self) -> None:
-        with self._cond:
-            self._precision = False
-
-    def _begin_precision(self) -> None:
-        with self._cond:
-            self._precision = not self._overridden
-
-    def _precision_active(self) -> bool:
-        with self._cond:
-            return self._precision
 
     def start_mission(self) -> None:
         """MAV_CMD_MISSION_START; ArduCopter switches to AUTO itself."""
-        self._end_precision()
         self._require_armed()
+        self._check_config()
         self._change_mode(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
 
     def _require_armed(self) -> None:
@@ -839,6 +801,7 @@ class FlightController:
         self._require_armed()
         if self.state.landed is False:
             raise FcError("vehicle is already in the air", FcReason.REJECTED, "already in the air")
+        self._check_config()
         if not self._link.backend.uses_setpoint_loop:
             self._link.command_long(self._link.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt)
             return
@@ -851,6 +814,7 @@ class FlightController:
         north, east, down = finite("north", north), finite("east", east), finite("down", down)
         yaw = None if yaw is None else finite("yaw", yaw)
         self._require_airborne()
+        self._check_config()
         if yaw is None:
             with self._cond:
                 attitude = self._attitudes.last()
@@ -868,6 +832,7 @@ class FlightController:
         forward, right, up = finite("forward", forward), finite("right", right), finite("up", up)
         yaw = None if yaw is None else finite("yaw", yaw)
         self._require_airborne()
+        self._check_config()
         if self._link.backend.uses_setpoint_loop:
             turn = 0.0 if yaw is None else yaw
             pose = self._require_pose()
@@ -927,59 +892,56 @@ class FlightController:
 
     # -- sensors --
 
-    def landing_target(self, x: float, y: float, height: Optional[float] = None) -> str:
+    def _landing_target(self, x: float, y: float, height: Optional[float] = None) -> str:
         """LANDING_TARGET for a target at angles x, y (radians from the camera axis, x > 0 right, y < 0 ahead).
 
-        Only during a precision landing: land/rtl(precision=True);
-        FcError(WRONG_MODE) otherwise. `height`: camera height above the target in metres.
-        Returns the distance source: "rangefinder" (downward DISTANCE_SENSOR), "altitude" (ArduPilot: altitude
-        above home, target at home elevation) or "given" (`height`).
+        `height`: camera height above the target in metres. Returns the height source: "given",
+        "rangefinder" (downward DISTANCE_SENSOR) or "altitude" (above home, target at home elevation).
         """
         x, y = finite("x", x), finite("y", y)
         height = None if height is None else finite("height", height)
         self._require()
-        if not self._precision_active():
-            raise FcError("landing_target needs a precision landing", FcReason.WRONG_MODE)
         if height is not None and height <= 0.0:
             raise FcError("height {0:g} m: the target is not below the camera".format(height),
                           FcReason.TARGET_NOT_BELOW)
-        if self._link.backend.landing_target_px4:
-            return self._landing_target_px4(x, y, height)
         now = time.monotonic_ns()
+        px4 = self._link.backend.landing_target_px4
         with self._cond:
-            if height is not None:
-                distance, source = height / self._ray_ned_locked(now, x, y)[2], "given"
-            elif self._rangefinder_usable_locked(now):
-                distance, source = 0.0, "rangefinder"
+            h, source = self._height_locked(now, height, True)
+            if px4:
+                target = self._target_point_locked(now, x, y, h)
             else:
-                distance, source = self._altitude_distance_locked(now, x, y), "altitude"
-        self._send_landing_target(self._link.mavlink.MAV_FRAME_BODY_FRD, x, y, distance)
+                # ArduPilot takes the distance from its own rangefinder when it is 0
+                distance = 0.0 if source == "rangefinder" else h / self._ray_ned_locked(now, x, y)[2]
+        if px4:
+            # camera at the vehicle centre; PX4 publishes the position as landing_target_pose
+            self._send_landing_target(self._link.mavlink.MAV_FRAME_LOCAL_NED, math.tan(x), math.tan(y), 0.0, target)
+        else:
+            self._send_landing_target(self._link.mavlink.MAV_FRAME_BODY_FRD, x, y, distance)
         return source
 
-    def _landing_target_px4(self, x: float, y: float, height: Optional[float]) -> str:
-        """Target position in MAV_FRAME_LOCAL_NED, camera at the vehicle centre; PX4 publishes it as
-        landing_target_pose without a landing target estimator."""
-        now = time.monotonic_ns()
-        with self._cond:
-            if height is None:
-                if not self._rangefinder_usable_locked(now):
-                    raise FcError("no downward rangefinder, pass height", FcReason.NO_RANGEFINDER)
-                source = "rangefinder"
-            else:
-                source = "given"
-            ray = self._ray_ned_locked(now, x, y)
-            last = self._positions.last()
-            if last is None or self._position_ns is None or now - self._position_ns >= TELEMETRY_MAX_AGE_S * _NS:
-                raise FcError("no recent LOCAL_POSITION_NED", FcReason.NO_TELEMETRY)
-            if height is None:
-                roll, pitch, _ = self._euler
-                # measured along the body z axis
-                height = self._rf_distance_m * math.cos(roll) * math.cos(pitch)
-            position = last[1]
-        scale = height / ray[2]
-        target = tuple(p + scale * r for p, r in zip(position, ray))
-        self._send_landing_target(self._link.mavlink.MAV_FRAME_LOCAL_NED, math.tan(x), math.tan(y), 0.0, target)
-        return source
+    def _height_locked(self, now: int, height: Optional[float], allow_altitude: bool) -> Tuple[float, str]:
+        """Camera height above the target and its source: `height`, rangefinder, altitude above home."""
+        if height is not None:
+            return height, "given"
+        if self._rangefinder_usable_locked(now):
+            roll, pitch, _ = self._euler_locked(now)
+            # measured along the body z axis
+            return self._rf_distance_m * math.cos(roll) * math.cos(pitch), "rangefinder"
+        if not allow_altitude:
+            raise FcError("no downward rangefinder, pass height", FcReason.NO_TELEMETRY)
+        if self._gps is None or self._gps_ns is None or now - self._gps_ns >= TELEMETRY_MAX_AGE_S * _NS:
+            raise FcError("no recent GLOBAL_POSITION_INT, pass height", FcReason.NO_TELEMETRY)
+        return max(self._gps.alt_rel, MIN_ALTITUDE_M), "altitude"
+
+    def _target_point_locked(self, now: int, x: float, y: float, h: float) -> Tuple[float, float, float]:
+        """Target in local NED: the position plus the line of sight scaled to height h."""
+        ray = self._ray_ned_locked(now, x, y)
+        last = self._positions.last()
+        if last is None or self._position_ns is None or now - self._position_ns >= TELEMETRY_MAX_AGE_S * _NS:
+            raise FcError("no recent LOCAL_POSITION_NED", FcReason.NO_TELEMETRY)
+        scale = h / ray[2]
+        return tuple(p + scale * r for p, r in zip(last[1], ray))
 
     def _send_landing_target(self, frame: int, angle_x: float, angle_y: float, distance: float,
                              position: Optional[Tuple[float, float, float]] = None) -> None:
@@ -994,18 +956,16 @@ class FlightController:
                 and now - last < RANGEFINDER_MAX_AGE_S * _NS
                 and last - start >= RANGEFINDER_STREAK_S * _NS)
 
-    def _altitude_distance_locked(self, now: int, x: float, y: float) -> float:
-        if self._gps is None or self._gps_ns is None or now - self._gps_ns >= TELEMETRY_MAX_AGE_S * _NS:
-            raise FcError("no recent GLOBAL_POSITION_INT, pass height", FcReason.NO_TELEMETRY)
-        return max(self._gps.alt_rel, MIN_ALTITUDE_M) / self._ray_ned_locked(now, x, y)[2]
+    def _euler_locked(self, now: int) -> Tuple[float, float, float]:
+        if self._euler is None or self._euler_ns is None or now - self._euler_ns >= TELEMETRY_MAX_AGE_S * _NS:
+            raise FcError("no recent ATTITUDE", FcReason.NO_TELEMETRY)
+        return self._euler
 
     def _ray_ned_locked(self, now: int, x: float, y: float) -> Tuple[float, float, float]:
         """Unit line of sight to the target in NED; FcError when the target is not below."""
-        if self._euler is None or self._euler_ns is None or now - self._euler_ns >= TELEMETRY_MAX_AGE_S * _NS:
-            raise FcError("no recent ATTITUDE", FcReason.NO_TELEMETRY)
         v = (-math.tan(y), math.tan(x), 1.0)
         norm = math.sqrt(sum(c * c for c in v))
-        ray = _body_to_ned(self._euler, tuple(c / norm for c in v))
+        ray = _body_to_ned(self._euler_locked(now), tuple(c / norm for c in v))
         if ray[2] <= MIN_NED_DOWN:
             raise FcError("target is not below the drone", FcReason.TARGET_NOT_BELOW)
         return ray
