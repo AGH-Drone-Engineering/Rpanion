@@ -1,6 +1,7 @@
 """Mission items for FlightController.upload_mission().
 
 Positions are in MAV_FRAME_GLOBAL_RELATIVE_ALT_INT: degrees and metres above home.
+ReturnToLaunch is sent in MAV_FRAME_MISSION; PX4 rejects it in a global frame.
 Takeoff and Land latitude and longitude are filled in at upload, on both autopilots.
 """
 
@@ -12,6 +13,7 @@ from typing import Tuple
 
 from .types import finite
 
+MAV_FRAME_MISSION = 2
 MAV_FRAME_GLOBAL_RELATIVE_ALT_INT = 6
 MAV_CMD_NAV_WAYPOINT = 16
 MAV_CMD_NAV_RETURN_TO_LAUNCH = 20
@@ -26,8 +28,9 @@ Fields = Tuple[int, float, float, float, float, float, float, float]
 def encode(mav, target_system: int, target_component: int, seq: int, fields: Fields):
     """MISSION_ITEM_INT built with `mav`, a pymavlink MAVLink instance."""
     command, p1, p2, p3, p4, lat, lon, alt = fields
+    frame = MAV_FRAME_MISSION if command == MAV_CMD_NAV_RETURN_TO_LAUNCH else MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
     return mav.mission_item_int_encode(
-        target_system, target_component, seq, MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, command, 0, 1,
+        target_system, target_component, seq, frame, command, 0, 1,
         p1, p2, p3, p4, int(round(lat * 1e7)), int(round(lon * 1e7)), float(alt), 0)
 
 

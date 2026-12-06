@@ -41,7 +41,8 @@ class UploadTest(MissionCase):
         self.assertEqual([items[i].command for i in range(1, len(ITEMS) + 1)],
                          [TAKEOFF, WAYPOINT, LAND, RTL])
         for i in range(1, len(ITEMS) + 1):
-            self.assertEqual(items[i].frame, mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT)
+            self.assertEqual(items[i].frame, mavlink.MAV_FRAME_MISSION if i == len(ITEMS)
+                             else mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT)
         self.assertEqual(items[1].z, 10.0)
         wp = items[2]
         self.assertEqual((wp.x, wp.y, wp.z, wp.param1), (471234567, 197654321, 30.0, 2.0))
@@ -155,6 +156,13 @@ class ItemTest(MissionCase):
         self.fc.upload_mission([Takeoff(5), ReturnToLaunch()])
         items = self.ap.mission_items
         self.assertEqual(items[max(items)].command, RTL)
+
+    def test_item_frames(self):
+        self.start()
+        self.fc.upload_mission([Waypoint(47.1, 19.1, 30), ReturnToLaunch()])
+        items = self.ap.mission_items
+        self.assertEqual(items[max(items) - 1].frame, mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT)
+        self.assertEqual(items[max(items)].frame, mavlink.MAV_FRAME_MISSION)
 
 
 class CoordinatesTest(MissionCase):
