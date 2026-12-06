@@ -684,9 +684,9 @@ class FlightController:
                 return "flight mode changed to {0} during takeoff".format(self._mode)
             return None
         if px4:
-            # a running stream sends the new target only at its next period
-            self._send_setpoint(target)
             try:
+                # a running stream sends the new target only at its next period
+                self._send_setpoint(target)
                 self._arm_disarm(True, in_external)
             except BaseException:
                 now = self.pose or pose

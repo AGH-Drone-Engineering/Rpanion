@@ -189,6 +189,21 @@ class OffboardTest(OffboardCase):
         self.assertEqual({sp.z for sp in self.setpoints()[sent + 1:]}, {0.0})
         self.assertEqual(self.ap.position, (1.0, 2.0, 0.0))
 
+    def test_px4_failed_takeoff_send_resets_the_target(self):
+        self.px4()
+        self.ap.position = (1.0, 2.0, 0.0)
+        self.pose(1.0, 2.0, 0.0)
+        self.fc.set_mode(FlightMode.EXTERNAL)
+        # the stream thread keeps the original send
+        with mock.patch.object(self.fc, "_send_setpoint", side_effect=OSError("link down")):
+            with self.assertRaises(OSError):
+                self.fc.takeoff(5)
+        self.assertEqual(self.fc._setpoints.target, Setpoint(1.0, 2.0, 0.0, 0.0))
+        sent = len(self.setpoints())
+        self.assertTrue(self.ap.wait_for(lambda: len(self.setpoints()) >= sent + 3, 1.0))
+        self.assertEqual({sp.z for sp in self.setpoints()[sent + 1:]}, {0.0})
+        self.assertNotIn(ARM, [c for c, _ in self.commands()])
+
     def test_px4_takeoff_after_landing_needs_set_mode(self):
         self.external()
         # PX4 shows OFFBOARD again in the disarmed heartbeat after a landing
