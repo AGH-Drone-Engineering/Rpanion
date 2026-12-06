@@ -46,7 +46,7 @@ class DecodeTest(unittest.TestCase):
         ardu = {F.EXTERNAL: (1, 4, 0), F.AUTO: (1, 3, 0), F.LOITER: (1, 5, 0), F.RTL: (1, 6, 0),
                 F.LAND: (1, 9, 0)}
         px = {F.EXTERNAL: (1, 6, 0), F.AUTO: (1, 4, 4), F.LOITER: (1, 4, 3), F.RTL: (1, 4, 5),
-              F.LAND: (1, 4, 9)}
+              F.LAND: (1, 4, 6)}
         for backend, table in ((ArduPilotBackend(), ardu), (PX4Backend(), px)):
             self.assertLessEqual(set(F.SETTABLE), set(table))
             for mode, params in table.items():
@@ -60,6 +60,9 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual((ardu.name, px.name), ("ArduPilot", "PX4"))
         self.assertEqual((ardu.mission_home_placeholder, px.mission_home_placeholder), (True, False))
         self.assertEqual((ardu.uses_setpoint_loop, px.uses_setpoint_loop), (False, True))
+        self.assertIsNone(ardu.precland_custom_mode)
+        self.assertEqual(px.decode_mode(px.precland_custom_mode), F.LAND)
+        self.assertEqual(px.precland_params, (1, 4, 9))
         self.assertEqual([ardu.mission_index(s) for s in (0, 1, 4)], [None, 0, 3])
         self.assertEqual([px.mission_index(s) for s in (0, 1, 4)], [0, 1, 4])
         with self.assertRaises(FcError) as cm:

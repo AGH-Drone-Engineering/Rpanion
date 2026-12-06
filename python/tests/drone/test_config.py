@@ -39,12 +39,12 @@ class ConfigTest(FcCase):
 
     def test_wrong_values_listed_together(self):
         self.begin(PX4)
-        self.ap.params["RTL_PLD_MD"] = (0, INT32)
+        self.ap.params["RTL_PLD_MD"] = (2, INT32)
         self.ap.params["COM_DISARM_LAND"] = (0, INT32)
         with self.assertRaises(FcError) as cm:
             self.trigger()
         self.assertEqual(cm.exception.reason, FcReason.NOT_CONFIGURED)
-        self.assertIn("RTL_PLD_MD=0, needs RTL_PLD_MD == 2", str(cm.exception))
+        self.assertIn("RTL_PLD_MD=2, needs RTL_PLD_MD == 0", str(cm.exception))
         self.assertIn("COM_DISARM_LAND=0, needs COM_DISARM_LAND > 0", str(cm.exception))
         self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 

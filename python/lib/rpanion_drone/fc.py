@@ -15,7 +15,7 @@ import math
 import operator
 import threading
 import time
-from typing import Callable, Iterable, List, Optional, Tuple
+from typing import Callable, Iterable, List, Optional, Tuple, Union
 
 from .backends import fill_mission
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL, Link
@@ -216,8 +216,9 @@ class FlightController:
         self._landed_state: Optional[int] = None
         self._landed_ns: Optional[int] = None
         self._home: Optional[Tuple[float, float, float]] = None
-        # operation for wait_done: ("point", target) or ("landing", None)
-        self._op: Optional[Tuple[str, Optional[Setpoint]]] = None
+        # operation for wait_done: ("point", target) or ("landing", precland switch tried)
+        self._op: Optional[Tuple[str, Union[Setpoint, bool]]] = None
+        self._custom_mode: Optional[int] = None
         # set_mode(EXTERNAL) confirmed since the last disarm
         self._external_set = False
         self._mission_starts_with_takeoff = False
@@ -339,6 +340,7 @@ class FlightController:
         except FcError:
             mode = None  # unsupported autopilot
         self._mode = mode
+        self._custom_mode = msg.custom_mode
         # kept while switching into EXTERNAL: heartbeats still show the old mode
         if mode != FlightMode.EXTERNAL and not self._entering_external:
             self._setpoints.stop()
@@ -579,9 +581,10 @@ class FlightController:
     def _set_mode(self, mode: FlightMode) -> None:
         self._switch(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *self._link.backend.set_mode_params(mode))
 
-    def _switch(self, mode: FlightMode, command: int, *params: float) -> None:
+    def _switch(self, mode: FlightMode, command: int, *params: float, custom_mode: Optional[int] = None) -> None:
         """Mode command, resent only while the heartbeat shows the mode at the call or `mode`; returns
-        when the heartbeat shows `mode`. A disarm of a vehicle armed at the call ends it."""
+        when the heartbeat shows `mode`, and `custom_mode` when given. A disarm of a vehicle armed at the
+        call ends it."""
         self._require()
         with self._mode_lock:
             with self._cond:
@@ -595,20 +598,23 @@ class FlightController:
                 if was_armed and not self._armed:
                     return "vehicle disarmed while switching to {0}".format(mode)
                 return None
+
+            def done() -> bool:
+                return self._mode == mode and (custom_mode is None or self._custom_mode == custom_mode)
             with self._cond:
-                self._wait_locked(lambda: self._mode == mode, valid, MODE_CONFIRM_TIMEOUT_S, "mode {0}".format(mode))
+                self._wait_locked(done, valid, MODE_CONFIRM_TIMEOUT_S, "mode {0}".format(mode))
 
     def land(self) -> None:
         self._require_armed()
         self._set_mode(FlightMode.LAND)
         with self._cond:
-            self._op = ("landing", None)
+            self._op = ("landing", False)
 
     def rtl(self) -> None:
         self._require_armed()
         self._set_mode(FlightMode.RTL)
         with self._cond:
-            self._op = ("landing", None)
+            self._op = ("landing", False)
 
     def start_mission(self) -> None:
         """MAV_CMD_MISSION_START; needs the vehicle armed. ArduCopter switches to AUTO itself."""
@@ -877,6 +883,7 @@ class FlightController:
 
         `height`: camera height above the target in metres. Returns the height source: "given",
         "rangefinder" (downward DISTANCE_SENSOR) or "altitude" (above home, target at home elevation).
+        PX4: the first target of a land()/rtl() still in LAND or RTL then switches once to AUTO.PRECLAND.
         """
         x, y = finite("x", x), finite("y", y)
         height = None if height is None else finite("height", height)
@@ -898,7 +905,20 @@ class FlightController:
             self._send_landing_target(self._link.mavlink.MAV_FRAME_LOCAL_NED, math.tan(x), math.tan(y), 0.0, target)
         else:
             self._send_landing_target(self._link.mavlink.MAV_FRAME_BODY_FRD, x, y, distance)
+        self._precland_switch()
         return source
+
+    def _precland_switch(self) -> None:
+        backend = self._link.backend
+        if backend.precland_custom_mode is None:
+            return
+        with self._cond:
+            if self._op != ("landing", False) or self._mode not in (FlightMode.LAND, FlightMode.RTL):
+                return
+            # tried once per land()/rtl(), also when refused
+            self._op = ("landing", True)
+        self._switch(FlightMode.LAND, self._link.mavlink.MAV_CMD_DO_SET_MODE, *backend.precland_params,
+                     custom_mode=backend.precland_custom_mode)
 
     def _height_locked(self, now: int, height: Optional[float], allow_altitude: bool) -> Tuple[float, str]:
         """Camera height above the target and its source: `height`, rangefinder, altitude above home."""

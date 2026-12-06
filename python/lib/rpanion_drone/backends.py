@@ -26,6 +26,9 @@ class Backend:
     requests_landed_interval = False
     # an optional parameter the autopilot does not have passes
     required_params: Tuple[RequiredParam, ...] = ()
+    # custom_mode and DO_SET_MODE param1..3 of the mode the first landing target of land()/rtl() switches to
+    precland_custom_mode: Optional[int] = None
+    precland_params: Tuple[float, float, float] = (0, 0, 0)
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         raise NotImplementedError
@@ -107,7 +110,7 @@ _PX4_AUTO = {3: FlightMode.LOITER, 4: FlightMode.AUTO, 5: FlightMode.RTL, 6: Fli
              9: FlightMode.LAND}
 _PX4_AUTO_OTHER = {1: "READY", 2: "TAKEOFF", 8: "FOLLOW_TARGET", 10: "VTOL_TAKEOFF"}
 _PX4_SET = {FlightMode.EXTERNAL: (6, 0), FlightMode.AUTO: (4, 4), FlightMode.LOITER: (4, 3),
-            FlightMode.RTL: (4, 5), FlightMode.LAND: (4, 9)}
+            FlightMode.RTL: (4, 5), FlightMode.LAND: (4, 6)}
 
 
 class PX4Backend(Backend):
@@ -115,9 +118,12 @@ class PX4Backend(Backend):
     uses_setpoint_loop = True
     landing_target_px4 = True
     # VTE_EN=1: the vision target estimator publishes its own landing_target_pose
-    required_params = (("COM_OBL_RC_ACT", "==", 5, False), ("RTL_PLD_MD", "==", 2, False),
+    required_params = (("COM_OBL_RC_ACT", "==", 5, False), ("RTL_PLD_MD", "==", 0, False),
                        ("PLD_SRCH_TOUT", "==", 0, False), ("RTL_LAND_DELAY", ">=", 0, False),
                        ("COM_DISARM_LAND", ">", 0, False), ("VTE_EN", "==", 0, True))
+    # AUTO.PRECLAND decodes as LAND; precland takes a target only if one arrives as the mode starts
+    precland_custom_mode = 4 << 16 | 9 << 24
+    precland_params = (_CUSTOM_MODE_ENABLED, 4, 9)
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         main = (custom_mode >> 16) & 0xFF

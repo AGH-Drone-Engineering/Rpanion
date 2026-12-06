@@ -3,12 +3,14 @@
 import math
 import time
 import unittest
+from unittest import mock
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
 from rpanion_drone import FcError, FcReason, FlightMode
+from rpanion_drone import fc as fc_module
 
-from .fake_autopilot import FcCase
+from .fake_autopilot import ACCEPTED, FcCase
 
 ARDU = mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
 PX4 = mavlink.MAV_AUTOPILOT_PX4
@@ -17,7 +19,8 @@ LOITER_MODE = {ARDU: 5, PX4: 4 << 16 | 3 << 24}
 EXTERNAL_MODE = {ARDU: 4, PX4: 6 << 16}
 # param2, param3 of MAV_CMD_DO_SET_MODE
 RTL_PARAMS = {ARDU: (6, 0), PX4: (4, 5)}
-LAND_PARAMS = {ARDU: (9, 0), PX4: (4, 9)}
+LAND_PARAMS = {ARDU: (9, 0), PX4: (4, 6)}
+PRECLAND_PARAMS = (4, 9)
 
 
 class LandingCase(FcCase):
@@ -316,6 +319,107 @@ class Px4LandingTargetTest(LandingCase):
         self.assertTrue(self.ap.wait_for(lambda: self.fc._euler is not None))
         self.assertEqual(self.error(lambda: self.fc._landing_target(0.0, 0.0, height=10.0)).reason,
                          FcReason.NO_TELEMETRY)
+
+
+class Px4PreclandSwitchTest(LandingCase):
+    def airborne(self, autopilot=PX4, mode=None):
+        self.begin(autopilot, armed=True, mode=mode)
+        self.stream_pose(0.0, 0.0, -10.0)
+
+    def target(self):
+        return self.fc._landing_target(0.0, 0.0, height=10.0)
+
+    def order(self):
+        """Message types in receive order: LANDING_TARGET and DO_SET_MODE with param2, param3."""
+        with self.ap.lock:
+            msgs = list(self.ap.received)
+        out = []
+        for m in msgs:
+            if m.get_type() == "LANDING_TARGET":
+                out.append("target")
+            elif m.get_type() == "COMMAND_LONG" and m.command == mavlink.MAV_CMD_DO_SET_MODE:
+                out.append((int(m.param2), int(m.param3)))
+        return out
+
+    def test_land_then_first_target_switches_to_precland(self):
+        self.airborne()
+        self.fc.land()
+        self.assertEqual(self.target(), "given")
+        self.assertEqual(self.order(), [LAND_PARAMS[PX4], "target", PRECLAND_PARAMS])
+        self.target()
+        self.sent(2)
+        self.assertEqual(self.mode_commands(), [LAND_PARAMS[PX4], PRECLAND_PARAMS])
+        self.assertEqual(self.fc.state.mode, FlightMode.LAND)
+
+    def test_rtl_then_first_target_switches_to_precland(self):
+        self.airborne()
+        self.fc.rtl()
+        self.target()
+        self.assertEqual(self.order(), [RTL_PARAMS[PX4], "target", PRECLAND_PARAMS])
+
+    def test_operator_mode_change_no_switch(self):
+        self.airborne()
+        self.fc.land()
+        self.ap.set_mode_now(LOITER_MODE[PX4])
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
+        self.target()
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.mode_commands(), [LAND_PARAMS[PX4]])
+
+    def test_no_land_operation_no_switch(self):
+        self.airborne(mode=4 << 16 | 5 << 24)
+        self.target()
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.mode_commands(), [])
+
+    def test_after_wait_done_no_switch(self):
+        self.airborne()
+        self.fc.land()
+        self.ap.armed = False
+        self.fc.wait_done(timeout=3.0)
+        self.target()
+        self.assertEqual(self.mode_commands(), [LAND_PARAMS[PX4]])
+
+    def test_precland_refused_once(self):
+        self.airborne()
+        self.ap.results[mavlink.MAV_CMD_DO_SET_MODE] = [ACCEPTED, mavlink.MAV_RESULT_DENIED]
+        self.fc.land()
+        self.assertEqual(self.error(self.target).reason, FcReason.REJECTED)
+        self.assertEqual(self.order(), [LAND_PARAMS[PX4], "target", PRECLAND_PARAMS])
+        self.target()
+        self.sent(2)
+        self.assertEqual(self.mode_commands(), [LAND_PARAMS[PX4], PRECLAND_PARAMS])
+
+    def test_precland_confirmed_by_custom_mode(self):
+        # AUTO.LAND and AUTO.PRECLAND both read as LAND
+        self.airborne()
+        self.fc.land()
+        self.ap.apply_modes = False
+        with mock.patch.object(fc_module, "MODE_CONFIRM_TIMEOUT_S", 0.3):
+            self.assertEqual(self.error(self.target).reason, FcReason.TIMEOUT)
+
+    def test_new_land_switches_again(self):
+        self.airborne()
+        self.fc.land()
+        self.target()
+        self.fc.land()
+        self.target()
+        self.assertEqual(self.mode_commands(), [LAND_PARAMS[PX4], PRECLAND_PARAMS] * 2)
+
+    def test_wait_done_through_precland(self):
+        self.airborne()
+        self.fc.land()
+        self.target()
+        self.ap.after(0.3, setattr, self.ap, "armed", False)
+        self.fc.wait_done(timeout=3.0)
+        self.assertIs(self.fc.state.armed, False)
+
+    def test_ardupilot_land_target_no_mode_command(self):
+        self.airborne(ARDU)
+        self.fc.land()
+        self.target()
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.mode_commands(), [LAND_PARAMS[ARDU]])
 
 
 if __name__ == "__main__":
