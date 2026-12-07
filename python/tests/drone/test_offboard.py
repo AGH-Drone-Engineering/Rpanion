@@ -204,25 +204,33 @@ class OffboardTest(OffboardCase):
         self.assertEqual({sp.z for sp in self.setpoints()[sent + 1:]}, {0.0})
         self.assertNotIn(ARM, [c for c, _ in self.commands()])
 
-    def test_px4_takeoff_after_landing_needs_set_mode(self):
+    def test_px4_second_takeoff_after_landing(self):
         self.external()
         # PX4 shows OFFBOARD again in the disarmed heartbeat after a landing
         self.ap.landed_state = ON_GROUND
+        self.ap.position = (1.0, 2.0, 0.0)
         self.ap.armed = False
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed is False and self.fc.state.landed is True))
         self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
         self.assert_silent()
-        sent = len(self.setpoints())
-        with self.assertRaises(FcError) as cm:
-            self.fc.takeoff(5)
-        self.assertEqual((cm.exception.reason, cm.exception.detail),
-                         (FcReason.WRONG_STATE, "call set_mode(EXTERNAL) first"))
-        time.sleep(0.3)
-        self.assertEqual(len(self.setpoints()), sent)
-        self.assertNotIn(ARM, [c for c, _ in self.commands()])
-        self.fc.set_mode(FlightMode.EXTERNAL)
+        self.pose(1.0, 2.0, 0.0)
+        with self.ap.lock:
+            before = len(self.ap.received)
         self.fc.takeoff(5)
         self.assertIs(self.fc.state.armed, True)
+        with self.ap.lock:
+            received = [m for m in self.ap.received[before:]
+                        if m.get_type() in ("SET_POSITION_TARGET_LOCAL_NED", "COMMAND_LONG")]
+        commands = [(i, m) for i, m in enumerate(received) if m.get_type() == "COMMAND_LONG"]
+        (mode_i, mode), (arm_i, arm) = commands[:2]
+        self.assertEqual((mode.command, mode.param2, arm.command, arm.param1),
+                         (mavlink.MAV_CMD_DO_SET_MODE, 6, ARM, 1))
+        # stream at the current position before OFFBOARD, the climb target before the arm
+        self.assertGreater(mode_i, 0)
+        self.assertEqual({(m.x, m.y, m.z) for m in received[:mode_i]}, {(1.0, 2.0, 0.0)})
+        self.assertAlmostEqual(received[arm_i - 1].z, -5.0)
+        self.assertEqual(len(loop_threads()), 1)
+        self.assertTrue(self.ap.wait_for(lambda: abs(self.fc.pose.down + 5.0) < 1e-6))
 
     def test_stream_stops_at_a_disarm(self):
         self.external()

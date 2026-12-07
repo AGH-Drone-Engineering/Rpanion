@@ -3,10 +3,9 @@
 Python API for scripts on the drone. `d.fc`: ArduCopter or PX4 over MAVLink. `d.camera`: frames from the [onboard vision buffer](video.md#onboard-scripts).
 
 ```python
-from rpanion_drone import Drone, FlightMode
+from rpanion_drone import Drone
 
 with Drone() as d:
-    d.fc.set_mode(FlightMode.EXTERNAL)
     d.fc.takeoff(5)
     d.fc.wait_done()
     d.fc.move(forward=2)
@@ -33,8 +32,8 @@ with Drone() as d:
   | none | `STATUSTEXT` | `FcError.detail` |
 
   10 Hz is enough. ArduPilot 4.7 skips `SRn_*` lines in a parameter file without a warning; a firmware update converts stored values. Mission Planner or QGroundControl connected through the router override the rates while connected. PX4 sends `EXTENDED_SYS_STATE` by default in every MAVLink mode except Iridium. ArduCopter 4.6 sends it in no stream. The facade asks ArduPilot for it every 200 ms on its link, once per connection and again after an autopilot reboot; without the message `state.landed` is `None`. `STATUSTEXT` is sent by the autopilot without a rate setting. PX4 sends it on a link only while a GCS heartbeat arrives on that link, for example from QGroundControl through the router.
-- **Mode changes:** the facade changes the mode only in `set_mode`, `land`, `rtl` and `start_mission`, and on PX4 at the first `landing_target_pixel` after `land` or `rtl`. Every other call checks that mode and arm state are what it needs and raises `FcError(WRONG_STATE)` otherwise. The same check runs during every wait.
-- **Arming:** only `takeoff` arms. There is no `arm()`. After a landing or a disarm the script calls `set_mode(EXTERNAL)` again before the next `takeoff`. This holds on both autopilots.
+- **Mode changes:** the facade changes the mode only in `set_mode`, `takeoff`, `land`, `rtl` and `start_mission`, and on PX4 at the first `landing_target_pixel` after `land` or `rtl`. Every other call checks that mode and arm state are what it needs and raises `FcError(WRONG_STATE)` otherwise. The same check runs during every wait.
+- **Arming:** only `takeoff` arms. There is no `arm()`. `takeoff` sets `EXTERNAL` itself before the arm, also after a landing or a disarm. This holds on both autopilots.
 - **Script dies in `EXTERNAL`:**
   - ArduPilot: the facade does nothing. The drone flies to the last target and hovers in GUIDED until the pilot or GCS takes over. `GUID_TIMEOUT` does not apply to position targets; `FS_GCS_*` reacts only to a GCS heartbeat from system 255.
   - PX4: the setpoint stream stops with the script. PX4 leaves OFFBOARD after `COM_OF_LOSS_T` and `COM_OBL_RC_ACT = 5` makes it hold. `d.close()` and leaving the `with` block stop the stream the same way.
@@ -71,7 +70,7 @@ Rejection by the autopilot: `FcError(REJECTED)` with `detail`, see [Errors](#err
 |---|---|---|---|---|
 | `set_mode(EXTERNAL)` | heartbeat shows the mode | disarmed, or armed in the air | GUIDED | setpoint stream at the current position, then OFFBOARD |
 | `set_mode(LOITER)` | heartbeat shows the mode | none | LOITER | AUTO.LOITER |
-| `takeoff(alt)` | after the arm and the takeoff command | `EXTERNAL` set by `set_mode` since the last disarm, disarmed, not in the air | arm, then `MAV_CMD_NAV_TAKEOFF` to `alt` | stream target `alt` above the current position, then arm; PX4 climbs to the target |
+| `takeoff(alt)` | after the arm and the takeoff command | disarmed, not in the air | GUIDED, arm, then `MAV_CMD_NAV_TAKEOFF` to `alt` | setpoint stream at the current position, OFFBOARD, stream target `alt` above the current position, then arm; PX4 climbs to the target |
 | `goto(lat, lon, alt, yaw=None)` | after sending | `EXTERNAL`, armed, not on the ground | target converted to local NED from `gps` and `pose`; `alt` above home | as ArduCopter |
 | `goto_local(north, east, down, yaw=None)` | after sending | as `goto` | `SET_POSITION_TARGET_LOCAL_NED` | new stream target |
 | `move(forward=0, right=0, up=0, yaw=None)` | after sending | as `goto` | target from the current `pose` | as ArduCopter |
@@ -85,8 +84,8 @@ Rejection by the autopilot: `FcError(REJECTED)` with `detail`, see [Errors](#err
 
 - `set_mode` accepts `EXTERNAL` and `LOITER`; any other mode raises `FcError(REJECTED)`.
 - `alt` of `takeoff` is measured from the take-off position. Both autopilots set home at the arm, so afterwards `alt` of `goto` above home is the same height. `takeoff` requests a new `HOME_POSITION` after the arm.
-- `takeoff` raises `WRONG_STATE` when `EXTERNAL` was not set by `set_mode` since the last disarm. After a landing both autopilots need `set_mode(EXTERNAL)` again.
-- On ArduPilot a `MAV_CMD_NAV_TAKEOFF` that is rejected or times out makes the facade disarm. Retrying needs `set_mode(EXTERNAL)` again.
+- `takeoff` first sets `EXTERNAL` the way `set_mode(EXTERNAL)` does, also when the mode already is `EXTERNAL`. A refused or unconfirmed mode command raises and the facade does not arm. A mode change between the switch and the arm raises `WRONG_STATE`.
+- On ArduPilot a `MAV_CMD_NAV_TAKEOFF` that is rejected or times out makes the facade disarm.
 - On PX4 a failed arm moves the stream target back to the current position.
 - Yaw is always sent, so the drone does not turn towards the target. `yaw` of `goto` and `goto_local` is absolute, `None` keeps the heading. `yaw` of `move` is relative, positive clockwise, `None` makes no turn.
 - `move` is computed from the pose at the call.
@@ -119,7 +118,7 @@ The stream stops when:
 - no heartbeat arrives for 3 s;
 - `close()` is called.
 
-The stream does not start again by itself. On the ground the drone is disarmed, so the target does not matter. `takeoff` sends the target at the climb height and arms after that, so the drone is never armed and waiting for a target. After a disarm PX4 returns to OFFBOARD, but the stream is stopped; the script calls `set_mode(EXTERNAL)` before the next `takeoff`.
+The stream does not start again by itself. On the ground the drone is disarmed, so the target does not matter. `takeoff` sends the target at the climb height and arms after that, so the drone is never armed and waiting for a target. After a disarm PX4 returns to OFFBOARD, but the stream is stopped; the next `takeoff` starts it again and sets OFFBOARD before the arm.
 
 ## Camera calls
 
@@ -246,11 +245,10 @@ In PX4 moving the RC sticks can switch to `POSITION`, depending on `MAN_OVERRIDE
 Take-off, waypoints, landing and a second take-off, then a hover above a pixel and an RTL with a landing target.
 
 ```python
-from rpanion_drone import Drone, FlightMode
+from rpanion_drone import Drone
 
 with Drone(calibration="cam.yaml") as d:
     fc = d.fc
-    fc.set_mode(FlightMode.EXTERNAL)
     fc.takeoff(5)
     fc.wait_done()
     for lat, lon in [(50.0612, 19.9370), (50.0614, 19.9374)]:
@@ -259,7 +257,6 @@ with Drone(calibration="cam.yaml") as d:
     fc.land()
     fc.wait_done()
 
-    fc.set_mode(FlightMode.EXTERNAL)       # needed again after the landing
     fc.takeoff(8)
     fc.wait_done()
 
@@ -292,7 +289,7 @@ with Drone(calibration="cam.yaml") as d:
 
 | Name | ArduCopter | PX4 | Set by |
 |---|---|---|---|
-| `EXTERNAL` | GUIDED, GUIDED_NOGPS | OFFBOARD | `set_mode` |
+| `EXTERNAL` | GUIDED, GUIDED_NOGPS | OFFBOARD | `set_mode`, `takeoff` |
 | `AUTO` | AUTO | AUTO.MISSION | `start_mission` |
 | `LOITER` | LOITER, BRAKE | AUTO.LOITER | `set_mode` |
 | `RTL` | RTL, SMART_RTL, AUTO_RTL | AUTO.RTL | `rtl` |
@@ -313,7 +310,7 @@ with Drone(calibration="cam.yaml") as d:
 | `IN_USE` | another process holds the `d.fc` lock |
 | `UNSUPPORTED_VEHICLE` | autopilot other than ArduPilot or PX4, or not a multicopter |
 | `NOT_CONFIGURED` | a parameter from [Required parameters](#required-parameters) has the wrong value |
-| `WRONG_STATE` | mode or arm state are not what the call needs, at the call or during a wait; `takeoff` without `set_mode(EXTERNAL)` since the last disarm; `set_mode(EXTERNAL)` armed on the ground |
+| `WRONG_STATE` | mode or arm state are not what the call needs, at the call or during a wait; `set_mode(EXTERNAL)` armed on the ground |
 | `REJECTED` | `COMMAND_ACK` other than accepted; `set_mode` with a mode other than `EXTERNAL` and `LOITER` |
 | `TIMEOUT` | no `COMMAND_ACK`, no mission reply, no parameter reply, mode or arm not confirmed within 3 s, or a wait ran out of `timeout` |
 | `NO_TELEMETRY` | data needed for the call is missing or older than 1 s: pose, attitude, global position, rangefinder for `hover_above_pixel`, `HOME_POSITION` within 2 s of the request |
@@ -326,7 +323,7 @@ NaN or infinity in a position, offset, yaw, altitude, angle, pixel, height or mi
 | Situation | ArduPilot | PX4 |
 |---|---|---|
 | `EXTERNAL` | GUIDED, one message per command | OFFBOARD, setpoint stream at 10 Hz |
-| `takeoff` | arm, then `MAV_CMD_NAV_TAKEOFF`; a failed takeoff command disarms | stream target at the climb height, then arm |
+| `takeoff` | GUIDED, arm, then `MAV_CMD_NAV_TAKEOFF`; a failed takeoff command disarms | stream, OFFBOARD, stream target at the climb height, then arm |
 | `land()` | LAND | AUTO.LAND |
 | Target during `land()` or `rtl()` | used in LAND and RTL | used after the facade switches to AUTO.PRECLAND at the first target |
 | Script dies in `EXTERNAL` | stays in GUIDED and hovers at the last target | holds after `COM_OF_LOSS_T` with `COM_OBL_RC_ACT = 5` |
@@ -341,7 +338,6 @@ NaN or infinity in a position, offset, yaw, altitude, angle, pixel, height or mi
 | `ReturnToLaunch` in a mission | stays in `AUTO` | switches to RTL |
 | `Land` item in a mission | uses `LANDING_TARGET` with `PLND_ENABLED = 1` | does not use it |
 | `state.mode` after a landing | `LAND` | `EXTERNAL`, disarmed, without a stream |
-| `takeoff` after a landing without `set_mode(EXTERNAL)` | `WRONG_STATE` | `WRONG_STATE` |
 | `FcError.detail` | ArduPilot texts | PX4 texts |
 | `OTHER` names | ArduPilot mode names | PX4 mode names |
 | Telemetry rates | `SRn_*` or `MAVn_*` | `MAV_n_*` |

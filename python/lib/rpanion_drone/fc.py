@@ -189,8 +189,8 @@ class History:
 class FlightController:
     """Autopilot state, pose history and commands.
 
-    takeoff() arms; it needs EXTERNAL set by set_mode() since the last disarm. goto, goto_local and move need
-    EXTERNAL and the vehicle armed and in the air. A call that finds or sees another mode or arm state than
+    takeoff() enters EXTERNAL and arms. goto, goto_local and move need EXTERNAL and the vehicle armed and in
+    the air. A call that finds or sees another mode or arm state than
     it needs raises FcError(WRONG_STATE). wait_done() waits for the last motion or landing command.
     """
 
@@ -220,8 +220,6 @@ class FlightController:
         # the PX4 precland switch was tried)
         self._op: Optional[Tuple[str, Union[Setpoint, FlightMode, None]]] = None
         self._custom_mode: Optional[int] = None
-        # set_mode(EXTERNAL) confirmed since the last disarm
-        self._external_set = False
         self._mission_starts_with_takeoff = False
         self._configured = False
         self._params = {}
@@ -333,7 +331,6 @@ class FlightController:
         armed = bool(msg.base_mode & 128)  # MAV_MODE_FLAG_SAFETY_ARMED
         if self._armed and not armed:
             # PX4 shows OFFBOARD again after a disarm
-            self._external_set = False
             self._setpoints.stop()
         self._armed = armed
         try:
@@ -547,6 +544,10 @@ class FlightController:
         with self._cond:
             self._check_external_entry_locked()
         self._check_config()
+        self._enter_external()
+
+    def _enter_external(self) -> None:
+        """set_mode(EXTERNAL) after the config check; ends the operation."""
         px4 = self._link.backend.uses_setpoint_loop
         with self._mode_lock:
             with self._cond:
@@ -562,7 +563,7 @@ class FlightController:
                         self._entering_external = False
                         raise
             try:
-                self._set_mode(mode)
+                self._set_mode(FlightMode.EXTERNAL)
             finally:
                 with self._cond:
                     self._entering_external = False
@@ -570,7 +571,6 @@ class FlightController:
                     if self._mode != FlightMode.EXTERNAL:
                         self._setpoints.stop()
             with self._cond:
-                self._external_set = True
                 self._op = None
 
     def _check_external_entry_locked(self) -> bool:
@@ -671,11 +671,12 @@ class FlightController:
     # -- motion (EXTERNAL only) --
 
     def takeoff(self, alt: float) -> None:
-        """Arms and takes off to `alt` metres above the current position; returns after the takeoff command.
+        """Enters EXTERNAL as set_mode(EXTERNAL), arms and takes off to `alt` metres above the current position;
+        returns after the takeoff command.
 
-        Needs EXTERNAL set by set_mode() since the last disarm and the vehicle disarmed, not in the air.
-        ArduPilot: arm, then NAV_TAKEOFF; a failed NAV_TAKEOFF disarms. PX4: the stream target goes `alt` m
-        above the vehicle before the arm; a failed arm moves it back to the current position.
+        Needs the vehicle disarmed, not in the air. ArduPilot: arm, then NAV_TAKEOFF; a failed NAV_TAKEOFF
+        disarms. PX4: the stream target goes `alt` m above the vehicle before the arm; a failed arm moves it
+        back to the current position.
         """
         alt = finite("alt", alt)
         if alt <= 0.0:
@@ -684,16 +685,13 @@ class FlightController:
         self._check_config()
         px4 = self._link.backend.uses_setpoint_loop
         with self._cond:
-            if self._mode != FlightMode.EXTERNAL:
-                raise FcError("flight mode is {0}, EXTERNAL is required".format(self._mode), FcReason.WRONG_STATE,
-                              "call set_mode(EXTERNAL) first")
-            if not self._external_set:
-                raise FcError("EXTERNAL was not set by set_mode() since the last disarm", FcReason.WRONG_STATE,
-                              "call set_mode(EXTERNAL) first")
-            if self._armed:
-                raise FcError("vehicle is armed", FcReason.WRONG_STATE, "already armed")
-            if self._landed_locked() is False:
-                raise FcError("vehicle is already in the air", FcReason.WRONG_STATE, "already in the air")
+            self._check_takeoff_locked()
+            self._require_pose()
+        # also when already in EXTERNAL: the PX4 stream stops at a disarm while the heartbeat shows OFFBOARD
+        self._enter_external()
+        with self._cond:
+            self._check_external_locked()
+            self._check_takeoff_locked()
             pose = self._require_pose()
             target = Setpoint(pose.north, pose.east, pose.down - alt, pose.yaw)
             if px4:
@@ -742,6 +740,12 @@ class FlightController:
             self._link.request_message(242)  # HOME_POSITION
         except FcError as exc:
             log.warning("HOME_POSITION request after the arm failed: %s", exc)
+
+    def _check_takeoff_locked(self) -> None:
+        if self._armed:
+            raise FcError("vehicle is armed", FcReason.WRONG_STATE, "already armed")
+        if self._landed_locked() is False:
+            raise FcError("vehicle is already in the air", FcReason.WRONG_STATE, "already in the air")
 
     def goto_local(self, north: float, east: float, down: float, yaw: Optional[float] = None) -> None:
         """Position target in local NED (metres); yaw in radians from north, None keeps the current heading."""

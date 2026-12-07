@@ -51,10 +51,9 @@ Fork of [stephendade/Rpanion-server](https://github.com/stephendade/Rpanion-serv
 - Frame buffer protocol for other readers: [docs/vision-buffer.md](docs/vision-buffer.md).
 
 ```python
-from rpanion_drone import Drone, FlightMode
+from rpanion_drone import Drone
 
 with Drone() as d:
-    d.fc.set_mode(FlightMode.EXTERNAL)
     d.fc.takeoff(5)
     d.fc.wait_done()
     d.fc.move(forward=2)

@@ -44,20 +44,73 @@ class CommandRulesTest(FcCase):
     def sent_commands(self, *commands):
         return [m for m in self.ap.messages("COMMAND_LONG") if m.command in commands]
 
-    def test_takeoff_needs_external(self):
-        self.start(mode=LOITER_MODE[mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA])
-        self.give_pose()
-        err = self.reason(lambda: self.fc.takeoff(5))
-        self.assertEqual((err.reason, err.detail), (FcReason.WRONG_STATE, "call set_mode(EXTERNAL) first"))
-        self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
+    def ground(self, autopilot, mode):
+        """Disarmed on the ground in `mode` at (0, 0, -2) with yaw 0.3, EXTERNAL not set."""
+        self.start(autopilot=autopilot, mode=mode)
+        self.ap.attitude = (0.0, 0.0, 0.3)
+        self.ap.position = (0.0, 0.0, -2.0)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.pose is not None))
 
-    def test_takeoff_in_external_set_elsewhere_refused(self):
+    def mode_commands(self):
+        return self.sent_commands(mavlink.MAV_CMD_DO_SET_MODE)
+
+    def assert_mode_then_takeoff(self, autopilot, sent):
+        """`sent`: COMMAND_LONG of one takeoff; the EXTERNAL mode command comes first."""
+        px4 = autopilot == mavlink.MAV_AUTOPILOT_PX4
+        commands = [m.command for m in sent]
+        expected = [mavlink.MAV_CMD_DO_SET_MODE, ARM] + ([] if px4 else [TAKEOFF]) + [mavlink.MAV_CMD_REQUEST_MESSAGE]
+        self.assertEqual(commands, expected)
+        self.assertEqual(int(sent[0].param2), 6 if px4 else 4)
+        self.assertEqual(sent[1].param1, 1)
+
+    def test_takeoff_from_another_mode_enters_external_first(self):
+        # STABILIZE and LOITER on ArduCopter, Hold (AUTO.LOITER) and POSCTL on PX4
+        modes = {mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA: (0, 5), mavlink.MAV_AUTOPILOT_PX4: (4 << 16 | 3 << 24, 3 << 16)}
+        for autopilot in AUTOPILOTS:
+            for mode in modes[autopilot]:
+                with self.subTest(autopilot=autopilot, mode=mode):
+                    self.ground(autopilot, mode)
+                    try:
+                        self.fc.takeoff(5)
+                        self.assert_mode_then_takeoff(autopilot, self.ap.messages("COMMAND_LONG"))
+                        self.assertIs(self.fc.state.armed, True)
+                        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+                        self.assertTrue(self.ap.wait_for(lambda: self.fc.pose.down == -7.0))
+                    finally:
+                        self.fc.close()
+                        self.ap.close()
+
+    def test_takeoff_in_external_set_elsewhere(self):
         for autopilot in self.each():
-            self.start(autopilot=autopilot, mode=EXTERNAL_MODE[autopilot])
-            self.give_pose()
+            self.ground(autopilot, EXTERNAL_MODE[autopilot])
+            self.fc.takeoff(5)
+            self.assert_mode_then_takeoff(autopilot, self.ap.messages("COMMAND_LONG"))
+            self.assertTrue(self.ap.wait_for(lambda: self.fc.pose.down == -7.0))
+
+    def test_takeoff_refused_mode_switch_sends_no_arm(self):
+        for autopilot in self.each():
+            self.ground(autopilot, LOITER_MODE[autopilot])
+            self.ap.results[mavlink.MAV_CMD_DO_SET_MODE] = [mavlink.MAV_RESULT_DENIED]
             err = self.reason(lambda: self.fc.takeoff(5))
-            self.assertEqual((err.reason, err.detail), (FcReason.WRONG_STATE, "call set_mode(EXTERNAL) first"))
-            self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
+            self.assertEqual(err.reason, FcReason.REJECTED)
+            self.assertEqual([m.command for m in self.ap.messages("COMMAND_LONG")], [mavlink.MAV_CMD_DO_SET_MODE])
+            self.assertIs(self.fc.state.armed, False)
+            self.assertFalse(self.fc._setpoints.running)
+
+    def test_takeoff_mode_changed_after_the_switch_sends_no_arm(self):
+        for autopilot in self.each():
+            self.ground(autopilot, LOITER_MODE[autopilot])
+            enter = self.fc._enter_external
+
+            def enter_then_operator_loiter():
+                enter()
+                self.ap.set_mode_now(LOITER_MODE[autopilot])
+                self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
+            self.fc._enter_external = enter_then_operator_loiter
+            err = self.reason(lambda: self.fc.takeoff(5))
+            self.assertEqual(err.reason, FcReason.WRONG_STATE)
+            self.assertEqual(self.sent_commands(ARM, TAKEOFF), [])
+            self.assertFalse(self.fc._setpoints.running)
 
     def test_takeoff_altitude_above_zero(self):
         self.ground_external(mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
@@ -71,9 +124,8 @@ class CommandRulesTest(FcCase):
         before = len(self.ap.messages("COMMAND_LONG"))
         self.fc.takeoff(5)
         sent = self.ap.messages("COMMAND_LONG")[before:]
-        self.assertEqual([m.command for m in sent],
-                         [ARM, TAKEOFF, mavlink.MAV_CMD_REQUEST_MESSAGE])
-        self.assertEqual((sent[0].param1, sent[1].param7, sent[2].param1), (1, 5, 242))
+        self.assert_mode_then_takeoff(mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, sent)
+        self.assertEqual((sent[2].param7, sent[3].param1), (5, 242))
         kind, target = self.fc._op
         self.assertEqual((kind, target.down), ("point", -7.0))
         self.assertAlmostEqual(target.yaw, 0.3, places=5)
@@ -125,28 +177,32 @@ class CommandRulesTest(FcCase):
         self.assertEqual(len(self.sent_commands(TAKEOFF)), 1)
 
     def test_takeoff_without_pose_sends_nothing(self):
-        self.start(mode=LOITER_MODE[mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA])
-        self.fc.set_mode(FlightMode.EXTERNAL)
-        err = self.reason(lambda: self.fc.takeoff(5))
-        self.assertEqual(err.reason, FcReason.NO_TELEMETRY)
-        self.assertEqual(self.sent_commands(ARM, TAKEOFF), [])
+        for autopilot in self.each():
+            self.start(autopilot=autopilot, mode=LOITER_MODE[autopilot])
+            err = self.reason(lambda: self.fc.takeoff(5))
+            self.assertEqual(err.reason, FcReason.NO_TELEMETRY)
+            self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
     def test_takeoff_when_armed_refused(self):
         for autopilot in self.each():
             self.ground_external(autopilot)
             self.arm_fake()
+            modes = len(self.mode_commands())
             err = self.reason(lambda: self.fc.takeoff(5))
             self.assertEqual(err.reason, FcReason.WRONG_STATE)
             self.assertEqual(self.sent_commands(ARM, TAKEOFF), [])
+            self.assertEqual(len(self.mode_commands()), modes)
 
     def test_takeoff_in_the_air_refused(self):
         for autopilot in self.each():
             self.ground_external(autopilot)
             self.ap.landed_state = mavlink.MAV_LANDED_STATE_IN_AIR
             self.assertTrue(self.ap.wait_for(lambda: self.fc.state.landed is False))
+            modes = len(self.mode_commands())
             err = self.reason(lambda: self.fc.takeoff(5))
             self.assertEqual((err.reason, err.detail), (FcReason.WRONG_STATE, "already in the air"))
             self.assertEqual(self.sent_commands(ARM, TAKEOFF), [])
+            self.assertEqual(len(self.mode_commands()), modes)
 
     def test_takeoff_with_unknown_landed_state(self):
         for autopilot in self.each():
@@ -156,21 +212,20 @@ class CommandRulesTest(FcCase):
             self.assertIs(self.fc.state.armed, True)
             self.assertTrue(self.ap.wait_for(lambda: self.fc.pose.down == -5.0))
 
-    def test_takeoff_needs_set_mode_after_disarm_ardupilot(self):
+    def test_second_takeoff_after_disarm_ardupilot(self):
         self.ground_external(mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
         self.fc.takeoff(5)
         self.assertTrue(self.ap.wait_for(lambda: self.fc.pose.down == -7.0))
+        self.fc.land()
         self.ap.position = (0.0, 0.0, -2.0)
         self.ap.armed = False
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed is False))
-        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
-        arms = len(self.sent_commands(ARM))
-        err = self.reason(lambda: self.fc.takeoff(5))
-        self.assertEqual((err.reason, err.detail), (FcReason.WRONG_STATE, "call set_mode(EXTERNAL) first"))
-        self.assertEqual(len(self.sent_commands(ARM)), arms)
-        self.fc.set_mode(FlightMode.EXTERNAL)
+        self.assertEqual(self.fc.state.mode, FlightMode.LAND)
+        before = len(self.ap.messages("COMMAND_LONG"))
         self.fc.takeoff(5)
+        self.assert_mode_then_takeoff(mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, self.ap.messages("COMMAND_LONG")[before:])
         self.assertIs(self.fc.state.armed, True)
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
 
     def test_start_mission_needs_armed(self):
         for autopilot in self.each():

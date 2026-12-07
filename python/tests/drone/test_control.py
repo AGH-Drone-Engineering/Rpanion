@@ -114,8 +114,7 @@ class MotionTest(FcCase):
 
     def test_motion_needs_external(self):
         self.start(mode=LOITER)
-        for call in (lambda: self.fc.move(1, 0, 0), lambda: self.fc.goto_local(1, 1, -1, 0.0),
-                     lambda: self.fc.takeoff(3)):
+        for call in (lambda: self.fc.move(1, 0, 0), lambda: self.fc.goto_local(1, 1, -1, 0.0)):
             with self.assertRaisesRegex(FcError, "EXTERNAL is required"):
                 call()
         self.assertEqual(self.ap.messages("SET_POSITION_TARGET_LOCAL_NED"), [])
