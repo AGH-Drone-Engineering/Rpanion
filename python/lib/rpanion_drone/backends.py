@@ -12,7 +12,7 @@ MAV_AUTOPILOT_PX4 = 12
 
 _CUSTOM_MODE_ENABLED = 1  # MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
 
-# (name, op, value, optional); op is "==", ">=" or ">"
+# (name, op, value, optional); op is "==", ">=", ">" or "<="
 RequiredParam = Tuple[str, str, float, bool]
 
 
@@ -120,10 +120,12 @@ class PX4Backend(Backend):
     uses_setpoint_loop = True
     landing_target_px4 = True
     mission_end_loiter = True
-    # VTE_EN=1: the vision target estimator publishes its own landing_target_pose
+    # VTE_EN=1: the vision target estimator publishes its own landing_target_pose. NAV_ACC_RAD: waypoint
+    # acceptance radius, 10 m by default; ArduCopter WPNAV_RADIUS is 2 m
     required_params = (("COM_OBL_RC_ACT", "==", 5, False), ("RTL_PLD_MD", "==", 0, False),
                        ("PLD_SRCH_TOUT", "==", 0, False), ("RTL_LAND_DELAY", ">=", 0, False),
-                       ("COM_DISARM_LAND", ">", 0, False), ("VTE_EN", "==", 0, True))
+                       ("COM_DISARM_LAND", ">", 0, False), ("NAV_ACC_RAD", "<=", 2, False),
+                       ("VTE_EN", "==", 0, True))
     # AUTO.PRECLAND decodes as LAND; precland takes a target only if one arrives as the mode starts
     precland_custom_mode = 4 << 16 | 9 << 24
     precland_params = (_CUSTOM_MODE_ENABLED, 4, 9)

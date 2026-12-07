@@ -64,6 +64,7 @@ class FakeAutopilot:
             for name, value in (("COM_OBL_RC_ACT", 5), ("RTL_PLD_MD", 0), ("PLD_SRCH_TOUT", 0),
                                 ("RTL_LAND_DELAY", 0), ("COM_DISARM_LAND", 2)):
                 self.params[name] = (value, mavlink.MAV_PARAM_TYPE_INT32)
+            self.params["NAV_ACC_RAD"] = (2.0, mavlink.MAV_PARAM_TYPE_REAL32)
         else:
             for name, value in (("PLND_ENABLED", 1), ("PLND_TYPE", 1), ("RTL_ALT_FINAL", 0)):
                 self.params[name] = (value, mavlink.MAV_PARAM_TYPE_INT8)

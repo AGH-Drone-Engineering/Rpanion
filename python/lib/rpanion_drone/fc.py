@@ -62,7 +62,7 @@ AUX_PRECISION_LOITER = 39
 AUX_SWITCH_LOW, AUX_SWITCH_HIGH = 0, 2
 # WGS84 equatorial radius
 EARTH_RADIUS_M = 6378137.0
-_PARAM_OPS = {"==": operator.eq, ">=": operator.ge, ">": operator.gt}
+_PARAM_OPS = {"==": operator.eq, ">=": operator.ge, ">": operator.gt, "<=": operator.le}
 
 
 # ---- time and interpolation ----

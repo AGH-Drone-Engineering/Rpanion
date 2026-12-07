@@ -198,12 +198,13 @@ The facade reads these parameters and never sets them. The check runs at the fir
 
 | ArduPilot | PX4 |
 |---|---|
-| `PLND_ENABLED = 1`, `PLND_TYPE = 1`, `RTL_ALT_FINAL = 0` | `COM_OBL_RC_ACT = 5`, `RTL_PLD_MD = 0`, `PLD_SRCH_TOUT = 0`, `RTL_LAND_DELAY ≥ 0`, `COM_DISARM_LAND > 0`, `VTE_EN = 0` when the parameter exists |
+| `PLND_ENABLED = 1`, `PLND_TYPE = 1`, `RTL_ALT_FINAL = 0` | `COM_OBL_RC_ACT = 5`, `RTL_PLD_MD = 0`, `PLD_SRCH_TOUT = 0`, `RTL_LAND_DELAY ≥ 0`, `COM_DISARM_LAND > 0`, `NAV_ACC_RAD ≤ 2`, `VTE_EN = 0` when the parameter exists |
 
 A wrong value raises `FcError(NOT_CONFIGURED)` with all wrong parameters in `detail`. A passed check is kept; a failed read repeats the check at the next call.
 
 - `COM_OBL_RC_ACT = 5` makes PX4 hold when the script dies in OFFBOARD, with no RC connected.
 - `RTL_PLD_MD = 0` makes PX4 RTL land vertically until the facade switches to AUTO.PRECLAND. `PLD_SRCH_TOUT = 0` makes AUTO.PRECLAND land on the target when one is sent and vertically when none is.
+- `NAV_ACC_RAD ≤ 2` makes PX4 accept a waypoint within 2 m, as ArduCopter does with the default `WPNAV_RADIUS`. The PX4 default is 10 m.
 - `VTE_EN` exists on PX4 builds with `vision_target_estimator`, for example the PX4 SITL build. With `VTE_EN = 1` that module publishes its own target position and in SITL the drone landed 1.2 to 10.6 m from the target. Default PX4 builds for flight controller boards do not include it; PX4 answers the read with `PARAM_ERROR` and the facade goes on.
 
 ### Target lost during precision landing

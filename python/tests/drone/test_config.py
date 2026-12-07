@@ -13,6 +13,7 @@ PX4 = mavlink.MAV_AUTOPILOT_PX4
 LOITER_MODE = {ARDU: 5, PX4: 4 << 16 | 3 << 24}
 INT32 = mavlink.MAV_PARAM_TYPE_INT32
 INT8 = mavlink.MAV_PARAM_TYPE_INT8
+REAL32 = mavlink.MAV_PARAM_TYPE_REAL32
 ARDU_PARAMS = ["PLND_ENABLED", "PLND_TYPE", "RTL_ALT_FINAL"]
 
 
@@ -61,6 +62,19 @@ class ConfigTest(FcCase):
         self.begin(PX4)
         self.ap.params["RTL_LAND_DELAY"] = (5, INT32)
         self.trigger()
+
+    def test_px4_acceptance_radius(self):
+        # PX4 accepts a waypoint within NAV_ACC_RAD, 10 m by default; ArduCopter WPNAV_RADIUS is 2 m
+        self.begin(PX4)
+        self.ap.params["NAV_ACC_RAD"] = (10.0, REAL32)
+        with self.assertRaises(FcError) as cm:
+            self.trigger()
+        self.assertEqual(cm.exception.reason, FcReason.NOT_CONFIGURED)
+        self.assertIn("NAV_ACC_RAD=10, needs NAV_ACC_RAD <= 2", str(cm.exception))
+        self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
+        self.ap.params["NAV_ACC_RAD"] = (2.0, REAL32)
+        self.trigger()
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
 
     def test_missing_optional_param_passes(self):
         self.begin(PX4)
