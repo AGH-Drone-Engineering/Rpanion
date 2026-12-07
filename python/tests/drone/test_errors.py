@@ -41,7 +41,7 @@ class ErrorReasonTest(FcCase):
 
     def test_command_and_mode_reasons(self):
         self.start(mode=LOITER)
-        self.assertEqual(self.reason(lambda: self.fc.goto_local(1, 1, -1, 0.0)), FcReason.WRONG_STATE)
+        self.assertEqual(self.reason(lambda: self.fc.goto_from_home(1, 1, 1, 0.0)), FcReason.WRONG_STATE)
         self.ap.results[mavlink.MAV_CMD_COMPONENT_ARM_DISARM] = [mavlink.MAV_RESULT_DENIED]
         self.assertEqual(self.reason(self.fc.disarm), FcReason.REJECTED)
         self.ap.results[mavlink.MAV_CMD_COMPONENT_ARM_DISARM] = [DROP] * 4
@@ -62,7 +62,7 @@ class ErrorReasonTest(FcCase):
         self.start()
         self.ap.armed = True
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
-        self.assertEqual(self.reason(lambda: self.fc.goto_local(1, 1, -1)), FcReason.NO_TELEMETRY)
+        self.assertEqual(self.reason(lambda: self.fc._goto_local(1, 1, -1)), FcReason.NO_TELEMETRY)
 
     def test_unordered_disarm_is_only_state(self):
         self.start(mode=LOITER)
@@ -73,7 +73,7 @@ class ErrorReasonTest(FcCase):
         self.fc.set_mode(FlightMode.EXTERNAL)
         self.ap.armed = False
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed is False))
-        self.assertEqual(self.reason(lambda: self.fc.goto_local(1, 1, -1, 0.0)), FcReason.WRONG_STATE)
+        self.assertEqual(self.reason(lambda: self.fc.goto_from_home(1, 1, 1, 0.0)), FcReason.WRONG_STATE)
 
     def test_rejected_carries_the_last_statustext(self):
         self.start()
@@ -151,8 +151,8 @@ class InputTest(FcCase):
             self.begin(autopilot)
             self.fc.set_mode(FlightMode.EXTERNAL)
             self.assert_value_errors([
-                lambda v: self.fc.goto_local(v, 0.0, -5.0, 0.0), lambda v: self.fc.goto_local(0.0, v, -5.0, 0.0),
-                lambda v: self.fc.goto_local(0.0, 0.0, v, 0.0), lambda v: self.fc.goto_local(0.0, 0.0, -5.0, v),
+                lambda v: self.fc.goto_from_home(v, 0.0, 5.0, 0.0), lambda v: self.fc.goto_from_home(0.0, v, 5.0, 0.0),
+                lambda v: self.fc.goto_from_home(0.0, 0.0, v, 0.0), lambda v: self.fc.goto_from_home(0.0, 0.0, 5.0, v),
                 lambda v: self.fc.move(forward=v), lambda v: self.fc.move(right=v), lambda v: self.fc.move(up=v),
                 lambda v: self.fc.move(yaw=v), lambda v: self.fc.takeoff(v)])
 

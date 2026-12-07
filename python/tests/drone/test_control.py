@@ -90,7 +90,7 @@ class ModeTest(FcCase):
         self.ap.set_mode_now(LOITER)
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
         with self.assertRaises(FcError) as cm:
-            self.fc.goto_local(0, 0, -5)
+            self.fc.goto_from_home(0, 0, 5)
         self.assertEqual(cm.exception.reason, FcReason.WRONG_STATE)
 
     def test_disarm(self):
@@ -114,7 +114,7 @@ class MotionTest(FcCase):
 
     def test_motion_needs_external(self):
         self.start(mode=LOITER)
-        for call in (lambda: self.fc.move(1, 0, 0), lambda: self.fc.goto_local(1, 1, -1, 0.0)):
+        for call in (lambda: self.fc.move(1, 0, 0), lambda: self.fc.goto_from_home(1, 1, 1, 0.0)):
             with self.assertRaisesRegex(FcError, "EXTERNAL is required"):
                 call()
         self.assertEqual(self.ap.messages("SET_POSITION_TARGET_LOCAL_NED"), [])
@@ -187,26 +187,26 @@ class MotionTest(FcCase):
         self.assertEqual((sp.x, sp.y, sp.z), (0.0, 0.0, -2.0))
         self.assertEqual(sp.yaw, 0.0)
 
-    def test_goto_local(self):
+    def test_local_target(self):
         self.start()
-        self.fc.goto_local(10.0, -5.0, -20.0, yaw=math.pi / 2)
+        self.fc._goto_local(10.0, -5.0, -20.0, yaw=math.pi / 2)
         sp = self.setpoints()[-1]
         self.assertEqual(sp.coordinate_frame, mavlink.MAV_FRAME_LOCAL_NED)
         self.assertEqual((sp.x, sp.y, sp.z), (10.0, -5.0, -20.0))
         self.assertAlmostEqual(sp.yaw, math.pi / 2, places=6)
         self.assertEqual(sp.type_mask, TYPE_MASK_POSITION_YAW)
 
-    def test_goto_local_without_yaw_keeps_the_heading(self):
+    def test_local_target_without_yaw_keeps_the_heading(self):
         self.start()
         self.ap.send_attitude(0.0, 0.0, 0.7)
         self.assertTrue(self.ap.wait_for(lambda: self.fc._attitudes.last() is not None))
-        self.fc.goto_local(1, 2, -3)
+        self.fc._goto_local(1, 2, -3)
         self.assertAlmostEqual(self.setpoints()[-1].yaw, 0.7, places=6)
 
-    def test_goto_local_without_yaw_and_attitude(self):
+    def test_local_target_without_yaw_and_attitude(self):
         self.start()
         with self.assertRaisesRegex(FcError, "pass yaw"):
-            self.fc.goto_local(1, 2, -3)
+            self.fc._goto_local(1, 2, -3)
 
 
 ARDU, PX4 = mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, mavlink.MAV_AUTOPILOT_PX4
@@ -215,7 +215,7 @@ ON_GROUND, IN_AIR = mavlink.MAV_LANDED_STATE_ON_GROUND, mavlink.MAV_LANDED_STATE
 
 
 class GroundMotionTest(FcCase):
-    """goto_local and move need an armed vehicle in the air on both autopilots."""
+    """goto_from_home and move need an armed vehicle in the air on both autopilots."""
 
     def each(self):
         for autopilot in (ARDU, PX4):
@@ -239,7 +239,8 @@ class GroundMotionTest(FcCase):
         return [(sp.x, sp.y, sp.z) for sp in self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")]
 
     def assert_rejected(self, detail):
-        for call in (lambda: self.fc.goto_local(5.0, 5.0, -10.0, 0.0), lambda: self.fc.goto_local(5.0, 5.0, -10.0),
+        for call in (lambda: self.fc.goto_from_home(5.0, 5.0, 10.0, 0.0),
+                     lambda: self.fc.goto_from_home(5.0, 5.0, 10.0),
                      lambda: self.fc.move(forward=2.0), lambda: self.fc.move(up=3.0)):
             with self.assertRaises(FcError) as cm:
                 call()
@@ -267,7 +268,7 @@ class GroundMotionTest(FcCase):
             self.assert_target_unchanged(autopilot)
             self.ap.landed_state = IN_AIR
             self.assertTrue(self.ap.wait_for(lambda: self.fc.state.landed is False))
-            self.fc.goto_local(5.0, 5.0, -10.0, 0.0)
+            self.fc._goto_local(5.0, 5.0, -10.0, 0.0)
             self.assertTrue(self.ap.wait_for(lambda: self.setpoints()[-1:] == [(5.0, 5.0, -10.0)]))
 
     def test_set_mode_external_armed_on_the_ground_refused(self):
@@ -292,6 +293,59 @@ class GroundMotionTest(FcCase):
             self.external(autopilot, armed=True)
             self.fc.move(forward=2.0)
             self.assertTrue(self.ap.wait_for(lambda: self.setpoints()[-1:] == [(3.0, 2.0, -3.0)]))
+
+
+class GotoFromHomeTest(FcCase):
+    def each(self):
+        for autopilot in (ARDU, PX4):
+            with self.subTest(autopilot=autopilot):
+                yield autopilot
+                self.fc.close()
+                self.ap.close()
+
+    def in_air(self, autopilot, home):
+        self.start(autopilot=autopilot, mode={ARDU: GUIDED, PX4: 6 << 16}[autopilot])
+        self.ap.home = home
+        self.ap.position = (1.0, 2.0, -3.0)
+        self.ap.landed_state = IN_AIR
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.landed is False
+                                         and self.fc.pose is not None))
+
+    def last_target(self, target):
+        def match():
+            sp = self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")[-1:]
+            return bool(sp) and all(abs(a - b) < 1e-4 for a, b in zip((sp[0].x, sp[0].y, sp[0].z, sp[0].yaw), target))
+        self.assertTrue(self.ap.wait_for(match, 1.0), self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")[-1:])
+
+    def test_offset_from_home(self):
+        for autopilot in self.each():
+            self.in_air(autopilot, (2.0, -3.0, 1.5))
+            self.fc.goto_from_home(10.0, 5.0, 7.0, yaw=0.4)
+            self.last_target((12.0, 2.0, -5.5, 0.4))
+            self.assertEqual(self.fc._op[0], "point")
+
+    def test_home_read_at_every_call(self):
+        # HOME_POSITION moves after an EKF origin reset
+        self.in_air(ARDU, (0.0, 0.0, 0.0))
+        self.fc.goto_from_home(1.0, 1.0, 5.0, yaw=0.0)
+        self.last_target((1.0, 1.0, -5.0, 0.0))
+        self.ap.send_home(-4.0, 6.0, -2.0)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc._home == (-4.0, 6.0, -2.0)))
+        self.fc.goto_from_home(1.0, 1.0, 5.0, yaw=0.0)
+        self.last_target((-3.0, 7.0, -7.0, 0.0))
+
+    def test_without_home(self):
+        for autopilot in self.each():
+            self.in_air(autopilot, None)
+            before = {(sp.x, sp.y, sp.z) for sp in self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")}
+            with mock.patch.object(fc_module, "HOME_WAIT_S", 0.3):
+                with self.assertRaises(FcError) as cm:
+                    self.fc.goto_from_home(1.0, 1.0, 5.0, yaw=0.0)
+            self.assertEqual(cm.exception.reason, FcReason.NO_TELEMETRY)
+            time.sleep(0.3)
+            self.assertEqual({(sp.x, sp.y, sp.z) for sp in self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")}, before)
+            self.assertIsNone(self.fc._op)
 
 
 if __name__ == "__main__":

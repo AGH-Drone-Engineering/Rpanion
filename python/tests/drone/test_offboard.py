@@ -122,9 +122,9 @@ class OffboardTest(OffboardCase):
 
     def test_goto_and_move_replace_the_target(self):
         self.external(1.0, 2.0, -3.0, math.pi / 2)
-        self.fc.goto_local(10.0, -5.0, -20.0, yaw=0.3)
+        self.fc._goto_local(10.0, -5.0, -20.0, yaw=0.3)
         self.target(10.0, -5.0, -20.0, 0.3)
-        self.fc.goto_local(7.0, 8.0, -9.0)
+        self.fc._goto_local(7.0, 8.0, -9.0)
         self.target(7.0, 8.0, -9.0, math.pi / 2)
         # relative to the pose, not to the previous target
         self.fc.move(forward=2.0, right=1.0, up=1.0, yaw=0.5)
@@ -149,7 +149,7 @@ class OffboardTest(OffboardCase):
 
     def test_set_mode_external_in_the_air_replaces_the_target(self):
         self.external()
-        self.fc.goto_local(5.0, 5.0, -5.0, 0.0)
+        self.fc._goto_local(5.0, 5.0, -5.0, 0.0)
         self.target(5.0, 5.0, -5.0, 0.0)
         self.pose(9.0, 9.0, -9.0, 0.0)
         self.fc.set_mode(FlightMode.EXTERNAL)
@@ -303,7 +303,7 @@ class OffboardTest(OffboardCase):
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.pose(1.0, 2.0, -3.0)
         self.fc.set_mode(FlightMode.EXTERNAL)
-        self.fc.goto_local(4.0, 5.0, -6.0, 0.0)
+        self.fc._goto_local(4.0, 5.0, -6.0, 0.0)
         stop.set()
         time.sleep(fc_module.TELEMETRY_MAX_AGE_S + 0.5)
         sent = len(self.setpoints())
@@ -316,7 +316,7 @@ class OffboardTest(OffboardCase):
         self.px4(mode=OFFBOARD)
         self.ap.armed = True
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
-        self.fc.goto_local(1.0, 1.0, -1.0, 0.0)
+        self.fc._goto_local(1.0, 1.0, -1.0, 0.0)
         self.target(1.0, 1.0, -1.0, 0.0)
         self.ap.set_mode_now(LOITER)
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
@@ -328,7 +328,7 @@ class OffboardTest(OffboardCase):
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.give_pose()
         self.fc.set_mode(FlightMode.EXTERNAL)
-        self.fc.goto_local(1.0, 2.0, -3.0, 0.0)
+        self.fc._goto_local(1.0, 2.0, -3.0, 0.0)
         time.sleep(0.5)
         self.assertEqual(len(self.setpoints()), 1)
         self.assertEqual(loop_threads(), [])

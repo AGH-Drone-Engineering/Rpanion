@@ -17,7 +17,7 @@ with Drone() as d:
 ## Before you start
 
 - **Running:** `python3 script.py` in any directory on the drone.
-- **Units:** metres and radians. Local frame NED, north-east-down, from the EKF origin; yaw clockwise from north. `goto` and missions: degrees and metres above home.
+- **Units:** metres and radians. Local frame NED, north-east-down, from the EKF origin; yaw clockwise from north. `goto` and missions: degrees and metres above home. `goto_from_home`: metres north and east of home and metres above home.
 - **One `d.fc` per drone:** the first process that uses `d.fc` holds the lock; another one gets `FcError` with its PID. `d.camera` has no limit.
 - **Autopilot parameters** are set by the user; the facade never sets them. It reads the parameters listed under [Required parameters](#required-parameters). It requests `HOME_POSITION` with `MAV_CMD_REQUEST_MESSAGE` after the arm and when it needs it. It changes one stream rate: on ArduPilot it requests `EXTENDED_SYS_STATE` every 200 ms with `MAV_CMD_SET_MESSAGE_INTERVAL`. Stream rate parameters: ArduPilot `MAVn_*` from 4.7 with USB as `MAV1`, `SRn_*` up to 4.6 with USB as `SR0`; PX4 `MAV_n_*`.
 
@@ -28,7 +28,7 @@ with Drone() as d:
   | `EXT_STAT` | `SYS_STATUS`, `MISSION_CURRENT` | battery, `mission_progress`, `wait_done` after `start_mission` |
   | `EXTRA3` | `DISTANCE_SENSOR` | rangefinder |
   | none; ArduPilot: requested by the facade | `EXTENDED_SYS_STATE` | `state.landed` |
-  | none | `HOME_POSITION` | `goto`, requested by the facade |
+  | none | `HOME_POSITION` | `goto`, `goto_from_home`, requested by the facade |
   | none | `STATUSTEXT` | `FcError.detail` |
 
   10 Hz is enough. ArduPilot 4.7 skips `SRn_*` lines in a parameter file without a warning; a firmware update converts stored values. Mission Planner or QGroundControl connected through the router override the rates while connected. PX4 sends `EXTENDED_SYS_STATE` by default in every MAVLink mode except Iridium. ArduCopter 4.6 sends it in no stream. The facade asks ArduPilot for it every 200 ms on its link, once per connection and again after an autopilot reboot; without the message `state.landed` is `None`. `STATUSTEXT` is sent by the autopilot without a rate setting. PX4 sends it on a link only while a GCS heartbeat arrives on that link, for example from QGroundControl through the router.
@@ -72,7 +72,7 @@ Rejection by the autopilot: `FcError(REJECTED)` with `detail`, see [Errors](#err
 | `set_mode(LOITER)` | heartbeat shows the mode | none | LOITER | AUTO.LOITER |
 | `takeoff(alt)` | after the arm and the takeoff command | disarmed, not in the air | GUIDED, arm, then `MAV_CMD_NAV_TAKEOFF` to `alt` | setpoint stream at the current position, OFFBOARD, stream target `alt` above the current position, then arm; PX4 climbs to the target |
 | `goto(lat, lon, alt, yaw=None)` | after sending | `EXTERNAL`, armed, not on the ground | target converted to local NED from `gps` and `pose`; `alt` above home | as ArduCopter |
-| `goto_local(north, east, down, yaw=None)` | after sending | as `goto` | `SET_POSITION_TARGET_LOCAL_NED` | new stream target |
+| `goto_from_home(north, east, alt, yaw=None)` | after sending | as `goto` | target `north`, `east` metres from home and `alt` metres above home, converted to local NED with `HOME_POSITION` | as ArduCopter |
 | `move(forward=0, right=0, up=0, yaw=None)` | after sending | as `goto` | target from the current `pose` | as ArduCopter |
 | `land()` | heartbeat shows the mode | armed | LAND | AUTO.LAND |
 | `rtl()` | heartbeat shows the mode | armed | RTL | AUTO.RTL |
@@ -87,17 +87,18 @@ Rejection by the autopilot: `FcError(REJECTED)` with `detail`, see [Errors](#err
 - `takeoff` first sets `EXTERNAL` the way `set_mode(EXTERNAL)` does, also when the mode already is `EXTERNAL`. A refused or unconfirmed mode command raises and the facade does not arm. A mode change between the switch and the arm raises `WRONG_STATE`.
 - On ArduPilot a `MAV_CMD_NAV_TAKEOFF` that is rejected or times out makes the facade disarm.
 - On PX4 a failed arm moves the stream target back to the current position.
-- Yaw is always sent, so the drone does not turn towards the target. `yaw` of `goto` and `goto_local` is absolute, `None` keeps the heading. `yaw` of `move` is relative, positive clockwise, `None` makes no turn.
+- `goto_from_home` takes home from `HOME_POSITION` at every call, so a new home after an EKF origin reset is used. Home is the point of the last arm. Without `HOME_POSITION` within 2 s it raises `FcError(NO_TELEMETRY)` and sends nothing.
+- Yaw is always sent, so the drone does not turn towards the target. `yaw` of `goto` and `goto_from_home` is absolute, `None` keeps the heading. `yaw` of `move` is relative, positive clockwise, `None` makes no turn.
 - `move` is computed from the pose at the call.
 
 ### wait_done
 
-The facade keeps the current operation. `takeoff`, `goto`, `goto_local`, `move`, `hover_above_pixel`, `land`, `rtl` and `start_mission` set it. `set_mode`, `disarm` and the end or failure of a wait clear it.
+The facade keeps the current operation. `takeoff`, `goto`, `goto_from_home`, `move`, `hover_above_pixel`, `land`, `rtl` and `start_mission` set it. `set_mode`, `disarm` and the end or failure of a wait clear it.
 
 | Last call | `wait_done` returns | Allowed state during the wait |
 |---|---|---|
 | `takeoff(alt)` | the drone is closer than `radius` to the take-off point at height `alt` | armed, `EXTERNAL` |
-| `goto`, `goto_local`, `move`, `hover_above_pixel` | the drone is closer than `radius` to the target, distance in 3D | armed, `EXTERNAL` |
+| `goto`, `goto_from_home`, `move`, `hover_above_pixel` | the drone is closer than `radius` to the target, distance in 3D | armed, `EXTERNAL` |
 | `land`, `rtl` | the drone disarmed; `radius` is ignored | mode LAND or RTL while armed |
 | `start_mission()` | the autopilot reports the mission complete in `MISSION_CURRENT`, or the drone disarmed; `radius` is ignored | mode AUTO, RTL or LAND while armed |
 | none | at once | none |
@@ -163,7 +164,7 @@ while d.fc.state.armed:
 
 ### Required parameters
 
-The facade reads these parameters and never sets them. The check runs at the first call of `takeoff`, `set_mode(EXTERNAL)`, `goto`, `goto_local`, `move`, `hover_above_pixel` and `start_mission`. It never runs for `disarm`, `land`, `rtl`, `set_mode(LOITER)`, `landing_target_pixel` and `wait_*`, so those work on a drone that the script finds in the air.
+The facade reads these parameters and never sets them. The check runs at the first call of `takeoff`, `set_mode(EXTERNAL)`, `goto`, `goto_from_home`, `move`, `hover_above_pixel` and `start_mission`. It never runs for `disarm`, `land`, `rtl`, `set_mode(LOITER)`, `landing_target_pixel` and `wait_*`, so those work on a drone that the script finds in the air.
 
 | ArduPilot | PX4 |
 |---|---|

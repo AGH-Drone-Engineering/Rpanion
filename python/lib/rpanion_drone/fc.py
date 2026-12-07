@@ -189,8 +189,8 @@ class History:
 class FlightController:
     """Autopilot state, pose history and commands.
 
-    takeoff() enters EXTERNAL and arms. goto, goto_local and move need EXTERNAL and the vehicle armed and in
-    the air. A call that finds or sees another mode or arm state than it needs raises FcError(WRONG_STATE).
+    takeoff() enters EXTERNAL and arms. goto, goto_from_home and move need EXTERNAL and the vehicle armed and
+    in the air. A call that finds or sees another mode or arm state than it needs raises FcError(WRONG_STATE).
     wait_done() waits for the last motion, landing or start_mission() command.
     """
 
@@ -755,7 +755,7 @@ class FlightController:
         if self._landed_locked() is False:
             raise FcError("vehicle is already in the air", FcReason.WRONG_STATE, "already in the air")
 
-    def goto_local(self, north: float, east: float, down: float, yaw: Optional[float] = None) -> None:
+    def _goto_local(self, north: float, east: float, down: float, yaw: Optional[float] = None) -> None:
         """Position target in local NED (metres); yaw in radians from north, None keeps the current heading."""
         north, east, down = finite("north", north), finite("east", east), finite("down", down)
         yaw = None if yaw is None else finite("yaw", yaw)
@@ -775,8 +775,20 @@ class FlightController:
         with self._cond:
             self._op = ("point", target)
 
+    def goto_from_home(self, north: float, east: float, alt: float, yaw: Optional[float] = None) -> None:
+        """Position target `north`, `east` metres from home and `alt` metres above home; yaw in radians from
+        north, None keeps the current heading.
+
+        NO_TELEMETRY without HOME_POSITION."""
+        north, east, alt = finite("north", north), finite("east", east), finite("alt", alt)
+        yaw = None if yaw is None else finite("yaw", yaw)
+        self._require_airborne()
+        # read at every call: HOME_POSITION moves after an EKF origin reset
+        home_north, home_east, home_down = self._home_ned()
+        self._goto_local(home_north + north, home_east + east, home_down - alt, yaw)
+
     def goto(self, lat: float, lon: float, alt: float, yaw: Optional[float] = None) -> None:
-        """Position target at lat, lon (degrees) and `alt` metres above home; yaw as in goto_local.
+        """Position target at lat, lon (degrees) and `alt` metres above home; yaw as in goto_from_home.
 
         NO_TELEMETRY without a recent GLOBAL_POSITION_INT, a pose or HOME_POSITION."""
         lat, lon, alt = finite("lat", lat), finite("lon", lon), finite("alt", alt)
@@ -790,7 +802,7 @@ class FlightController:
         # offset from the current position, flat earth
         north = pose.north + math.radians(lat - gps.lat) * EARTH_RADIUS_M
         east = pose.east + math.radians(lon - gps.lon) * EARTH_RADIUS_M * math.cos(math.radians(gps.lat))
-        self.goto_local(north, east, home_down - alt, yaw)
+        self._goto_local(north, east, home_down - alt, yaw)
 
     def move(self, forward: float = 0.0, right: float = 0.0, up: float = 0.0,
              yaw: Optional[float] = None) -> None:
@@ -800,7 +812,7 @@ class FlightController:
         self._require_airborne()
         pose = self._require_pose()
         c, s = math.cos(pose.yaw), math.sin(pose.yaw)
-        self.goto_local(pose.north + forward * c - right * s, pose.east + forward * s + right * c,
+        self._goto_local(pose.north + forward * c - right * s, pose.east + forward * s + right * c,
                         pose.down - up, pose.yaw + (0.0 if yaw is None else yaw))
 
     def _hover_above(self, x: float, y: float, above: float, height: Optional[float]) -> None:
@@ -819,7 +831,7 @@ class FlightController:
         with self._cond:
             h, _ = self._height_locked(now, height, allow_altitude=False)
             north, east, down = self._target_point_locked(now, x, y, h)
-        self.goto_local(north, east, down - above)
+        self._goto_local(north, east, down - above)
 
     def _require_airborne(self) -> None:
         self._require_external()

@@ -76,12 +76,12 @@ class HoverAboveTest(WaitCase):
 class WaitDoneTest(WaitCase):
     def test_wait_done_point(self):
         self.in_air()
-        self.fc.goto_local(5.0, 0.0, -5.0, 0.0)
+        self.fc._goto_local(5.0, 0.0, -5.0, 0.0)
         self.ap.after(0.3, setattr, self.ap, "position", (4.8, 0.0, -5.0))
         started = time.monotonic()
         self.fc.wait_done()
         self.assertGreaterEqual(time.monotonic() - started, 0.3)
-        self.fc.goto_local(5.0, 0.0, -5.0, 0.0)
+        self.fc._goto_local(5.0, 0.0, -5.0, 0.0)
         started = time.monotonic()
         self.assertEqual(self.reason(lambda: self.fc.wait_done(timeout=0.3, radius=0.1)), FcReason.TIMEOUT)
         self.assertGreaterEqual(time.monotonic() - started, 0.3)
@@ -110,8 +110,8 @@ class WaitDoneTest(WaitCase):
     def test_wait_done_nothing_pending(self):
         self.in_air()
         for prepare in (lambda: None,
-                        lambda: (self.fc.goto_local(5.0, 0.0, -5.0, 0.0), self.fc.set_mode(FlightMode.LOITER)),
-                        lambda: (self.fc.set_mode(FlightMode.EXTERNAL), self.fc.goto_local(0.0, 0.0, -5.0, 0.0),
+                        lambda: (self.fc._goto_local(5.0, 0.0, -5.0, 0.0), self.fc.set_mode(FlightMode.LOITER)),
+                        lambda: (self.fc.set_mode(FlightMode.EXTERNAL), self.fc._goto_local(0.0, 0.0, -5.0, 0.0),
                                  self.fc.wait_done(timeout=1.0))):
             prepare()
             started = time.monotonic()
@@ -126,7 +126,7 @@ class WaitDoneTest(WaitCase):
 
     def test_wait_done_pilot_changed_mode_before(self):
         self.in_air()
-        self.fc.goto_local(5.0, 0.0, -5.0, 0.0)
+        self.fc._goto_local(5.0, 0.0, -5.0, 0.0)
         self.ap.set_mode_now(LOITER)
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
         started = time.monotonic()
@@ -135,14 +135,14 @@ class WaitDoneTest(WaitCase):
 
     def test_wait_done_pilot_changes_mode_during(self):
         self.in_air()
-        self.fc.goto_local(5.0, 0.0, -5.0, 0.0)
+        self.fc._goto_local(5.0, 0.0, -5.0, 0.0)
         self.ap.after(0.2, self.ap.set_mode_now, LOITER)
         self.assertEqual(self.reason(lambda: self.fc.wait_done(timeout=3.0)), FcReason.WRONG_STATE)
 
     def test_new_target_replaces_the_old_one(self):
         self.in_air()
-        self.fc.goto_local(5.0, 0.0, -5.0, 0.0)
-        self.ap.after(0.1, self.fc.goto_local, 0.0, 9.0, -5.0, 0.0)
+        self.fc._goto_local(5.0, 0.0, -5.0, 0.0)
+        self.ap.after(0.1, self.fc._goto_local, 0.0, 9.0, -5.0, 0.0)
         self.ap.after(0.3, setattr, self.ap, "position", (5.0, 0.0, -5.0))
         self.ap.after(0.5, setattr, self.ap, "position", (0.0, 9.0, -5.0))
         started = time.monotonic()
@@ -262,7 +262,7 @@ class WaitModeTest(WaitCase):
     def test_wait_link_lost(self):
         self.in_air()
         for wait in (lambda: self.fc.wait_mode(FlightMode.LAND),
-                     lambda: (self.fc.goto_local(5.0, 0.0, -5.0, 0.0), self.fc.wait_done())):
+                     lambda: (self.fc._goto_local(5.0, 0.0, -5.0, 0.0), self.fc.wait_done())):
             self.ap.heartbeats = True
             self.assertTrue(self.ap.wait_for(lambda: self.fc.state.connected))
             self.ap.after(0.1, setattr, self.ap, "heartbeats", False)
