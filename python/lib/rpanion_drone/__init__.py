@@ -6,7 +6,7 @@ pymavlink is imported on the first use of d.fc, rpanion_vision on the first use 
 from __future__ import annotations
 
 import threading
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional, Tuple
 
 from .fc import FlightController
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL
@@ -91,6 +91,22 @@ class Drone:
         """
         height = None if height is None else finite("height", height)
         return self.fc._landing_target(*self._pixel_angles(u, v), height=height)
+
+    def track(self, detect: Callable[[], Optional[Tuple[float, float]]], timeout: Optional[float] = None) -> None:
+        """Landing target for each buffer pixel (u, v) detect() returns, at most 20 calls a second, until the
+        land() or rtl() operation ends with the disarm.
+
+        WRONG_STATE at once without land() or rtl() before; during the loop NOT_CONNECTED, WRONG_STATE and
+        TIMEOUT as in wait_done. Errors of detect() and landing_target_pixel end the call.
+        """
+        if not callable(detect):
+            raise ValueError("detect must be callable")
+
+        def step() -> None:
+            pixel = detect()
+            if pixel is not None:
+                self.landing_target_pixel(*pixel)
+        self.fc._track_landing(step, timeout)
 
     def hover_above_pixel(self, u: float, v: float, above: float, height: Optional[float] = None) -> None:
         """EXTERNAL target `above` metres over the point seen at buffer pixel (u, v).

@@ -55,6 +55,8 @@ TELEMETRY_MAX_AGE_S = 1.0
 MIN_NED_DOWN = 0.1
 MIN_ALTITUDE_M = 0.1
 DONE_RADIUS_M = 0.5
+# Drone.track and Drone.hover: at most 20 detector calls a second
+FEED_PERIOD_S = 0.05
 # WGS84 equatorial radius
 EARTH_RADIUS_M = 6378137.0
 _PARAM_OPS = {"==": operator.eq, ">=": operator.ge, ">": operator.gt}
@@ -891,9 +893,7 @@ class FlightController:
         def valid() -> Optional[str]:
             kind = self._op[0]
             if kind == "landing":
-                if self._mode not in (FlightMode.LAND, FlightMode.RTL):
-                    return "flight mode changed to {0} before the disarm".format(self._mode)
-                return None
+                return self._landing_problem_locked()
             if kind == "mission":
                 # PX4 shows RTL for a ReturnToLaunch item
                 if self._mode not in (FlightMode.AUTO, FlightMode.RTL, FlightMode.LAND):
@@ -911,6 +911,47 @@ class FlightController:
             try:
                 self._wait_locked(done, valid, timeout, "operation")
             finally:
+                self._op = None
+
+    def _landing_problem_locked(self) -> Optional[str]:
+        if self._mode not in (FlightMode.LAND, FlightMode.RTL):
+            return "flight mode changed to {0} before the disarm".format(self._mode)
+        return None
+
+    def _repeat(self, step: Callable[[], None], done: Callable[[], bool], valid: Callable[[], Optional[str]],
+                seconds: Optional[float], what: str) -> bool:
+        """Calls step() without self._cond at most every FEED_PERIOD_S; True at done(), False after `seconds`.
+
+        Between the calls it waits as _wait_locked; the operation is not changed."""
+        end = None if seconds is None else time.monotonic_ns() + int(seconds * _NS)
+        next_ns = time.monotonic_ns()
+        while True:
+            until = next_ns if end is None else min(next_ns, end)
+            with self._cond:
+                try:
+                    self._wait_locked(done, valid, max(until - time.monotonic_ns(), 0) / _NS, what)
+                    return True
+                except FcError as exc:
+                    if exc.reason != FcReason.TIMEOUT:
+                        raise
+            if end is not None and time.monotonic_ns() >= end:
+                return False
+            next_ns = time.monotonic_ns() + int(FEED_PERIOD_S * _NS)
+            step()
+
+    def _track_landing(self, step: Callable[[], None], timeout_s: Optional[float]) -> None:
+        """Drone.track: step() until the land()/rtl() operation ends with the disarm; errors as wait_done.
+
+        WRONG_STATE at once without that operation. Clears the operation at the end."""
+        with self._cond:
+            if self._op is None or self._op[0] != "landing":
+                raise FcError("no landing in progress", FcReason.WRONG_STATE, "call land() or rtl() first")
+        try:
+            if not self._repeat(step, lambda: self._armed is False, self._landing_problem_locked, timeout_s,
+                                "landing"):
+                raise FcError("landing not done within {0:.0f} s".format(timeout_s), FcReason.TIMEOUT)
+        finally:
+            with self._cond:
                 self._op = None
 
     def wait_until_mode(self, mode: FlightMode, timeout: Optional[float] = None) -> None:

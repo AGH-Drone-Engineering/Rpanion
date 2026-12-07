@@ -49,6 +49,7 @@ with Drone() as d:
 | `d.camera` → `Camera` | opened on first access |
 | `d.hover_above_pixel(u, v, above, height=None)` | see [Camera calls](#camera-calls) |
 | `d.landing_target_pixel(u, v, height=None)` → `str` | see [Camera calls](#camera-calls) |
+| `d.track(detect, timeout=None)` | see [Camera calls](#camera-calls) |
 | `d.close()` | releases resources; does not change the flight |
 
 ## d.fc: state
@@ -104,6 +105,7 @@ The facade keeps the current operation. `takeoff`, `goto`, `goto_from_home`, `mo
 | none | at once | none |
 
 - `landing_target_pixel` does not change the operation.
+- `d.track` waits for the end of `land()` or `rtl()` the same way and clears the operation when it returns or raises.
 - A new target set during the wait replaces the old one; `wait_done` waits for the new one.
 - A pilot mode change during the wait raises `FcError(WRONG_STATE)`.
 - `timeout` in seconds; `TIMEOUT` when it runs out.
@@ -129,8 +131,9 @@ The stream does not start again by itself. On the ground the drone is disarmed, 
 |---|---|---|
 | `d.hover_above_pixel(u, v, above, height=None)` | after sending | `EXTERNAL` target `above` metres over the point seen at buffer pixel `u, v`. Camera height above the point: `height`, otherwise the downward rangefinder; with neither `FcError(NO_TELEMETRY)`. Barometric altitude is not used. Needs `EXTERNAL`, armed, not on the ground |
 | `d.landing_target_pixel(u, v, height=None)` | the height source `str` | sends one `LANDING_TARGET` to the autopilot. Height: `height` gives `"given"`, the rangefinder `"rangefinder"`, altitude above home `"altitude"`, in that order. PX4: the first target during `land()` or `rtl()` then switches to AUTO.PRECLAND, see [Precision landing](#precision-landing) |
+| `d.track(detect, timeout=None)` | `None` when the drone disarms after `land()` or `rtl()` | calls `detect()` up to 20 times a second. For each `(u, v)` it returns, `track` calls `landing_target_pixel(u, v)`; for `None` it sends nothing. Needs `land()` or `rtl()` as the last operation, otherwise `FcError(WRONG_STATE)` at once. During the loop: `NOT_CONNECTED` after 3 s without a heartbeat, `WRONG_STATE` when the mode leaves LAND and RTL before the disarm, `TIMEOUT` after `timeout` seconds. Errors of `detect` and `landing_target_pixel` end the call, for example `REJECTED` when PX4 refuses AUTO.PRECLAND |
 
-`u, v` is the target centre in buffer image pixels, x right, y down. Both calls raise `CalibrationError` for a missing or unfitting calibration, `CameraError` and `FcError`. `height` is the height of the camera above the target in metres; `height` 0 or less raises `FcError(TARGET_NOT_BELOW)`, as does a line of sight that does not point below the drone.
+`u, v` is the target centre in buffer image pixels, x right, y down. `detect` is the script's detector: a function without arguments that reads the current camera frame and returns `(u, v)` or `None`. The calls raise `CalibrationError` for a missing or unfitting calibration, `CameraError` and `FcError`. `height` is the height of the camera above the target in metres; `height` 0 or less raises `FcError(TARGET_NOT_BELOW)`, as does a line of sight that does not point below the drone.
 
 Rangefinder: a downward `DISTANCE_SENSOR` with the `id` of `Drone(rangefinder_id=...)`. The reading must be younger than 0.5 s and within the sensor range for 0.5 s. Readings of other sensors are skipped, so two downward sensors are not mixed.
 
@@ -148,18 +151,19 @@ Rangefinder: a downward `DISTANCE_SENSOR` with the `id` of `Drone(rangefinder_id
 
 ## Precision landing
 
-Precision landing happens only while the script sends `landing_target_pixel` during `land()` or `rtl()`. A `landing_target_pixel` loop after `land()` or `rtl()` until the disarm works on both autopilots. The `Land` item of a mission uses the target when the script sends one on ArduPilot.
+Precision landing happens only while the script sends `landing_target_pixel` during `land()` or `rtl()`. `d.track` after `land()` or `rtl()` sends the targets until the disarm on both autopilots. The `Land` item of a mission uses the target when the script sends one on ArduPilot.
 
 - ArduPilot has no precision mode: LAND and RTL use the target with `PLND_ENABLED = 1` at any time.
 - PX4 `land()` uses AUTO.LAND and `rtl()` AUTO.RTL, both land vertically without a target. PX4 precision landing uses a target only when one arrives as the landing starts. The first `landing_target_pixel` after `land()` or `rtl()` sends the target and then switches to AUTO.PRECLAND, while the mode is still the one `land()` or `rtl()` set. That call returns when the heartbeat shows AUTO.PRECLAND. The first `landing_target_pixel` during `rtl()` ends the return flight on PX4 wherever the drone is, and the drone lands where it is when the target is lost because `PLD_SRCH_TOUT = 0`; ArduPilot keeps returning and uses the target in the final descent. The first target call raises `REJECTED`, `TIMEOUT`, `NOT_CONNECTED` or `WRONG_STATE` on PX4. A refusal raises `FcError(REJECTED)` once and the drone goes on landing in its mode; later targets are sent without a new switch. Each new `land()` or `rtl()` allows one switch.
 - `state.mode` shows AUTO.PRECLAND as `LAND`, so `wait_done` after `land()` or `rtl()` keeps waiting for the disarm.
 
 ```python
+def detect():
+    frame = d.camera.read(timeout=0.2)
+    return None if frame is None else find_marker(frame)   # (u, v) or None, user code
+
 d.fc.rtl()
-while d.fc.state.armed:
-    hit = detect(d.camera.read(timeout=0.2))   # (u, v) or None, user code
-    if hit:
-        d.landing_target_pixel(*hit)
+d.track(detect)
 ```
 
 ### Required parameters
@@ -280,10 +284,7 @@ with Drone(calibration="cam.yaml") as d:
         fc.wait_done()
 
     fc.rtl()
-    while fc.state.armed:
-        hit = detect(d.camera.read(timeout=0.2))
-        if hit:
-            d.landing_target_pixel(*hit)
+    d.track(lambda: detect(d.camera.read(timeout=0.2)))
 ```
 
 ## d.camera
