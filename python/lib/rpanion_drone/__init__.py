@@ -122,6 +122,8 @@ class Drone:
         if not callable(detect):
             raise ValueError("detect must be callable")
         alt = None if alt is None else finite("alt", alt)
+        if alt is not None and alt <= 0.0:
+            raise ValueError("alt must be above 0, got {0:g}".format(alt))
 
         def angles():
             pixel = detect()

@@ -37,7 +37,7 @@ with Drone() as d:
 - **Script dies in `EXTERNAL`:**
   - ArduPilot: the facade does nothing. The drone flies to the last target and hovers in GUIDED until the pilot or GCS takes over. `GUID_TIMEOUT` does not apply to position targets; `FS_GCS_*` reacts only to a GCS heartbeat from system 255.
   - PX4: the setpoint stream stops with the script. PX4 leaves OFFBOARD after `COM_OF_LOSS_T` and `COM_OBL_RC_ACT = 5` makes it hold. `d.close()` and leaving the `with` block stop the stream the same way.
-- **Pilot sticks:** in ArduPilot GUIDED and AUTO ignore the sticks. See [Pilot](#pilot).
+- **Pilot sticks:** ArduPilot ignores the sticks in GUIDED and AUTO. During `d.hover` ArduCopter is in LOITER, where the sticks act when RC is connected: roll and pitch move the drone and the throttle stick sets the climb rate. The throttle stick must be centred for the drone to hold altitude. See [Pilot](#pilot).
 - **Security:** no access control; anyone on the drone's network can already send MAVLink through the router.
 
 ## Drone
@@ -88,7 +88,7 @@ Rejection by the autopilot: `FcError(REJECTED)` with `detail`, see [Errors](#err
 - `takeoff` first sets `EXTERNAL` the way `set_mode(EXTERNAL)` does, also when the mode already is `EXTERNAL`. The facade checks disarmed and not in the air again together with the start of the setpoint stream and the mode command, so a pilot arm before the switch raises `WRONG_STATE` and no mode command is sent. A refused or unconfirmed mode command raises and the facade does not arm. A mode change between the switch and the arm raises `WRONG_STATE`.
 - On ArduPilot a `MAV_CMD_NAV_TAKEOFF` that is rejected or times out makes the facade disarm.
 - On PX4 a failed arm moves the stream target back to the current position.
-- `goto_from_home` takes home from `HOME_POSITION` at every call, so a new home after an EKF origin reset is used. Home is the point of the last arm. Without `HOME_POSITION` within 2 s it raises `FcError(NO_TELEMETRY)` and sends nothing.
+- `goto_from_home` uses the last `HOME_POSITION` received, at every call. Home is the point of the last arm. Without `HOME_POSITION` within 2 s it raises `FcError(NO_TELEMETRY)` and sends nothing.
 - Yaw is always sent, so the drone does not turn towards the target. `yaw` of `goto` and `goto_from_home` is absolute, `None` keeps the heading. `yaw` of `move` is relative, positive clockwise, `None` makes no turn.
 - `move` is computed from the pose at the call.
 
@@ -106,7 +106,7 @@ The facade keeps the current operation. `takeoff`, `goto`, `goto_from_home`, `mo
 
 - `landing_target_pixel` does not change the operation.
 - After `d.hover` there is no operation, so `wait_done` returns at once.
-- `d.track` waits for the end of `land()` or `rtl()` the same way and clears the operation when it returns or raises.
+- `d.track` without a `land()` or `rtl()` operation raises `WRONG_STATE` at once and leaves the operation unchanged. Its loop waits for the end of `land()` or `rtl()` the same way and clears the operation when the loop returns or raises.
 - A new target set during the wait replaces the old one; `wait_done` waits for the new one.
 - A pilot mode change during the wait raises `FcError(WRONG_STATE)`.
 - `timeout` in seconds; `TIMEOUT` when it runs out.
@@ -131,7 +131,7 @@ The stream does not start again by itself. On the ground the drone is disarmed, 
 | Call | Returns | Action |
 |---|---|---|
 | `d.landing_target_pixel(u, v, height=None)` | the height source `str` | sends one `LANDING_TARGET` to the autopilot. Height: `height` gives `"given"`, the rangefinder `"rangefinder"`, altitude above home `"altitude"`, in that order. PX4: the first target during `land()` or `rtl()` then switches to AUTO.PRECLAND, see [Precision landing](#precision-landing) |
-| `d.hover(detect, seconds, alt=None)` | `None` after `seconds` | holds over the point `detect()` reports, see [d.hover](#dhover) |
+| `d.hover(detect, seconds, alt=None)` | `None` after `seconds`; with `alt` after the climb and `seconds` | holds over the point `detect()` reports, see [d.hover](#dhover) |
 | `d.track(detect, timeout=None)` | `None` when the drone disarms after `land()` or `rtl()` | calls `detect()` up to 20 times a second. For each `(u, v)` it returns, `track` calls `landing_target_pixel(u, v)`; for `None` it sends nothing. Needs `land()` or `rtl()` as the last operation, otherwise `FcError(WRONG_STATE)` at once. During the loop: `NOT_CONNECTED` after 3 s without a heartbeat, `WRONG_STATE` when the mode leaves LAND and RTL before the disarm, `TIMEOUT` after `timeout` seconds. Errors of `detect` and `landing_target_pixel` end the call, for example `REJECTED` when PX4 refuses AUTO.PRECLAND |
 
 `u, v` is the target centre in buffer image pixels, x right, y down. `detect` is the script's detector: a function without arguments that reads the current camera frame and returns `(u, v)` or `None`. The calls raise `CalibrationError` for a missing or unfitting calibration, `CameraError` and `FcError`. `height` is the height of the camera above the target in metres; `height` 0 or less raises `FcError(TARGET_NOT_BELOW)`, as does a line of sight that does not point below the drone.
@@ -152,7 +152,7 @@ Rangefinder: a downward `DISTANCE_SENSOR` with the `id` of `Drone(rangefinder_id
 
 ### d.hover
 
-`d.hover(detect, seconds, alt=None)` blocks for `seconds`. During that time the drone holds over the point `detect()` reports; `detect()` is called up to 20 times a second. While it returns `None` the drone holds its position. `d.hover` needs `EXTERNAL`, armed and in the air, as `goto` does, and checks the [required parameters](#required-parameters). `seconds` must be finite and above 0 and `detect` callable, otherwise `ValueError`.
+`d.hover(detect, seconds, alt=None)` blocks for `seconds`. During that time the drone holds over the point `detect()` reports; `detect()` is called up to 20 times a second. While it returns `None` the drone holds its position. `d.hover` needs `EXTERNAL`, armed and in the air, as `goto` does, and checks the [required parameters](#required-parameters). `seconds` and `alt` must be finite and above 0 and `detect` callable, otherwise `ValueError`.
 
 With `alt` the drone first flies in `EXTERNAL` to `alt` metres above home over its current position. The hover starts when the drone is within 0.5 m of that point.
 
@@ -160,8 +160,10 @@ ArduCopter uses its precision loiter:
 
 1. The facade switches to LOITER.
 2. It sends `MAV_CMD_DO_AUX_FUNCTION` with function 39, `PRECISION_LOITER`, switch high. A refusal raises `FcError(REJECTED)`.
-3. For each pixel it sends `landing_target_pixel`. LOITER uses the target with `PLND_ENABLED = 1` and holds its altitude.
-4. At the end and after an error it sends function 39 switch low. While the mode is still LOITER and the drone armed, it switches back to `EXTERNAL`.
+3. For each pixel it sends `landing_target_pixel`. LOITER uses the target with `PLND_ENABLED = 1`.
+4. At the end and after an error, also when the LOITER confirmation times out, it sends function 39 switch low. While the mode is still LOITER and the drone armed, it switches back to `EXTERNAL`.
+
+With RC connected the pilot's sticks act in LOITER: roll and pitch move the drone and the throttle stick sets the climb rate. The throttle stick must be centred for the drone to hold altitude.
 
 A mode change or a disarm during the hover raises `FcError(WRONG_STATE)`. The facade then sends switch low and leaves the mode as it is.
 

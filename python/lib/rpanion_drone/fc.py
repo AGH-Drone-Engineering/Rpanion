@@ -807,7 +807,6 @@ class FlightController:
         north, east, alt = finite("north", north), finite("east", east), finite("alt", alt)
         yaw = None if yaw is None else finite("yaw", yaw)
         self._require_airborne()
-        # read at every call: HOME_POSITION moves after an EKF origin reset
         home_north, home_east, home_down = self._home_ned()
         self._goto_local(home_north + north, home_east + east, home_down - alt, yaw)
 
@@ -873,8 +872,9 @@ class FlightController:
             if target is not None:
                 self._landing_target(*target)
 
-        self._set_mode(FlightMode.LOITER, check=self._check_hover_locked)
         try:
+            # inside the try: LOITER accepted and confirmed after the timeout
+            self._set_mode(FlightMode.LOITER, check=self._check_hover_locked)
             self._link.command_long(self._link.mavlink.MAV_CMD_DO_AUX_FUNCTION, AUX_PRECISION_LOITER,
                                     AUX_SWITCH_HIGH, keep_sending=lambda: self._loiter_problem_locked() is None)
             self._repeat(step, lambda: False, self._loiter_problem_locked, seconds, "hover")
