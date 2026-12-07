@@ -10,7 +10,7 @@ from pymavlink.dialects.v20 import ardupilotmega as mavlink
 from rpanion_drone import Drone, FcError, FcReason, FlightMode
 from rpanion_drone import fc as fc_module
 
-from .fake_autopilot import DROP, FcCase
+from .fake_autopilot import FcCase
 
 ARDU, PX4 = mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA, mavlink.MAV_AUTOPILOT_PX4
 EXTERNAL_MODE = {ARDU: 4, PX4: 6 << 16}
@@ -103,23 +103,37 @@ class ArduPilotHoverTest(HoverCase):
         self.assertIsNone(self.fc._op)
 
     def test_late_loiter_confirmation_is_cleaned_up(self):
-        # LOITER accepted, its heartbeat later than the confirmation timeout
+        # LOITER accepted, its heartbeat later than the confirmation timeout and before the cleanup check
         self.in_air()
         self.ap.apply_modes = False
-        self.ap.results[AUX] = [DROP, DROP]  # switch low waits until the LOITER heartbeat
+        end_loiter = self.fc._end_loiter
 
-        def late_loiter():
+        def late_loiter(*args, **kwargs):
             self.ap.apply_modes = True
             self.ap.set_mode_now(LOITER)
-        self.ap.after(0.35, late_loiter)
-        with mock.patch.object(fc_module, "MODE_CONFIRM_TIMEOUT_S", 0.2):
+            self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
+            return end_loiter(*args, **kwargs)
+        with mock.patch.object(fc_module, "MODE_CONFIRM_TIMEOUT_S", 0.2), \
+                mock.patch.object(self.fc, "_end_loiter", side_effect=late_loiter):
             self.assertEqual(self.error(lambda: self.d.hover(lambda: None, 5.0)).reason, FcReason.TIMEOUT)
-        seq = self.sequence()
-        self.assertEqual(seq[0], ("mode", LOITER))
-        self.assertIn(("aux", PRECISION_LOITER, 0), seq)
-        self.assertNotIn(("aux", PRECISION_LOITER, 2), seq)
-        self.assertEqual(seq[-1], ("mode", GUIDED))
+        # aux high was never sent, so no switch low
+        self.assertEqual(self.sequence(), [("mode", LOITER), ("mode", GUIDED)])
         self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+        self.assertIsNone(self.fc._op)
+
+    def test_operator_loiter_before_the_switch(self):
+        self.in_air()
+        check_config = self.fc._check_config
+
+        def operator_loiter():
+            check_config()
+            self.ap.set_mode_now(LOITER)
+            self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
+        with mock.patch.object(self.fc, "_check_config", side_effect=operator_loiter):
+            self.assertEqual(self.error(lambda: self.d.hover(lambda: None, 1.0)).reason, FcReason.WRONG_STATE)
+        time.sleep(0.3)
+        self.assertEqual(self.sequence(), [])
+        self.assertEqual(self.fc.state.mode, FlightMode.LOITER)
         self.assertIsNone(self.fc._op)
 
     def test_needs_external(self):

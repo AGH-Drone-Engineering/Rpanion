@@ -872,16 +872,29 @@ class FlightController:
             if target is not None:
                 self._landing_target(*target)
 
+        # cleanup undoes only the commands sent here: the operator can switch to LOITER before the check
+        sent = {"loiter": False, "aux": False}
+
+        def check() -> None:
+            self._check_hover_locked()
+            sent["loiter"] = True
+
+        def keep_aux() -> bool:
+            ok = self._loiter_problem_locked() is None
+            sent["aux"] = sent["aux"] or ok
+            return ok
+
         try:
             # inside the try: LOITER accepted and confirmed after the timeout
-            self._set_mode(FlightMode.LOITER, check=self._check_hover_locked)
+            self._set_mode(FlightMode.LOITER, check=check)
             self._link.command_long(self._link.mavlink.MAV_CMD_DO_AUX_FUNCTION, AUX_PRECISION_LOITER,
-                                    AUX_SWITCH_HIGH, keep_sending=lambda: self._loiter_problem_locked() is None)
+                                    AUX_SWITCH_HIGH, keep_sending=keep_aux)
             self._repeat(step, lambda: False, self._loiter_problem_locked, seconds, "hover")
         except BaseException:
-            self._end_loiter(quiet=True)
+            if sent["loiter"]:
+                self._end_loiter(quiet=True, aux=sent["aux"])
             raise
-        self._end_loiter(quiet=False)
+        self._end_loiter(quiet=False, aux=True)
 
     def _check_hover_locked(self) -> None:
         self._check_external_locked()
@@ -894,12 +907,15 @@ class FlightController:
             return "flight mode changed to {0} during hover".format(self._mode)
         return None
 
-    def _end_loiter(self, quiet: bool) -> None:
-        """Precision loiter off, then EXTERNAL only while armed in LOITER; WRONG_STATE otherwise, logged when quiet."""
-        try:
-            self._link.command_long(self._link.mavlink.MAV_CMD_DO_AUX_FUNCTION, AUX_PRECISION_LOITER, AUX_SWITCH_LOW)
-        except FcError as exc:
-            log.warning("precision loiter switch low failed: %s", exc)
+    def _end_loiter(self, quiet: bool, aux: bool) -> None:
+        """Precision loiter off when `aux`, then EXTERNAL only while armed in LOITER; WRONG_STATE otherwise,
+        logged when quiet."""
+        if aux:
+            try:
+                self._link.command_long(self._link.mavlink.MAV_CMD_DO_AUX_FUNCTION, AUX_PRECISION_LOITER,
+                                        AUX_SWITCH_LOW)
+            except FcError as exc:
+                log.warning("precision loiter switch low failed: %s", exc)
 
         def still_loiter() -> None:
             problem = self._loiter_problem_locked()

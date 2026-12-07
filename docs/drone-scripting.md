@@ -161,7 +161,7 @@ ArduCopter uses its precision loiter:
 1. The facade switches to LOITER.
 2. It sends `MAV_CMD_DO_AUX_FUNCTION` with function 39, `PRECISION_LOITER`, switch high. A refusal raises `FcError(REJECTED)`.
 3. For each pixel it sends `landing_target_pixel`. LOITER uses the target with `PLND_ENABLED = 1`.
-4. At the end and after an error, also when the LOITER confirmation times out, it sends function 39 switch low. While the mode is still LOITER and the drone armed, it switches back to `EXTERNAL`.
+4. At the end and after an error, also when the LOITER confirmation times out, it sends function 39 switch low if it sent switch high. If it sent the LOITER command and the mode is still LOITER with the drone armed, it switches back to `EXTERNAL`. A mode change by the pilot before the LOITER command raises `FcError(WRONG_STATE)` and the facade sends nothing.
 
 With RC connected the pilot's sticks act in LOITER: roll and pitch move the drone and the throttle stick sets the climb rate. The throttle stick must be centred for the drone to hold altitude.
 
