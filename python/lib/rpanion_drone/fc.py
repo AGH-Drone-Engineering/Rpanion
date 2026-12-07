@@ -57,6 +57,9 @@ MIN_ALTITUDE_M = 0.1
 DONE_RADIUS_M = 0.5
 # Drone.track and Drone.hover: at most 20 detector calls a second
 FEED_PERIOD_S = 0.05
+# ArduCopter RCx_OPTION 39 through MAV_CMD_DO_AUX_FUNCTION; param2 0 low, 2 high
+AUX_PRECISION_LOITER = 39
+AUX_SWITCH_LOW, AUX_SWITCH_HIGH = 0, 2
 # WGS84 equatorial radius
 EARTH_RADIUS_M = 6378137.0
 _PARAM_OPS = {"==": operator.eq, ">=": operator.ge, ">": operator.gt}
@@ -587,16 +590,20 @@ class FlightController:
             raise FcError("vehicle is armed on the ground", FcReason.WRONG_STATE, "armed on the ground")
         return bool(self._armed)
 
-    def _set_mode(self, mode: FlightMode) -> None:
-        self._switch(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *self._link.backend.set_mode_params(mode))
+    def _set_mode(self, mode: FlightMode, check: Optional[Callable[[], None]] = None) -> None:
+        self._switch(mode, self._link.mavlink.MAV_CMD_DO_SET_MODE, *self._link.backend.set_mode_params(mode),
+                     check=check)
 
-    def _switch(self, mode: FlightMode, command: int, *params: float, custom_mode: Optional[int] = None) -> None:
+    def _switch(self, mode: FlightMode, command: int, *params: float, custom_mode: Optional[int] = None,
+                check: Optional[Callable[[], None]] = None) -> None:
         """Mode command, resent only while the heartbeat shows the mode at the call or `mode`; returns
         when the heartbeat shows `mode`, and `custom_mode` when given. A disarm of a vehicle armed at the
-        call ends it."""
+        call ends it. `check` raises FcError with self._cond held, where the mode at the call is read."""
         self._require()
         with self._mode_lock:
             with self._cond:
+                if check is not None:
+                    check()
                 start, was_armed = self._mode, self._armed
             allowed = (start, mode)
             self._link.command_long(command, *params, keep_sending=lambda: self._mode in allowed)
@@ -817,23 +824,95 @@ class FlightController:
         self._goto_local(pose.north + forward * c - right * s, pose.east + forward * s + right * c,
                         pose.down - up, pose.yaw + (0.0 if yaw is None else yaw))
 
-    def _hover_above(self, x: float, y: float, above: float, height: Optional[float]) -> None:
-        """Target `above` metres over the point at camera angles x, y (as in _landing_target).
+    def _hover(self, angles: Callable[[], Optional[Tuple[float, float]]], seconds: float,
+               alt: Optional[float]) -> None:
+        """Drone.hover: holds for `seconds` over the point at the camera angles angles() returns; no operation after.
 
-        `height`: camera height above the point; None uses the downward rangefinder, never the altitude."""
-        x, y, above = finite("x", x), finite("y", y), finite("above", above)
-        if above < 0.0:
-            raise ValueError("above must not be negative, got {0:g}".format(above))
-        height = None if height is None else finite("height", height)
-        if height is not None and height <= 0.0:
-            raise FcError("height {0:g} m: the point is not below the camera".format(height),
-                          FcReason.TARGET_NOT_BELOW)
+        `alt`: first to `alt` m above home in EXTERNAL. ArduCopter: LOITER with precision loiter on
+        LANDING_TARGET, then EXTERNAL again. PX4: EXTERNAL target over the point at the held altitude."""
         self._require_airborne()
-        now = time.monotonic_ns()
+        self._check_config()
+        try:
+            if alt is not None:
+                self._climb(alt)
+            if self._link.backend.uses_setpoint_loop:
+                self._hover_offboard(angles, seconds)
+            else:
+                self._hover_loiter(angles, seconds)
+        finally:
+            with self._cond:
+                self._op = None
+
+    def _climb(self, alt: float) -> None:
+        """EXTERNAL target `alt` m above home over the current position; returns within DONE_RADIUS_M of it."""
+        pose = self._require_pose()
+        target = Setpoint(pose.north, pose.east, self._home_ned()[2] - alt, pose.yaw)
+        self._goto_local(*target)
         with self._cond:
-            h, _ = self._height_locked(now, height, allow_altitude=False)
-            north, east, down = self._target_point_locked(now, x, y, h)
-        self._goto_local(north, east, down - above)
+            self._wait_locked(lambda: self._reached_locked(target, DONE_RADIUS_M), self._external_problem_locked,
+                              None, "altitude")
+
+    def _hover_loiter(self, angles: Callable[[], Optional[Tuple[float, float]]], seconds: float) -> None:
+        def step() -> None:
+            target = angles()
+            if target is not None:
+                self._landing_target(*target)
+
+        self._set_mode(FlightMode.LOITER, check=self._check_hover_locked)
+        try:
+            self._link.command_long(self._link.mavlink.MAV_CMD_DO_AUX_FUNCTION, AUX_PRECISION_LOITER,
+                                    AUX_SWITCH_HIGH, keep_sending=lambda: self._loiter_problem_locked() is None)
+            self._repeat(step, lambda: False, self._loiter_problem_locked, seconds, "hover")
+        except BaseException:
+            self._end_loiter(quiet=True)
+            raise
+        self._end_loiter(quiet=False)
+
+    def _check_hover_locked(self) -> None:
+        self._check_external_locked()
+        self._check_airborne_locked()
+
+    def _loiter_problem_locked(self) -> Optional[str]:
+        if self._armed is not True:
+            return "vehicle disarmed during hover"
+        if self._mode != FlightMode.LOITER:
+            return "flight mode changed to {0} during hover".format(self._mode)
+        return None
+
+    def _end_loiter(self, quiet: bool) -> None:
+        """Precision loiter off, then EXTERNAL only while armed in LOITER; WRONG_STATE otherwise, logged when quiet."""
+        try:
+            self._link.command_long(self._link.mavlink.MAV_CMD_DO_AUX_FUNCTION, AUX_PRECISION_LOITER, AUX_SWITCH_LOW)
+        except FcError as exc:
+            log.warning("precision loiter switch low failed: %s", exc)
+
+        def still_loiter() -> None:
+            problem = self._loiter_problem_locked()
+            if problem is not None:
+                raise FcError(problem, FcReason.WRONG_STATE)
+        try:
+            self._set_mode(FlightMode.EXTERNAL, check=still_loiter)
+        except FcError as exc:
+            if not quiet:
+                raise
+            log.warning("no switch back to EXTERNAL after the hover: %s", exc)
+
+    def _hover_offboard(self, angles: Callable[[], Optional[Tuple[float, float]]], seconds: float) -> None:
+        pose = self._require_pose()
+        held = self._setpoints.target or Setpoint(pose.north, pose.east, pose.down, pose.yaw)
+        # without a target in view: the current horizontal position
+        self._stream(Setpoint(pose.north, pose.east, held.down, held.yaw))
+
+        def step() -> None:
+            target = angles()
+            if target is None:
+                return
+            now = time.monotonic_ns()
+            with self._cond:
+                h, _ = self._height_locked(now, None, allow_altitude=True)
+                north, east, _ = self._target_point_locked(now, target[0], target[1], h)
+            self._stream(Setpoint(north, east, held.down, held.yaw))
+        self._repeat(step, lambda: False, lambda: self._external_problem_locked("during hover"), seconds, "hover")
 
     def _require_airborne(self) -> None:
         self._require_external()
@@ -887,8 +966,7 @@ class FlightController:
             if kind == "mission":
                 return self._armed is False or (self._mission_restarted
                                                 and self._mission_state == MISSION_STATE_COMPLETE)
-            last = self._positions.last()
-            return last is not None and math.dist(last[1], target[:3]) < radius
+            return self._reached_locked(target, radius)
 
         def valid() -> Optional[str]:
             kind = self._op[0]
@@ -899,11 +977,7 @@ class FlightController:
                 if self._mode not in (FlightMode.AUTO, FlightMode.RTL, FlightMode.LAND):
                     return "flight mode changed to {0} during the mission".format(self._mode)
                 return None
-            if self._armed is not True:
-                return "vehicle disarmed before the target"
-            if self._mode != FlightMode.EXTERNAL:
-                return "flight mode changed to {0} before the target".format(self._mode)
-            return None
+            return self._external_problem_locked()
 
         with self._cond:
             if self._op is None:
@@ -912,6 +986,17 @@ class FlightController:
                 self._wait_locked(done, valid, timeout, "operation")
             finally:
                 self._op = None
+
+    def _reached_locked(self, target: Setpoint, radius: float) -> bool:
+        last = self._positions.last()
+        return last is not None and math.dist(last[1], target[:3]) < radius
+
+    def _external_problem_locked(self, when: str = "before the target") -> Optional[str]:
+        if self._armed is not True:
+            return "vehicle disarmed {0}".format(when)
+        if self._mode != FlightMode.EXTERNAL:
+            return "flight mode changed to {0} {1}".format(self._mode, when)
+        return None
 
     def _landing_problem_locked(self) -> Optional[str]:
         if self._mode not in (FlightMode.LAND, FlightMode.RTL):

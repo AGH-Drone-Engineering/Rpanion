@@ -79,6 +79,7 @@ class FakeAutopilot:
         self.vz = None  # m/s down, sent as LOCAL_POSITION_NED after each heartbeat
         self.global_position = None  # (lat, lon) sent as GLOBAL_POSITION_INT after each heartbeat
         self.landed_state = None  # MAV_LANDED_STATE sent as EXTENDED_SYS_STATE after each heartbeat
+        self.aux_functions = {}  # MAV_CMD_DO_AUX_FUNCTION accepted: function -> switch position
         self.boot_ns = time.monotonic_ns()
 
         self.lock = threading.Lock()
@@ -306,6 +307,8 @@ class FakeAutopilot:
             if (px4 and m.param1 == 1 and self.mode == 6 << 16 and setpoint is not None and position is not None
                     and setpoint[2] < position[2]):
                 self.after(self.takeoff_climb_s, self._climb_to_setpoint)
+        elif m.command == mavlink.MAV_CMD_DO_AUX_FUNCTION:
+            self.aux_functions[int(m.param1)] = int(m.param2)
         elif m.command == mavlink.MAV_CMD_NAV_TAKEOFF and not px4:
             n, e, d = self.position or (0.0, 0.0, 0.0)
             self.after(self.takeoff_climb_s, setattr, self, "position", (n, e, d - m.param7))

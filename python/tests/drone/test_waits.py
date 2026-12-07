@@ -1,4 +1,4 @@
-"""wait_done, wait_until_mode and the hover target above a point seen by the camera."""
+"""wait_done and wait_until_mode."""
 
 import time
 import unittest
@@ -37,40 +37,6 @@ class WaitCase(FcCase):
         self.ap.armed = True
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.landed is False))
         self.at(position)
-
-
-class HoverAboveTest(WaitCase):
-    def test_hover_above_uses_rangefinder(self):
-        self.in_air(PX4, (3.0, 4.0, -4.0))
-        end = time.monotonic() + 0.6
-        while time.monotonic() < end:
-            self.ap.send_distance(400)
-            time.sleep(0.05)
-        self.ap.send_distance(400)
-        self.assertTrue(self.ap.wait_for(lambda: self.fc._rangefinder_usable_locked(time.monotonic_ns())))
-        self.fc._hover_above(0.0, 0.0, 1.0, None)
-
-        def reached():
-            sp = self.ap.last_setpoint
-            return sp is not None and all(abs(a - b) < 1e-3 for a, b in zip(sp, (3.0, 4.0, -1.0)))
-        self.assertTrue(self.ap.wait_for(reached, 1.0), self.ap.last_setpoint)
-
-    def test_hover_above_without_height_source(self):
-        self.in_air(PX4, (3.0, 4.0, -4.0))
-        self.ap.global_position = (47.0, 8.0)
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.gps is not None))
-        before = self.ap.last_setpoint
-        self.assertEqual(self.reason(lambda: self.fc._hover_above(0.0, 0.0, 1.0, None)), FcReason.NO_TELEMETRY)
-        sent = len(self.ap.messages("SET_POSITION_TARGET_LOCAL_NED"))
-        self.assertTrue(self.ap.wait_for(lambda: len(self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")) >= sent + 3))
-        self.assertEqual({(sp.x, sp.y, sp.z) for sp in self.ap.messages("SET_POSITION_TARGET_LOCAL_NED")[sent:]},
-                         {before})
-
-    def test_hover_above_needs_a_valid_above(self):
-        self.in_air(PX4, (3.0, 4.0, -4.0))
-        for above in (-1.0, float("nan"), float("inf")):
-            with self.assertRaises(ValueError):
-                self.fc._hover_above(0.0, 0.0, above, 2.0)
 
 
 class WaitDoneTest(WaitCase):

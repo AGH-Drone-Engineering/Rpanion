@@ -54,21 +54,6 @@ class LandingTargetPixelTest(unittest.TestCase):
         self.assertAlmostEqual(args[1], 0.0, places=9)
         self.assertEqual(kwargs, {"height": 10})
 
-    def test_hover_above_pixel_passes_angles(self):
-        try:
-            import cv2  # noqa: F401
-        except ImportError:
-            self.skipTest("OpenCV is not installed")
-        K = np.array([[500.0, 0.0, 300.0], [0.0, 510.0, 250.0], [0.0, 0.0, 1.0]])
-        cal = Calibration(K=K, D=np.zeros(5), size=(640, 480), source_size=(640, 480))
-        d, fc = self.drone(info(cal))
-        self.assertIsNone(d.hover_above_pixel(300.0, 250.0, above=1))
-        args, kwargs = fc._hover_above.call_args
-        self.assertAlmostEqual(args[0], 0.0, places=9)
-        self.assertAlmostEqual(args[1], 0.0, places=9)
-        self.assertEqual(args[2:], (1, None))
-        self.assertEqual(kwargs, {})
-
     def test_non_finite_pixel(self):
         d, fc = self.drone(info())
         for args in ((float("nan"), 1.0), (1.0, float("inf")), (1.0, 1.0, float("nan"))):
