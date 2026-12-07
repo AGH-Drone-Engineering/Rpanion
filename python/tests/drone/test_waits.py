@@ -1,4 +1,4 @@
-"""wait_done, wait_mode and the hover target above a point seen by the camera."""
+"""wait_done, wait_until_mode and the hover target above a point seen by the camera."""
 
 import time
 import unittest
@@ -249,19 +249,21 @@ class MissionWaitTest(WaitCase):
         self.fc.wait_done(timeout=1.0)
 
 
-class WaitModeTest(WaitCase):
-    def test_wait_mode(self):
+class WaitUntilModeTest(WaitCase):
+    def test_wait_until_mode(self):
         self.start(mode=GUIDED)
         self.ap.after(0.2, self.ap.set_mode_now, AUTO)
-        self.fc.wait_mode(FlightMode.AUTO)
+        self.fc.wait_until_mode(FlightMode.AUTO)
         self.assertEqual(self.fc.state.mode, FlightMode.AUTO)
         started = time.monotonic()
-        self.assertEqual(self.reason(lambda: self.fc.wait_mode(FlightMode.LAND, timeout=0.3)), FcReason.TIMEOUT)
+        self.assertEqual(self.reason(lambda: self.fc.wait_until_mode(FlightMode.LAND, timeout=0.3)),
+                         FcReason.TIMEOUT)
         self.assertGreaterEqual(time.monotonic() - started, 0.3)
+        self.assertFalse(hasattr(self.fc, "wait_mode"))
 
     def test_wait_link_lost(self):
         self.in_air()
-        for wait in (lambda: self.fc.wait_mode(FlightMode.LAND),
+        for wait in (lambda: self.fc.wait_until_mode(FlightMode.LAND),
                      lambda: (self.fc._goto_local(5.0, 0.0, -5.0, 0.0), self.fc.wait_done())):
             self.ap.heartbeats = True
             self.assertTrue(self.ap.wait_for(lambda: self.fc.state.connected))

@@ -913,7 +913,7 @@ class FlightController:
             finally:
                 self._op = None
 
-    def wait_mode(self, mode: FlightMode, timeout: Optional[float] = None) -> None:
+    def wait_until_mode(self, mode: FlightMode, timeout: Optional[float] = None) -> None:
         """Returns when the heartbeat shows `mode`."""
         if not isinstance(mode, FlightMode):
             raise TypeError("mode must be a FlightMode")

@@ -78,7 +78,7 @@ Rejection by the autopilot: `FcError(REJECTED)` with `detail`, see [Errors](#err
 | `rtl()` | heartbeat shows the mode | armed | RTL | AUTO.RTL |
 | `disarm()` | heartbeat shows disarmed | none | none | none |
 | `wait_done(timeout=None, radius=0.5)` | the operation ends, see [wait_done](#wait_done) | none | none | none |
-| `wait_mode(mode, timeout=None)` | `state.mode == mode` | none | none | none |
+| `wait_until_mode(mode, timeout=None)` | `state.mode == mode` | none | none | none |
 | `upload_mission(items)` | mission uploaded | items as in [Missions](#missions) | home placeholder at sequence 0 | no placeholder |
 | `start_mission()` | heartbeat shows `AUTO` | armed; the uploaded mission does not start with `Takeoff` while in the air | `MAV_CMD_MISSION_START` | `MAV_CMD_MISSION_START` |
 
@@ -214,11 +214,11 @@ PX4:
 
 A mode change by the pilot is not an error. The next call that needs another state raises `FcError(WRONG_STATE)`, and so does a wait during which the state changes. The connection stays; `land`, `rtl`, `disarm`, `set_mode(LOITER)` and reading keep working.
 
-The script waits for the pilot's signal with `wait_mode(...)` and takes control back with `set_mode(EXTERNAL)`. On PX4 the pilot cannot enter OFFBOARD from the RC without a stream, so the common signal for a handover is `LOITER`.
+The script waits for the pilot's signal with `wait_until_mode(...)` and takes control back with `set_mode(EXTERNAL)`. On PX4 the pilot cannot enter OFFBOARD from the RC without a stream, so the common signal for a handover is `LOITER`.
 
 ```python
-d.fc.wait_mode(FlightMode.LOITER)      # the pilot flies
-d.fc.set_mode(FlightMode.EXTERNAL)     # the script flies again from the current position
+d.fc.wait_until_mode(FlightMode.LOITER)   # the pilot flies
+d.fc.set_mode(FlightMode.EXTERNAL)        # the script flies again from the current position
 d.fc.goto(lat, lon, 10)
 d.fc.wait_done()
 ```
