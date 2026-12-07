@@ -25,7 +25,7 @@ with Drone() as d:
   |---|---|---|
   | `POSITION` | `LOCAL_POSITION_NED`, `GLOBAL_POSITION_INT` | `pose`, `gps`, `pose_at`, `goto`, `wait_done`, camera calls |
   | `EXTRA1` | `ATTITUDE` | `pose`, `pose_at`, camera calls |
-  | `EXT_STAT` | `SYS_STATUS`, `MISSION_CURRENT` | battery, `mission_progress` |
+  | `EXT_STAT` | `SYS_STATUS`, `MISSION_CURRENT` | battery, `mission_progress`, `wait_done` after `start_mission` |
   | `EXTRA3` | `DISTANCE_SENSOR` | rangefinder |
   | none; ArduPilot: requested by the facade | `EXTENDED_SYS_STATE` | `state.landed` |
   | none | `HOME_POSITION` | `goto`, requested by the facade |
@@ -92,13 +92,14 @@ Rejection by the autopilot: `FcError(REJECTED)` with `detail`, see [Errors](#err
 
 ### wait_done
 
-The facade keeps the current operation. `takeoff`, `goto`, `goto_local`, `move`, `hover_above_pixel`, `land` and `rtl` set it. `set_mode`, `disarm`, `start_mission` and the end or failure of a wait clear it.
+The facade keeps the current operation. `takeoff`, `goto`, `goto_local`, `move`, `hover_above_pixel`, `land`, `rtl` and `start_mission` set it. `set_mode`, `disarm` and the end or failure of a wait clear it.
 
 | Last call | `wait_done` returns | Allowed state during the wait |
 |---|---|---|
 | `takeoff(alt)` | the drone is closer than `radius` to the take-off point at height `alt` | armed, `EXTERNAL` |
 | `goto`, `goto_local`, `move`, `hover_above_pixel` | the drone is closer than `radius` to the target, distance in 3D | armed, `EXTERNAL` |
 | `land`, `rtl` | the drone disarmed; `radius` is ignored | mode LAND or RTL while armed |
+| `start_mission()` | the autopilot reports the mission complete in `MISSION_CURRENT`, or the drone disarmed; `radius` is ignored | mode AUTO, RTL or LAND while armed |
 | none | at once | none |
 
 - `landing_target_pixel` does not change the operation.
@@ -106,6 +107,7 @@ The facade keeps the current operation. `takeoff`, `goto`, `goto_local`, `move`,
 - A pilot mode change during the wait raises `FcError(WRONG_STATE)`.
 - `timeout` in seconds; `TIMEOUT` when it runs out.
 - Landing and RTL always end with a disarm, so `wait_done` after them returns. ArduCopter disarms after a landing in LAND and in RTL.
+- After `start_mission` a complete mission counts only once the autopilot has reported another mission state, so the complete state of the previous mission does not end the wait.
 
 ### PX4 setpoint stream
 
@@ -238,7 +240,18 @@ In PX4 moving the RC sticks can switch to `POSITION`, depending on `MAN_OVERRIDE
 - `Land` in a mission behaves the same whether or not the script sends `landing_target_pixel`: ArduPilot with `PLND_ENABLED = 1` uses `LANDING_TARGET`, PX4 does not.
 - After the last item of a mission that does not land, ArduPilot stays in `AUTO` and PX4 switches to `AUTO.LOITER`, so `state.mode` is `LOITER`.
 - `ReturnToLaunch` in a mission: PX4 changes the mode to RTL, ArduCopter stays in `AUTO`.
-- `wait_done` does not wait for the end of a mission.
+- `wait_done` after `start_mission()` returns when the autopilot reports the mission complete or the drone disarms. A mode other than AUTO, RTL and LAND during the mission raises `WRONG_STATE`, for example the pilot switching to LOITER.
+
+```python
+from rpanion_drone import Drone, ReturnToLaunch, Waypoint
+
+with Drone() as d:
+    d.fc.takeoff(5)
+    d.fc.wait_done()
+    d.fc.upload_mission([Waypoint(50.0612, 19.9370, 5), Waypoint(50.0614, 19.9374, 5), ReturnToLaunch()])
+    d.fc.start_mission()
+    d.fc.wait_done()
+```
 
 ## Example
 

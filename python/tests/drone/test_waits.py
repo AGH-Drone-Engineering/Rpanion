@@ -150,6 +150,105 @@ class WaitDoneTest(WaitCase):
         self.assertGreaterEqual(time.monotonic() - started, 0.5)
 
 
+class MissionWaitTest(WaitCase):
+    LOITER_MODE = {ARDU: LOITER, PX4: 4 << 16 | 3 << 24}
+    PX4_RTL = 4 << 16 | 5 << 24
+
+    def each(self):
+        for autopilot in (ARDU, PX4):
+            with self.subTest(autopilot=autopilot):
+                yield autopilot
+                self.fc.close()
+                self.ap.close()
+
+    def current(self, state, seq=2):
+        self.ap.send_mission_current(seq, state)
+
+    def started(self, autopilot):
+        """Armed in the air, mission started; the autopilot reports the mission of the last flight complete."""
+        self.start(autopilot=autopilot, mode=START_MODE[autopilot])
+        self.ap.landed_state = IN_AIR
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.landed is False))
+        self.current(fc_module.MISSION_STATE_COMPLETE, seq=5)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc._mission_state == fc_module.MISSION_STATE_COMPLETE))
+        self.fc.start_mission()
+        self.assertEqual(self.fc.state.mode, FlightMode.AUTO)
+
+    def test_start_mission_sets_the_operation(self):
+        for autopilot in self.each():
+            self.started(autopilot)
+            self.assertEqual(self.fc._op[0], "mission")
+
+    def test_complete_while_hovering_in_auto(self):
+        # ArduCopter stays in AUTO after the last item of a mission without a landing
+        self.started(ARDU)
+        self.ap.after(0.2, self.current, fc_module.MISSION_STATE_ACTIVE)
+        self.ap.after(0.4, self.current, fc_module.MISSION_STATE_COMPLETE)
+        started = time.monotonic()
+        self.fc.wait_done(timeout=3.0)
+        self.assertGreaterEqual(time.monotonic() - started, 0.4)
+        self.assertEqual(self.fc.state.mode, FlightMode.AUTO)
+        self.assertIs(self.fc.state.armed, True)
+        self.assertIsNone(self.fc._op)
+
+    def test_mission_ending_with_disarm(self):
+        for autopilot in self.each():
+            self.started(autopilot)
+            self.current(fc_module.MISSION_STATE_ACTIVE)
+            self.ap.after(0.3, setattr, self.ap, "armed", False)
+            started = time.monotonic()
+            self.fc.wait_done(timeout=3.0)
+            self.assertGreaterEqual(time.monotonic() - started, 0.3)
+            self.assertIs(self.fc.state.armed, False)
+
+    def test_operator_loiter_during_mission(self):
+        for autopilot in self.each():
+            self.started(autopilot)
+            self.current(fc_module.MISSION_STATE_ACTIVE)
+            self.ap.after(0.2, self.ap.set_mode_now, self.LOITER_MODE[autopilot])
+            self.assertEqual(self.reason(lambda: self.fc.wait_done(timeout=3.0)), FcReason.WRONG_STATE)
+            self.assertIsNone(self.fc._op)
+
+    def test_stale_complete_is_not_the_end(self):
+        for autopilot in self.each():
+            self.started(autopilot)
+            # COMPLETE of the last mission still arriving after MISSION_START
+            for delay in (0.0, 0.1, 0.2):
+                self.ap.after(delay, self.current, fc_module.MISSION_STATE_COMPLETE, 5)
+            self.assertEqual(self.reason(lambda: self.fc.wait_done(timeout=0.5)), FcReason.TIMEOUT)
+            self.fc.start_mission()
+            self.ap.after(0.1, self.current, fc_module.MISSION_STATE_ACTIVE, 0)
+            self.ap.after(0.3, self.current, fc_module.MISSION_STATE_COMPLETE, 3)
+            started = time.monotonic()
+            self.fc.wait_done(timeout=3.0)
+            self.assertGreaterEqual(time.monotonic() - started, 0.3)
+
+    def test_px4_rtl_after_the_mission(self):
+        # PX4 shows RTL for a ReturnToLaunch item
+        self.started(PX4)
+        self.current(fc_module.MISSION_STATE_ACTIVE)
+        self.ap.set_mode_now(self.PX4_RTL)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.RTL))
+        self.assertEqual(self.reason(lambda: self.fc.wait_done(timeout=0.4)), FcReason.TIMEOUT)
+        self.fc.start_mission()
+        self.current(fc_module.MISSION_STATE_ACTIVE)
+        self.ap.after(0.1, self.ap.set_mode_now, self.PX4_RTL)
+        self.ap.after(0.4, setattr, self.ap, "armed", False)
+        started = time.monotonic()
+        self.fc.wait_done(timeout=3.0)
+        self.assertGreaterEqual(time.monotonic() - started, 0.4)
+
+    def test_px4_complete_then_loiter_before_the_wait(self):
+        # PX4 switches to AUTO.LOITER after the last item of a mission without a landing
+        self.started(PX4)
+        self.current(fc_module.MISSION_STATE_ACTIVE)
+        self.current(fc_module.MISSION_STATE_COMPLETE)
+        self.ap.set_mode_now(self.LOITER_MODE[PX4])
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
+        self.fc.wait_done(timeout=1.0)
+
+
 class WaitModeTest(WaitCase):
     def test_wait_mode(self):
         self.start(mode=GUIDED)

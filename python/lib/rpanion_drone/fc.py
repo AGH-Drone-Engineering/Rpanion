@@ -190,8 +190,8 @@ class FlightController:
     """Autopilot state, pose history and commands.
 
     takeoff() enters EXTERNAL and arms. goto, goto_local and move need EXTERNAL and the vehicle armed and in
-    the air. A call that finds or sees another mode or arm state than
-    it needs raises FcError(WRONG_STATE). wait_done() waits for the last motion or landing command.
+    the air. A call that finds or sees another mode or arm state than it needs raises FcError(WRONG_STATE).
+    wait_done() waits for the last motion, landing or start_mission() command.
     """
 
     def __init__(self, url: str = DEFAULT_URL, lock_path: str = DEFAULT_LOCK_PATH,
@@ -212,12 +212,15 @@ class FlightController:
         self._rf_distance_m = 0.0
         self._mission_seq: Optional[int] = None
         self._mission_state = 0
+        # MISSION_CURRENT other than COMPLETE since start_mission(): COMPLETE of the previous mission can
+        # arrive after MISSION_START
+        self._mission_restarted = False
         self._mission_len: Optional[int] = None
         self._landed_state: Optional[int] = None
         self._landed_ns: Optional[int] = None
         self._home: Optional[Tuple[float, float, float]] = None
-        # operation for wait_done: ("point", target) or ("landing", mode set by land()/rtl(), None once
-        # the PX4 precland switch was tried)
+        # operation for wait_done: ("point", target), ("landing", mode set by land()/rtl(), None once
+        # the PX4 precland switch was tried) or ("mission", None)
         self._op: Optional[Tuple[str, Union[Setpoint, FlightMode, None]]] = None
         self._custom_mode: Optional[int] = None
         self._mission_starts_with_takeoff = False
@@ -271,6 +274,9 @@ class FlightController:
             elif mtype == "MISSION_CURRENT":
                 self._mission_seq = msg.seq
                 self._mission_state = msg.mission_state
+                if msg.mission_state != MISSION_STATE_COMPLETE:
+                    self._mission_restarted = True
+                self._cond.notify_all()
             elif mtype == "EXTENDED_SYS_STATE":
                 self._landed_state, self._landed_ns = msg.landed_state, recv_ns
             elif mtype == "HOME_POSITION":
@@ -628,9 +634,11 @@ class FlightController:
                 raise FcError("the uploaded mission starts with Takeoff and the vehicle is in the air",
                               FcReason.WRONG_STATE, "mission starts with Takeoff, start it with a Waypoint after takeoff()")
         self._check_config()
+        with self._cond:
+            self._mission_restarted = False
         self._switch(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
         with self._cond:
-            self._op = None
+            self._op = ("mission", None)
 
     def _require_armed(self) -> None:
         self._require()
@@ -849,17 +857,22 @@ class FlightController:
     # -- waits --
 
     def wait_done(self, timeout: Optional[float] = None, radius: float = DONE_RADIUS_M) -> None:
-        """Returns when the last motion command is within `radius` metres of its target or the vehicle
-        disarmed after land() or rtl(); at once when there is none.
+        """Returns when the last motion command is within `radius` metres of its target, the vehicle
+        disarmed after land() or rtl(), or the mission of start_mission() is complete or the vehicle
+        disarmed; at once when there is none.
 
-        WRONG_STATE when the vehicle leaves EXTERNAL or disarms before a target, or leaves LAND or RTL before
-        the disarm. A target set by another thread during the wait replaces the old one."""
+        WRONG_STATE when the vehicle leaves EXTERNAL or disarms before a target, leaves LAND or RTL before
+        the disarm, or leaves AUTO, RTL and LAND during a mission. A target set by another thread during the
+        wait replaces the old one."""
         def done() -> bool:
             if self._op is None:
                 return True
             kind, target = self._op
             if kind == "landing":
                 return self._armed is False
+            if kind == "mission":
+                return self._armed is False or (self._mission_restarted
+                                                and self._mission_state == MISSION_STATE_COMPLETE)
             last = self._positions.last()
             return last is not None and math.dist(last[1], target[:3]) < radius
 
@@ -868,6 +881,11 @@ class FlightController:
             if kind == "landing":
                 if self._mode not in (FlightMode.LAND, FlightMode.RTL):
                     return "flight mode changed to {0} before the disarm".format(self._mode)
+                return None
+            if kind == "mission":
+                # PX4 shows RTL for a ReturnToLaunch item
+                if self._mode not in (FlightMode.AUTO, FlightMode.RTL, FlightMode.LAND):
+                    return "flight mode changed to {0} during the mission".format(self._mode)
                 return None
             if self._armed is not True:
                 return "vehicle disarmed before the target"
