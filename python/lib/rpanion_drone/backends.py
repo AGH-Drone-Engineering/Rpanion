@@ -29,6 +29,8 @@ class Backend:
     # custom_mode and DO_SET_MODE param1..3 of the mode the first landing target of land()/rtl() switches to
     precland_custom_mode: Optional[int] = None
     precland_params: Tuple[float, float, float] = (0, 0, 0)
+    # AUTO.LOITER after the last item of a mission without a landing
+    mission_end_loiter = False
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         raise NotImplementedError
@@ -117,6 +119,7 @@ class PX4Backend(Backend):
     name = "PX4"
     uses_setpoint_loop = True
     landing_target_px4 = True
+    mission_end_loiter = True
     # VTE_EN=1: the vision target estimator publishes its own landing_target_pose
     required_params = (("COM_OBL_RC_ACT", "==", 5, False), ("RTL_PLD_MD", "==", 0, False),
                        ("PLD_SRCH_TOUT", "==", 0, False), ("RTL_LAND_DELAY", ">=", 0, False),

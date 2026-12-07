@@ -19,7 +19,7 @@ from typing import Callable, Iterable, List, Optional, Tuple, Union
 
 from .backends import fill_mission
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL, Link
-from .mission import MissionItem, Takeoff
+from .mission import Land, MissionItem, ReturnToLaunch, Takeoff
 from .setpoints import Setpoint, SetpointLoop
 from .types import Battery, FcError, FcReason, FcState, FlightMode, GeoPoint, Pose, Stamp, finite
 
@@ -220,13 +220,16 @@ class FlightController:
         # MISSION_CURRENT other than COMPLETE since start_mission(): COMPLETE of the previous mission can
         # arrive after MISSION_START
         self._mission_restarted = False
+        # None, False: the mission on the autopilot was not uploaded by this instance
         self._mission_len: Optional[int] = None
+        self._mission_ends_landing = False
         self._landed_state: Optional[int] = None
         self._landed_ns: Optional[int] = None
         self._home: Optional[Tuple[float, float, float]] = None
         # operation for wait_done: ("point", target), ("landing", mode set by land()/rtl(), None once
-        # the PX4 precland switch was tried) or ("mission", None)
-        self._op: Optional[Tuple[str, Union[Setpoint, FlightMode, None]]] = None
+        # the PX4 precland switch was tried) or ("mission", (ends with Land or ReturnToLaunch, index of
+        # the last item or None))
+        self._op: Optional[Tuple[str, Union[Setpoint, FlightMode, Tuple[bool, Optional[int]], None]]] = None
         self._custom_mode: Optional[int] = None
         self._mission_starts_with_takeoff = False
         self._configured = False
@@ -650,9 +653,10 @@ class FlightController:
         self._check_config()
         with self._cond:
             self._mission_restarted = False
+            end = (self._mission_ends_landing, None if self._mission_len is None else self._mission_len - 1)
         self._switch(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
         with self._cond:
-            self._op = ("mission", None)
+            self._op = ("mission", end)
 
     def _require_armed(self) -> None:
         self._require()
@@ -685,9 +689,15 @@ class FlightController:
                 position = (self._gps.lat, self._gps.lon)
         items = list(items)
         fields = fill_mission(items, position)
+        with self._cond:
+            # a failed upload can leave another mission on the autopilot
+            self._mission_len = None
+            self._mission_ends_landing = False
+            self._mission_starts_with_takeoff = False
         self._link.upload_mission(fields)
         with self._cond:
             self._mission_len = len(items)
+            self._mission_ends_landing = bool(items) and isinstance(items[-1], (Land, ReturnToLaunch))
             self._mission_starts_with_takeoff = bool(items) and isinstance(items[0], Takeoff)
 
     # -- motion (EXTERNAL only) --
@@ -956,8 +966,11 @@ class FlightController:
 
     def wait_done(self, timeout: Optional[float] = None, radius: float = DONE_RADIUS_M) -> None:
         """Returns when the last motion command is within `radius` metres of its target, the vehicle
-        disarmed after land() or rtl(), or the mission of start_mission() is complete or the vehicle
-        disarmed; at once when there is none.
+        disarmed after land() or rtl(), or the mission of start_mission() ended; at once when there is none.
+
+        A mission uploaded by this instance with Land or ReturnToLaunch as the last item ends at the disarm;
+        another mission ends when the autopilot reports it complete, at the disarm, or on PX4 at AUTO.LOITER
+        on the last uploaded item.
 
         WRONG_STATE when the vehicle leaves EXTERNAL or disarms before a target, leaves LAND or RTL before
         the disarm, or leaves AUTO, RTL and LAND during a mission. A target set by another thread during the
@@ -969,8 +982,14 @@ class FlightController:
             if kind == "landing":
                 return self._armed is False
             if kind == "mission":
-                return self._armed is False or (self._mission_restarted
-                                                and self._mission_state == MISSION_STATE_COMPLETE)
+                ends_landing, last = target
+                if self._armed is False:
+                    return True
+                # PX4 reports COMPLETE at a ReturnToLaunch item, before the return flight
+                if ends_landing:
+                    return False
+                return ((self._mission_restarted and self._mission_state == MISSION_STATE_COMPLETE)
+                        or self._mission_end_loiter_locked(last))
             return self._reached_locked(target, radius)
 
         def valid() -> Optional[str]:
@@ -991,6 +1010,16 @@ class FlightController:
                 self._wait_locked(done, valid, timeout, "operation")
             finally:
                 self._op = None
+
+    def _mission_end_loiter_locked(self, last: Optional[int]) -> bool:
+        """PX4 AUTO.LOITER with the last uploaded item current; the heartbeat can precede COMPLETE."""
+        if last is None or self._mode != FlightMode.LOITER or not self._mission_restarted or self._mission_seq is None:
+            return False
+        try:
+            backend = self._link.backend
+        except FcError:
+            return False
+        return backend.mission_end_loiter and backend.mission_index(self._mission_seq) == last
 
     def _reached_locked(self, target: Setpoint, radius: float) -> bool:
         last = self._positions.last()

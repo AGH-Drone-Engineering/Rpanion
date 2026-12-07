@@ -101,7 +101,7 @@ The facade keeps the current operation. `takeoff`, `goto`, `goto_from_home`, `mo
 | `takeoff(alt)` | the drone is closer than `radius` to the take-off point at height `alt` | armed, `EXTERNAL` |
 | `goto`, `goto_from_home`, `move` | the drone is closer than `radius` to the target, distance in 3D | armed, `EXTERNAL` |
 | `land`, `rtl` | the drone disarmed; `radius` is ignored | mode LAND or RTL while armed |
-| `start_mission()` | the autopilot reports the mission complete in `MISSION_CURRENT`, or the drone disarmed; `radius` is ignored | mode AUTO, RTL or LAND while armed |
+| `start_mission()` | mission uploaded with `upload_mission` on this `d.fc` and ending with `Land` or `ReturnToLaunch`: the drone disarmed. Other missions: the autopilot reports the mission complete in `MISSION_CURRENT`, the drone disarmed, or on PX4 the mode changes to `LOITER` while the last uploaded item is current. `radius` is ignored | mode AUTO, RTL or LAND while armed |
 | none | at once | none |
 
 - `landing_target_pixel` does not change the operation.
@@ -271,7 +271,9 @@ In PX4 moving the RC sticks can switch to `POSITION`, depending on `MAN_OVERRIDE
 - `Land` in a mission behaves the same whether or not the script sends `landing_target_pixel`: ArduPilot with `PLND_ENABLED = 1` uses `LANDING_TARGET`, PX4 does not.
 - After the last item of a mission that does not land, ArduPilot stays in `AUTO` and PX4 switches to `AUTO.LOITER`, so `state.mode` is `LOITER`.
 - `ReturnToLaunch` in a mission: PX4 changes the mode to RTL, ArduCopter stays in `AUTO`.
-- `wait_done` after `start_mission()` returns when the autopilot reports the mission complete or the drone disarms. A mode other than AUTO, RTL and LAND during the mission raises `WRONG_STATE`, for example the pilot switching to LOITER.
+- `wait_done` after `start_mission()` for a mission uploaded on this `d.fc` with `Land` or `ReturnToLaunch` as the last item returns when the drone disarms. PX4 reports the mission complete when it reaches a `ReturnToLaunch` item and flies home in RTL after that.
+- For other missions `wait_done` returns when the autopilot reports the mission complete or the drone disarms. On PX4 it also returns when the mode changes to `LOITER` while the last uploaded item is current, because the heartbeat with `LOITER` can arrive before the complete state.
+- A mode other than AUTO, RTL and LAND during the mission raises `WRONG_STATE`, for example the pilot switching to LOITER before the last item. A mission from Mission Planner, QGroundControl or a failed upload counts as not uploaded on this `d.fc`.
 
 ```python
 from rpanion_drone import Drone, ReturnToLaunch, Waypoint

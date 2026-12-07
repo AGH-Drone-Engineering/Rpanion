@@ -5,7 +5,7 @@ import unittest
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
-from rpanion_drone import FcError, FcReason, FlightMode
+from rpanion_drone import FcError, FcReason, FlightMode, Land, ReturnToLaunch, Waypoint
 from rpanion_drone import fc as fc_module
 
 from .fake_autopilot import FcCase
@@ -43,8 +43,8 @@ class WaitDoneTest(WaitCase):
     def test_wait_done_point(self):
         self.in_air()
         self.fc._goto_local(5.0, 0.0, -5.0, 0.0)
-        self.ap.after(0.3, setattr, self.ap, "position", (4.8, 0.0, -5.0))
         started = time.monotonic()
+        self.ap.after(0.3, setattr, self.ap, "position", (4.8, 0.0, -5.0))
         self.fc.wait_done()
         self.assertGreaterEqual(time.monotonic() - started, 0.3)
         self.fc._goto_local(5.0, 0.0, -5.0, 0.0)
@@ -108,10 +108,10 @@ class WaitDoneTest(WaitCase):
     def test_new_target_replaces_the_old_one(self):
         self.in_air()
         self.fc._goto_local(5.0, 0.0, -5.0, 0.0)
+        started = time.monotonic()
         self.ap.after(0.1, self.fc._goto_local, 0.0, 9.0, -5.0, 0.0)
         self.ap.after(0.3, setattr, self.ap, "position", (5.0, 0.0, -5.0))
         self.ap.after(0.5, setattr, self.ap, "position", (0.0, 9.0, -5.0))
-        started = time.monotonic()
         self.fc.wait_done(timeout=3.0)
         self.assertGreaterEqual(time.monotonic() - started, 0.5)
 
@@ -141,6 +141,23 @@ class MissionWaitTest(WaitCase):
         self.fc.start_mission()
         self.assertEqual(self.fc.state.mode, FlightMode.AUTO)
 
+    def uploaded(self, autopilot, items, seq=0):
+        """As started(), with `items` uploaded before the start and item `seq` active."""
+        self.start(autopilot=autopilot, mode=START_MODE[autopilot])
+        self.ap.landed_state = IN_AIR
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.landed is False))
+        self.fc.upload_mission(items)
+        self.current(fc_module.MISSION_STATE_COMPLETE, seq=5)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc._mission_state == fc_module.MISSION_STATE_COMPLETE))
+        self.fc.start_mission()
+        self.current(fc_module.MISSION_STATE_ACTIVE, seq=self.autopilot_seq(autopilot, seq))
+        self.assertTrue(self.ap.wait_for(lambda: self.fc._mission_restarted))
+
+    @staticmethod
+    def autopilot_seq(autopilot, index):
+        return index + 1 if autopilot == ARDU else index
+
     def test_start_mission_sets_the_operation(self):
         for autopilot in self.each():
             self.started(autopilot)
@@ -149,9 +166,9 @@ class MissionWaitTest(WaitCase):
     def test_complete_while_hovering_in_auto(self):
         # ArduCopter stays in AUTO after the last item of a mission without a landing
         self.started(ARDU)
+        started = time.monotonic()
         self.ap.after(0.2, self.current, fc_module.MISSION_STATE_ACTIVE)
         self.ap.after(0.4, self.current, fc_module.MISSION_STATE_COMPLETE)
-        started = time.monotonic()
         self.fc.wait_done(timeout=3.0)
         self.assertGreaterEqual(time.monotonic() - started, 0.4)
         self.assertEqual(self.fc.state.mode, FlightMode.AUTO)
@@ -162,8 +179,8 @@ class MissionWaitTest(WaitCase):
         for autopilot in self.each():
             self.started(autopilot)
             self.current(fc_module.MISSION_STATE_ACTIVE)
-            self.ap.after(0.3, setattr, self.ap, "armed", False)
             started = time.monotonic()
+            self.ap.after(0.3, setattr, self.ap, "armed", False)
             self.fc.wait_done(timeout=3.0)
             self.assertGreaterEqual(time.monotonic() - started, 0.3)
             self.assertIs(self.fc.state.armed, False)
@@ -184,9 +201,9 @@ class MissionWaitTest(WaitCase):
                 self.ap.after(delay, self.current, fc_module.MISSION_STATE_COMPLETE, 5)
             self.assertEqual(self.reason(lambda: self.fc.wait_done(timeout=0.5)), FcReason.TIMEOUT)
             self.fc.start_mission()
+            started = time.monotonic()
             self.ap.after(0.1, self.current, fc_module.MISSION_STATE_ACTIVE, 0)
             self.ap.after(0.3, self.current, fc_module.MISSION_STATE_COMPLETE, 3)
-            started = time.monotonic()
             self.fc.wait_done(timeout=3.0)
             self.assertGreaterEqual(time.monotonic() - started, 0.3)
 
@@ -199,9 +216,9 @@ class MissionWaitTest(WaitCase):
         self.assertEqual(self.reason(lambda: self.fc.wait_done(timeout=0.4)), FcReason.TIMEOUT)
         self.fc.start_mission()
         self.current(fc_module.MISSION_STATE_ACTIVE)
+        started = time.monotonic()
         self.ap.after(0.1, self.ap.set_mode_now, self.PX4_RTL)
         self.ap.after(0.4, setattr, self.ap, "armed", False)
-        started = time.monotonic()
         self.fc.wait_done(timeout=3.0)
         self.assertGreaterEqual(time.monotonic() - started, 0.4)
 
@@ -213,6 +230,75 @@ class MissionWaitTest(WaitCase):
         self.ap.set_mode_now(self.LOITER_MODE[PX4])
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
         self.fc.wait_done(timeout=1.0)
+
+
+    def test_px4_complete_at_the_rtl_item_waits_for_the_disarm(self):
+        # PX4 reports COMPLETE at a ReturnToLaunch item, then flies home in RTL
+        items = [Waypoint(47.1, 19.1, 10), Waypoint(47.2, 19.1, 10), ReturnToLaunch()]
+        self.uploaded(PX4, items, seq=1)
+        started = time.monotonic()
+        self.ap.after(0.1, self.current, fc_module.MISSION_STATE_COMPLETE, 2)
+        self.ap.after(0.2, self.ap.set_mode_now, self.PX4_RTL)
+        self.ap.after(0.6, setattr, self.ap, "armed", False)
+        self.fc.wait_done(timeout=3.0)
+        self.assertGreaterEqual(time.monotonic() - started, 0.6)
+        self.assertIs(self.fc.state.armed, False)
+
+    def test_complete_at_the_land_item_waits_for_the_disarm(self):
+        for autopilot in self.each():
+            self.uploaded(autopilot, [Waypoint(47.1, 19.1, 10), Land()], seq=1)
+            started = time.monotonic()
+            self.ap.after(0.1, self.current, fc_module.MISSION_STATE_COMPLETE, self.autopilot_seq(autopilot, 1))
+            self.ap.after(0.5, setattr, self.ap, "armed", False)
+            self.fc.wait_done(timeout=3.0)
+            self.assertGreaterEqual(time.monotonic() - started, 0.5)
+
+    def test_complete_ends_an_uploaded_mission_without_a_landing(self):
+        for autopilot in self.each():
+            self.uploaded(autopilot, [Waypoint(47.1, 19.1, 10), Waypoint(47.2, 19.1, 10)], seq=1)
+            self.ap.after(0.2, self.current, fc_module.MISSION_STATE_COMPLETE, self.autopilot_seq(autopilot, 1))
+            self.fc.wait_done(timeout=3.0)
+            self.assertIs(self.fc.state.armed, True)
+
+    def test_failed_upload_forgets_the_landing_end(self):
+        self.uploaded(PX4, [Waypoint(47.1, 19.1, 10), ReturnToLaunch()], seq=1)
+        self.ap.mission_result = mavlink.MAV_MISSION_NO_SPACE
+        with self.assertRaises(FcError):
+            self.fc.upload_mission([Waypoint(47.1, 19.1, 10), ReturnToLaunch()])
+        self.fc.start_mission()
+        self.current(fc_module.MISSION_STATE_ACTIVE, 0)
+        self.ap.after(0.2, self.current, fc_module.MISSION_STATE_COMPLETE, 1)
+        self.fc.wait_done(timeout=3.0)
+        self.assertIs(self.fc.state.armed, True)
+
+    def test_px4_loiter_before_complete_on_the_last_item(self):
+        self.uploaded(PX4, [Waypoint(47.1, 19.1, 10), Waypoint(47.2, 19.1, 10)], seq=1)
+        started = time.monotonic()
+        self.ap.after(0.2, self.ap.set_mode_now, self.LOITER_MODE[PX4])
+        self.ap.after(0.4, self.current, fc_module.MISSION_STATE_COMPLETE, 1)
+        self.fc.wait_done(timeout=3.0)
+        self.assertGreaterEqual(time.monotonic() - started, 0.2)
+        self.assertEqual(self.fc.state.mode, FlightMode.LOITER)
+        self.assertIsNone(self.fc._op)
+
+    def test_px4_loiter_on_an_earlier_item(self):
+        self.uploaded(PX4, [Waypoint(47.1, 19.1, 10), Waypoint(47.2, 19.1, 10)], seq=0)
+        self.ap.after(0.2, self.ap.set_mode_now, self.LOITER_MODE[PX4])
+        self.assertEqual(self.reason(lambda: self.fc.wait_done(timeout=3.0)), FcReason.WRONG_STATE)
+
+    def test_px4_loiter_on_the_last_item_of_a_mission_with_a_landing(self):
+        for last in (ReturnToLaunch(), Land()):
+            with self.subTest(last=last):
+                self.uploaded(PX4, [Waypoint(47.1, 19.1, 10), last], seq=1)
+                self.ap.after(0.2, self.ap.set_mode_now, self.LOITER_MODE[PX4])
+                self.assertEqual(self.reason(lambda: self.fc.wait_done(timeout=3.0)), FcReason.WRONG_STATE)
+                self.fc.close()
+                self.ap.close()
+
+    def test_ardupilot_loiter_on_the_last_item(self):
+        self.uploaded(ARDU, [Waypoint(47.1, 19.1, 10), Waypoint(47.2, 19.1, 10)], seq=1)
+        self.ap.after(0.2, self.ap.set_mode_now, LOITER)
+        self.assertEqual(self.reason(lambda: self.fc.wait_done(timeout=3.0)), FcReason.WRONG_STATE)
 
 
 class WaitUntilModeTest(WaitCase):
@@ -233,8 +319,8 @@ class WaitUntilModeTest(WaitCase):
                      lambda: (self.fc._goto_local(5.0, 0.0, -5.0, 0.0), self.fc.wait_done())):
             self.ap.heartbeats = True
             self.assertTrue(self.ap.wait_for(lambda: self.fc.state.connected))
-            self.ap.after(0.1, setattr, self.ap, "heartbeats", False)
             started = time.monotonic()
+            self.ap.after(0.1, setattr, self.ap, "heartbeats", False)
             self.assertEqual(self.reason(wait), FcReason.NOT_CONNECTED)
             self.assertLess(time.monotonic() - started, fc_module.CONNECTION_TIMEOUT_S + 1)
 
