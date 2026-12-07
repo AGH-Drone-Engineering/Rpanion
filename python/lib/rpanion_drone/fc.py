@@ -557,11 +557,16 @@ class FlightController:
         self._check_config()
         self._enter_external()
 
-    def _enter_external(self) -> None:
-        """set_mode(EXTERNAL) after the config check; ends the operation."""
+    def _enter_external(self, check: Optional[Callable[[], None]] = None) -> None:
+        """set_mode(EXTERNAL) after the config check; ends the operation.
+
+        `check` raises FcError with self._cond held, before the stream starts and where the mode command
+        reads the mode at the call."""
         px4 = self._link.backend.uses_setpoint_loop
         with self._mode_lock:
             with self._cond:
+                if check is not None:
+                    check()
                 airborne = self._check_external_entry_locked()
                 pose = self._require_pose() if px4 or airborne else None
                 here = None if pose is None else Setpoint(pose.north, pose.east, pose.down, pose.yaw)
@@ -574,7 +579,7 @@ class FlightController:
                         self._entering_external = False
                         raise
             try:
-                self._set_mode(FlightMode.EXTERNAL)
+                self._set_mode(FlightMode.EXTERNAL, check=check)
             finally:
                 with self._cond:
                     self._entering_external = False
@@ -705,7 +710,7 @@ class FlightController:
             self._check_takeoff_locked()
             self._require_pose()
         # also when already in EXTERNAL: the PX4 stream stops at a disarm while the heartbeat shows OFFBOARD
-        self._enter_external()
+        self._enter_external(self._check_takeoff_locked)
         with self._cond:
             self._check_external_locked()
             self._check_takeoff_locked()

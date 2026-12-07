@@ -102,8 +102,8 @@ class CommandRulesTest(FcCase):
             self.ground(autopilot, LOITER_MODE[autopilot])
             enter = self.fc._enter_external
 
-            def enter_then_operator_loiter():
-                enter()
+            def enter_then_operator_loiter(*args, **kwargs):
+                enter(*args, **kwargs)
                 self.ap.set_mode_now(LOITER_MODE[autopilot])
                 self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.LOITER))
             self.fc._enter_external = enter_then_operator_loiter
@@ -111,6 +111,22 @@ class CommandRulesTest(FcCase):
             self.assertEqual(err.reason, FcReason.WRONG_STATE)
             self.assertEqual(self.sent_commands(ARM, TAKEOFF), [])
             self.assertFalse(self.fc._setpoints.running)
+
+    def test_takeoff_operator_arms_before_the_switch(self):
+        for autopilot in self.each():
+            self.ground(autopilot, LOITER_MODE[autopilot])
+            enter = self.fc._enter_external
+
+            def operator_arms_then_enter(*args, **kwargs):
+                self.arm_fake()
+                enter(*args, **kwargs)
+            self.fc._enter_external = operator_arms_then_enter
+            err = self.reason(lambda: self.fc.takeoff(5))
+            self.assertEqual((err.reason, err.detail), (FcReason.WRONG_STATE, "already armed"))
+            self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
+            self.assertEqual(self.ap.messages("SET_POSITION_TARGET_LOCAL_NED"), [])
+            self.assertFalse(self.fc._setpoints.running)
+            self.assertEqual(self.fc.state.mode, FlightMode.LOITER)
 
     def test_takeoff_altitude_above_zero(self):
         self.ground_external(mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)

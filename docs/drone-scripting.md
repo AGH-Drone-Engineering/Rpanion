@@ -85,7 +85,7 @@ Rejection by the autopilot: `FcError(REJECTED)` with `detail`, see [Errors](#err
 
 - `set_mode` accepts `EXTERNAL` and `LOITER`; any other mode raises `FcError(REJECTED)`.
 - `alt` of `takeoff` is measured from the take-off position. Both autopilots set home at the arm, so afterwards `alt` of `goto` above home is the same height. `takeoff` requests a new `HOME_POSITION` after the arm.
-- `takeoff` first sets `EXTERNAL` the way `set_mode(EXTERNAL)` does, also when the mode already is `EXTERNAL`. A refused or unconfirmed mode command raises and the facade does not arm. A mode change between the switch and the arm raises `WRONG_STATE`.
+- `takeoff` first sets `EXTERNAL` the way `set_mode(EXTERNAL)` does, also when the mode already is `EXTERNAL`. The facade checks disarmed and not in the air again together with the start of the setpoint stream and the mode command, so a pilot arm before the switch raises `WRONG_STATE` and no mode command is sent. A refused or unconfirmed mode command raises and the facade does not arm. A mode change between the switch and the arm raises `WRONG_STATE`.
 - On ArduPilot a `MAV_CMD_NAV_TAKEOFF` that is rejected or times out makes the facade disarm.
 - On PX4 a failed arm moves the stream target back to the current position.
 - `goto_from_home` takes home from `HOME_POSITION` at every call, so a new home after an EKF origin reset is used. Home is the point of the last arm. Without `HOME_POSITION` within 2 s it raises `FcError(NO_TELEMETRY)` and sends nothing.
