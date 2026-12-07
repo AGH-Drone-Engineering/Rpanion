@@ -46,7 +46,7 @@ Fork of [stephendade/Rpanion-server](https://github.com/stephendade/Rpanion-serv
 - **Cloud Upload** page: rsync over SSH to a server, optionally only while disarmed.
 
 **[Drone scripting](docs/drone-scripting.md)**
-- `rpanion_drone` for scripts on the drone: `d.fc` for modes, takeoff, moves, waiting, missions and landing; `d.landing_target_pixel`, `d.track` and `d.hover` for camera-guided flight;
+- `rpanion_drone` for scripts on the drone: `d.fc` for modes, takeoff, moves, waiting, missions and landing; `d.landing_target_pixel` and `d.track` for camera-guided flight;
   `d.camera` for frames and recording.
 - Frame buffer protocol for other readers: [docs/vision-buffer.md](docs/vision-buffer.md).
 

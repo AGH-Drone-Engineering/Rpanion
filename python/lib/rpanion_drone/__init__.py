@@ -108,28 +108,6 @@ class Drone:
                 self.landing_target_pixel(*pixel)
         self.fc._track_landing(step, timeout)
 
-    def hover(self, detect: Callable[[], Optional[Tuple[float, float]]], seconds: float,
-              alt: Optional[float] = None) -> None:
-        """Holds for `seconds` over the buffer pixel (u, v) detect() returns, at most 20 calls a second; holds
-        the position while it returns None. `alt`: first to `alt` m above home over the current position.
-
-        Needs EXTERNAL, armed, in the air. ArduCopter: LOITER with precision loiter, then EXTERNAL again.
-        PX4: EXTERNAL target over the point at the held altitude. No operation for wait_done afterwards.
-        """
-        seconds = finite("seconds", seconds)
-        if seconds <= 0.0:
-            raise ValueError("seconds must be above 0, got {0:g}".format(seconds))
-        if not callable(detect):
-            raise ValueError("detect must be callable")
-        alt = None if alt is None else finite("alt", alt)
-        if alt is not None and alt <= 0.0:
-            raise ValueError("alt must be above 0, got {0:g}".format(alt))
-
-        def angles():
-            pixel = detect()
-            return None if pixel is None else self._pixel_angles(*pixel)
-        self.fc._hover(angles, seconds, alt)
-
     def _pixel_angles(self, u: float, v: float):
         from .calibration import pixel_angles
 

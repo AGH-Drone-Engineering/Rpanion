@@ -32,12 +32,12 @@ with Drone() as d:
   | none | `STATUSTEXT` | `FcError.detail` |
 
   10 Hz is enough. ArduPilot 4.7 skips `SRn_*` lines in a parameter file without a warning; a firmware update converts stored values. Mission Planner or QGroundControl connected through the router override the rates while connected. PX4 sends `EXTENDED_SYS_STATE` by default in every MAVLink mode except Iridium. ArduCopter 4.6 sends it in no stream. The facade asks ArduPilot for it every 200 ms on its link, once per connection and again after an autopilot reboot; without the message `state.landed` is `None`. `STATUSTEXT` is sent by the autopilot without a rate setting. PX4 sends it on a link only while a GCS heartbeat arrives on that link, for example from QGroundControl through the router.
-- **Mode changes:** the facade changes the mode only in `set_mode`, `takeoff`, `land`, `rtl` and `start_mission`, on ArduCopter in `d.hover`, and on PX4 at the first `landing_target_pixel` after `land` or `rtl`. Every other call checks that mode and arm state are what it needs and raises `FcError(WRONG_STATE)` otherwise. The same check runs during every wait.
+- **Mode changes:** the facade changes the mode only in `set_mode`, `takeoff`, `land`, `rtl` and `start_mission`, and on PX4 at the first `landing_target_pixel` after `land` or `rtl`. Every other call checks that mode and arm state are what it needs and raises `FcError(WRONG_STATE)` otherwise. The same check runs during every wait.
 - **Arming:** only `takeoff` arms. There is no `arm()`. `takeoff` sets `EXTERNAL` itself before the arm, also after a landing or a disarm. This holds on both autopilots.
 - **Script dies in `EXTERNAL`:**
   - ArduPilot: the facade does nothing. The drone flies to the last target and hovers in GUIDED until the pilot or GCS takes over. `GUID_TIMEOUT` does not apply to position targets; `FS_GCS_*` reacts only to a GCS heartbeat from system 255.
   - PX4: the setpoint stream stops with the script. PX4 leaves OFFBOARD after `COM_OF_LOSS_T` and `COM_OBL_RC_ACT = 5` makes it hold. `d.close()` and leaving the `with` block stop the stream the same way.
-- **Pilot sticks:** ArduPilot ignores the sticks in GUIDED and AUTO. During `d.hover` ArduCopter is in LOITER, where the sticks act when RC is connected: roll and pitch move the drone and the throttle stick sets the climb rate. The throttle stick must be centred for the drone to hold altitude. See [Pilot](#pilot).
+- **Pilot sticks:** ArduPilot ignores the sticks in GUIDED and AUTO. See [Pilot](#pilot).
 - **Security:** no access control; anyone on the drone's network can already send MAVLink through the router.
 
 ## Drone
@@ -47,7 +47,6 @@ with Drone() as d:
 | `Drone(calibration=None, rangefinder_id=None, *, fc_url, fc_lock_path, vision_path, vision_ctl_path)` | `calibration`: camera calibration file, OpenCV FileStorage or `camera_info` YAML. `rangefinder_id`: `DISTANCE_SENSOR` id of the downward rangefinder; `None` takes the first downward sensor seen after the connection. Other arguments are for tests. Context manager. |
 | `d.fc` → `FlightController` | opened on first access, takes the lock |
 | `d.camera` → `Camera` | opened on first access |
-| `d.hover(detect, seconds, alt=None)` | see [d.hover](#dhover) |
 | `d.landing_target_pixel(u, v, height=None)` → `str` | see [Camera calls](#camera-calls) |
 | `d.track(detect, timeout=None)` | see [Camera calls](#camera-calls) |
 | `d.close()` | releases resources; does not change the flight |
@@ -105,7 +104,6 @@ The facade keeps the current operation. `takeoff`, `goto`, `goto_from_home`, `mo
 | none | at once | none |
 
 - `landing_target_pixel` does not change the operation.
-- After `d.hover` there is no operation, so `wait_done` returns at once.
 - `d.track` without a `land()` or `rtl()` operation raises `WRONG_STATE` at once and leaves the operation unchanged. Its loop waits for the end of `land()` or `rtl()` the same way and clears the operation when the loop returns or raises.
 - A new target set during the wait replaces the old one; `wait_done` waits for the new one.
 - A pilot mode change during the wait raises `FcError(WRONG_STATE)`.
@@ -131,7 +129,6 @@ The stream does not start again by itself. On the ground the drone is disarmed, 
 | Call | Returns | Action |
 |---|---|---|
 | `d.landing_target_pixel(u, v, height=None)` | the height source `str` | sends one `LANDING_TARGET` to the autopilot. Height: `height` gives `"given"`, the rangefinder `"rangefinder"`, altitude above home `"altitude"`, in that order. PX4: the first target during `land()` or `rtl()` then switches to AUTO.PRECLAND, see [Precision landing](#precision-landing) |
-| `d.hover(detect, seconds, alt=None)` | `None` after `seconds`; with `alt` after the climb and `seconds` | holds over the point `detect()` reports, see [d.hover](#dhover) |
 | `d.track(detect, timeout=None)` | `None` when the drone disarms after `land()` or `rtl()` | calls `detect()` up to 20 times a second. For each `(u, v)` it returns, `track` calls `landing_target_pixel(u, v)`; for `None` it sends nothing. Needs `land()` or `rtl()` as the last operation, otherwise `FcError(WRONG_STATE)` at once. During the loop: `NOT_CONNECTED` after 3 s without a heartbeat, `WRONG_STATE` when the mode leaves LAND and RTL before the disarm, `TIMEOUT` after `timeout` seconds. Errors of `detect` and `landing_target_pixel` end the call, for example `REJECTED` when PX4 refuses AUTO.PRECLAND |
 
 `u, v` is the target centre in buffer image pixels, x right, y down. `detect` is the script's detector: a function without arguments that reads the current camera frame and returns `(u, v)` or `None`. The calls raise `CalibrationError` for a missing or unfitting calibration, `CameraError` and `FcError`. `height` is the height of the camera above the target in metres; `height` 0 or less raises `FcError(TARGET_NOT_BELOW)`, as does a line of sight that does not point below the drone.
@@ -149,33 +146,6 @@ Rangefinder: a downward `DISTANCE_SENSOR` with the `id` of `Drone(rangefinder_id
 - ArduPilot applies `PLND_YAW_ALIGN`, `PLND_CAM_POS_*` and `PLND_LAG`; the script does not correct for them.
 - PX4: the facade takes the camera at the centre of the drone. PX4 uses the position without a landing target estimator; `LTEST_*` parameters have no effect.
 - PX4 uses the `LANDING_TARGET` time from the Pi monotonic clock only after MAVLink `TIMESYNC` has converged on the facade's link; before that it uses the time of reception. Another component on the same link that answers `TIMESYNC` with a different clock shifts the target times.
-
-### d.hover
-
-`d.hover(detect, seconds, alt=None)` blocks for `seconds`. During that time the drone holds over the point `detect()` reports; `detect()` is called up to 20 times a second. While it returns `None` the drone holds its position. `d.hover` needs `EXTERNAL`, armed and in the air, as `goto` does, and checks the [required parameters](#required-parameters). `seconds` and `alt` must be finite and above 0 and `detect` callable, otherwise `ValueError`.
-
-With `alt` the drone first flies in `EXTERNAL` to `alt` metres above home over its current position. The hover starts when the drone is within 0.5 m of that point.
-
-ArduCopter uses its precision loiter:
-
-1. The facade switches to LOITER.
-2. It sends `MAV_CMD_DO_AUX_FUNCTION` with function 39, `PRECISION_LOITER`, switch high. A refusal raises `FcError(REJECTED)`.
-3. For each pixel it sends `landing_target_pixel`. LOITER uses the target with `PLND_ENABLED = 1`.
-4. At the end and after an error, also when the LOITER confirmation times out, it sends function 39 switch low if it sent switch high. If it sent the LOITER command and the mode is still LOITER with the drone armed, it switches back to `EXTERNAL`. A mode change by the pilot before the LOITER command raises `FcError(WRONG_STATE)` and the facade sends nothing.
-
-With RC connected the pilot's sticks act in LOITER: roll and pitch move the drone and the throttle stick sets the climb rate. The throttle stick must be centred for the drone to hold altitude.
-
-A mode change or a disarm during the hover raises `FcError(WRONG_STATE)`. The facade then sends switch low and leaves the mode as it is.
-
-PX4 has no precision loiter, so the drone stays in `EXTERNAL`. At the start the stream target moves to the current position at the altitude of the current target, or at `alt`. For each pixel the target moves over the point seen in the pixel at that altitude. The height of the camera above the point comes from the rangefinder, otherwise from the altitude above home, as for `landing_target_pixel`. A mode change or a disarm raises `FcError(WRONG_STATE)`.
-
-```python
-def detect():
-    frame = d.camera.read(timeout=0.2)
-    return None if frame is None else find_marker(frame)   # (u, v) or None, user code
-
-d.hover(detect, 10, alt=8)
-```
 
 ## Precision landing
 
@@ -196,7 +166,7 @@ d.track(detect)
 
 ### Required parameters
 
-The facade reads these parameters and never sets them. The check runs at the first call of `takeoff`, `set_mode(EXTERNAL)`, `goto`, `goto_from_home`, `move`, `d.hover` and `start_mission`. It never runs for `disarm`, `land`, `rtl`, `set_mode(LOITER)`, `landing_target_pixel`, `d.track` and `wait_*`, so those work on a drone that the script finds in the air.
+The facade reads these parameters and never sets them. The check runs at the first call of `takeoff`, `set_mode(EXTERNAL)`, `goto`, `goto_from_home`, `move` and `start_mission`. It never runs for `disarm`, `land`, `rtl`, `set_mode(LOITER)`, `landing_target_pixel`, `d.track` and `wait_*`, so those work on a drone that the script finds in the air.
 
 | ArduPilot | PX4 |
 |---|---|
@@ -291,7 +261,7 @@ with Drone() as d:
 
 ## Example
 
-Take-off, waypoints, landing and a second take-off, then a hover over a target and an RTL with a landing target.
+Take-off, waypoints, landing and a second take-off, then an RTL with a landing target.
 
 ```python
 from rpanion_drone import Drone
@@ -312,8 +282,6 @@ with Drone(calibration="cam.yaml") as d:
 
     fc.takeoff(8)
     fc.wait_done()
-
-    d.hover(detect, 10, alt=5)
 
     fc.rtl()
     d.track(detect)
@@ -372,7 +340,6 @@ NaN or infinity in a position, offset, yaw, altitude, angle, pixel, height or mi
 | `EXTERNAL` | GUIDED, one message per command | OFFBOARD, setpoint stream at 10 Hz |
 | `takeoff` | GUIDED, arm, then `MAV_CMD_NAV_TAKEOFF`; a failed takeoff command disarms | stream, OFFBOARD, stream target at the climb height, then arm |
 | `land()` | LAND | AUTO.LAND |
-| `d.hover` | LOITER with precision loiter, then GUIDED | stays in OFFBOARD, stream target over the point |
 | Target during `land()` or `rtl()` | used in LAND and RTL | used after the facade switches to AUTO.PRECLAND at the first target |
 | Script dies in `EXTERNAL` | stays in GUIDED and hovers at the last target | holds after `COM_OF_LOSS_T` with `COM_OBL_RC_ACT = 5` |
 | Link loss | stays in GUIDED; the next motion command works | holds; the next motion command raises `WRONG_STATE` |
