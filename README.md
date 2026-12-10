@@ -83,4 +83,6 @@ with Drone() as d:
 - Installing, supported boards: [docs/installing.md](docs/installing.md).
 - Development, tests: [docs/development.md](docs/development.md).
 - Package, master device, disk images: [docs/releasing.md](docs/releasing.md).
+- Full 1:1 backup of a device onto a USB disk, restored with Raspberry Pi Imager: `sudo deploy/create_image_ondevice.sh --backup <dir on USB>`,
+  see [docs/releasing.md](docs/releasing.md#backup-and-restore).
 - Changes: [CHANGELOG.md](CHANGELOG.md).
