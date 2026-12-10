@@ -1,5 +1,17 @@
 ### Changelog
 
+#### v1.2.0 (fork)
+ - Drone facade: `rpanion_drone` on ArduCopter and PX4 with one API: `takeoff`, `goto`, `goto_from_home`, `move`,
+   `land`, `rtl`, missions, `wait_done`, `wait_until_mode`; precision landing with `d.track(detect)` after `land()` or `rtl()`
+ - Flight controller: saved link settings kept on stop, errors and a missing device; USB FC reopened by its by-id link;
+   reboot refused when the FC is not connected
+ - Camera: startup start retried, saved settings kept
+ - PPP: saved port kept when it is not connected
+ - Terminal page: system memory and CPU
+ - Reset settings restarts Rpanion-server
+ - System page: Documentation link
+ - `ros/`: ROS 2 Jazzy container with MAVROS and a vision buffer example
+
 #### v1.1.0 (fork)
  - Network: Wi-Fi access point fallback with watchdog and auto-reconnect, Wi-Fi power save off, Ethernet
    DHCP client with DHCP server fallback (10.0.3.1) for a direct cable, static Ethernet IP aliases, network page redesign
