@@ -28,6 +28,12 @@ done
 [ -f "$ROOT/etc/passwd" ] && [ -f "$ROOT/etc/shadow" ] || die "$ROOT has no etc/passwd or etc/shadow"
 [ -f "$BOOT/cmdline.txt" ] || [ -f "$BOOT/config.txt" ] || die "$BOOT has no cmdline.txt or config.txt"
 
+CHECKOUT="$ROOT/home/pi/Rpanion-server"
+if [ -d "$CHECKOUT/.git" ]; then
+    branch=$(git -C "$CHECKOUT" -c safe.directory="$CHECKOUT" symbolic-ref --short HEAD 2>/dev/null || true)
+    [ "$branch" = master ] || die "$CHECKOUT is not on master"
+fi
+
 IS_ROOT=0
 [ "$(id -u)" -ne 0 ] || IS_ROOT=1
 WORK=$(mktemp -d)
@@ -41,7 +47,7 @@ INSTANCE_ID="rpanion-image-$(date -u +%Y%m%d%H%M%S)"
 # openssl passwd -6 raspberry
 # shellcheck disable=SC2016
 PI_HASH='$6$s1.U4Gw6Uwyc1gqN$00rrxFn/zNmJKqeqotl4.xVHPX1NXO.3ZyOiPlVDg86KYb46TvX8IfR4MJQsE6vkVgj5CJglFE1P8QcLwB5lW.'
-# config/user.json of the .deb (admin/admin), no trailing newline
+# config/user.json of the repository (admin/admin), no trailing newline
 # shellcheck disable=SC2016
 FACTORY_USERS='[
   {
@@ -131,17 +137,38 @@ if [ -f "$ROOT/etc/shadow-" ]; then
     cat "$WORK/shadow" > "$ROOT/etc/shadow-"
 fi
 
-## Home of pi: skel only
+## Home of pi: skel and the Rpanion checkout
 PI_IDS=$(ids_of pi)
 [ -n "$PI_IDS" ] || die "no pi entry in etc/passwd"
 PI_HOME="$ROOT/home/pi"
 writable "$PI_HOME"
 [ -d "$PI_HOME" ] || install -d -m 700 "$PI_HOME"
 HOME_MODE=$(stat -c %a "$PI_HOME")
-empty_dir "$PI_HOME"
+find "$PI_HOME" -mindepth 1 -maxdepth 1 ! -name Rpanion-server -exec rm -rf --one-file-system -- {} +
 cp -a -- "$ROOT/etc/skel/." "$PI_HOME/"
 chmod "$HOME_MODE" "$PI_HOME"
 chown_if_root "$PI_IDS" "$PI_HOME"
+
+## Rpanion checkout: committed master with build/, node_modules/, python/.venv/ and mavlink-routerd
+if [ -d "$CHECKOUT/.git" ] && [ ! -L "$CHECKOUT" ]; then
+    writable "$CHECKOUT"
+    g() { git -C "$CHECKOUT" -c safe.directory="$CHECKOUT" "$@"; }
+    g reset -q --hard
+    # Other ignored and untracked files: dev-mode config, caches, local notes
+    g clean -q -ffdx -e /build/ -e /node_modules/ -e /python/.venv/ -e /mavlink-routerd
+    g for-each-ref --format='%(refname)' refs/heads refs/remotes refs/stash | while read -r ref; do
+        [ "$ref" = refs/heads/master ] || g update-ref -d "$ref"
+    done
+    g tag -l | { grep -vE '^(v[0-9]|latest$)' || true; } | while read -r tag; do g tag -d "$tag" >/dev/null; done
+    g remote | { grep -vx origin || true; } | while read -r remote; do g remote remove "$remote"; done
+    g config --remove-section user 2>/dev/null || true
+    g worktree prune
+    g reflog expire --expire=now --all
+    g gc -q --prune=now
+    chown_if_root "$PI_IDS" "$CHECKOUT"
+elif [ -e "$CHECKOUT" ]; then
+    warn "$CHECKOUT is not a git checkout, kept as it is"
+fi
 
 ## Home of root
 rm_f "$ROOT"/root/{.bash_history,.lesshst,.python_history,.wget-hsts,.viminfo,.node_repl_history}
@@ -155,11 +182,8 @@ done
 CFG="$ROOT/etc/rpanion-server/config"
 if [ -d "$CFG" ]; then
     put "$CFG/user.json" "$FACTORY_USERS"
-    MD5S="$ROOT/var/lib/dpkg/info/rpanion-server.md5sums"
-    if [ -f "$MD5S" ]; then
-        want=$(awk '$2=="etc/rpanion-server/config/user.json" {print $1}' "$MD5S")
-        got=$(md5sum < "$CFG/user.json" | cut -d' ' -f1)
-        [ -z "$want" ] || [ "$want" = "$got" ] || warn "user.json differs from the installed package version"
+    if [ -f "$CHECKOUT/config/user.json" ] && ! cmp -s "$CHECKOUT/config/user.json" "$CFG/user.json"; then
+        warn "user.json differs from config/user.json of the checkout"
     fi
     # Same content as /api/resetsettings
     if [ -f "$CFG/settings.json" ]; then
@@ -172,13 +196,6 @@ if [ -d "$LOGS" ] && [ ! -L "$LOGS" ]; then
     writable "$LOGS"
     find "$LOGS" -mindepth 1 -maxdepth 1 ! -type d -delete
     find "$LOGS" -mindepth 2 -delete
-fi
-# Dev-mode config dir left by rsync deploys
-APP_CFG="$ROOT/usr/share/rpanion-server/app/config"
-rm_f "$APP_CFG/settings.json" "$APP_CFG/user.json"
-if [ -d "$APP_CFG/ssh" ]; then
-    removable "$APP_CFG/ssh"
-    rm -rf --one-file-system -- "$APP_CFG/ssh"
 fi
 
 ## VPN profiles

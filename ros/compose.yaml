@@ -16,7 +16,7 @@ services:
     volumes:
       - ./ws:/ws
       # rpanion_vision: vision buffer reader shipped with Rpanion
-      - /usr/share/rpanion-server/app/python/lib:/opt/rpanion/lib:ro
+      - ../python/lib:/opt/rpanion/lib:ro
     working_dir: /ws
     command: >
       ros2 run mavros mavros_node --ros-args

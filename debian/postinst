@@ -54,37 +54,7 @@ case "$1" in
         # Allow relevant services to be disabled or enabled without password
         # Validate before install: a broken sudoers fragment disables sudo entirely
         SUDOERS_TMP=$(mktemp)
-        cat <<'EOF' > "$SUDOERS_TMP"
-# Window and pane lists polled by the web terminal
-# Alias names must differ between sudoers fragments
-Cmnd_Alias RPANION_TMUX_POLL_DEB = /usr/bin/tmux -N -S /run/rpanion-terminal/tmux.sock list-windows *, \
-  /usr/bin/tmux -N -S /run/rpanion-terminal/tmux.sock list-panes -a -F *
-Defaults!RPANION_TMUX_POLL_DEB !log_allowed, !pam_session
-rpanion ALL=(ALL) NOPASSWD: \
-  /usr/bin/systemctl disable wg-quick@*, \
-  /usr/bin/systemctl enable wg-quick@*, \
-  /usr/bin/wg-quick down *, \
-  /usr/bin/wg-quick up *, \
-  /usr/bin/wg show *, \
-  /usr/sbin/zerotier-cli join *, \
-  /usr/sbin/zerotier-cli leave *, \
-  /usr/sbin/zerotier-cli listnetworks *, \
-  /usr/sbin/zerotier-cli info, \
-  /usr/sbin/shutdown *, \
-  /usr/bin/nmcli *, \
-  /usr/sbin/pppd *, \
-  /usr/sbin/iw dev * scan ap-force, \
-  /usr/bin/pkill -SIGTERM pppd, \
-  /usr/bin/cat /var/lib/NetworkManager/dnsmasq-*, \
-  /usr/sbin/ip addr add * dev *, \
-  /usr/sbin/ip addr del * dev *, \
-  /usr/local/sbin/rpanion-system hostname *, \
-  /usr/local/sbin/rpanion-system sshpassword, \
-  /usr/bin/systemctl start rpanion-terminal, \
-  /usr/bin/systemctl stop --no-block rpanion-terminal, \
-  /usr/bin/systemctl restart --no-block rpanion-server
-rpanion ALL=(#1000) NOPASSWD: /usr/bin/tmux -N -S /run/rpanion-terminal/tmux.sock *
-EOF
+        cat /usr/share/rpanion-server/app/server/rpanion-sudoers > "$SUDOERS_TMP"
 
         if visudo -cf "$SUDOERS_TMP" >/dev/null; then
             install -o root -g root -m 440 "$SUDOERS_TMP" /etc/sudoers.d/allow-vpn-control

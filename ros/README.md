@@ -35,4 +35,4 @@ Camera, prints the frames read from shared memory and saves the first one as `ws
 ./shell.sh python3 camera.py
 ```
 
-`camera.py` reads frames with `rpanion_vision`, the vision buffer reader shipped with Rpanion and mounted into the container from the installed Rpanion.
+`camera.py` reads frames with `rpanion_vision`, the vision buffer reader shipped with Rpanion and mounted into the container from `python/lib` of this checkout.

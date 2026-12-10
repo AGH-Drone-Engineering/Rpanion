@@ -11,6 +11,8 @@
  - Reset settings restarts Rpanion-server
  - System page: Documentation link
  - `ros/`: ROS 2 Jazzy container with MAVROS and a vision buffer example
+ - Disk image: Rpanion-server runs from the git checkout `/home/pi/Rpanion-server`, installed with
+   `deploy/install_from_source.sh`; changes take effect after a service restart
 
 #### v1.1.0 (fork)
  - Network: Wi-Fi access point fallback with watchdog and auto-reconnect, Wi-Fi power save off, Ethernet

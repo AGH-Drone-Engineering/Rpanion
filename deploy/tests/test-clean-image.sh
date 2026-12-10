@@ -15,6 +15,34 @@ kept() { if [ -e "$2" ]; then ok "$1"; else fail "$1 ($2 missing)"; fi; }
 OLD_HASH='$6$oldsalt$personalhashpersonalhashpersonalhash'
 FACTORY_BCRYPT='$2b$10$v/Z9nAyBRIlkYm889dh6OehBV64/E9V34q9sn1fjw03LBQoy0Ckwi'
 
+# Checkout on master with dev leftovers: branch, tags, stash, remotes, user identity, local changes
+make_checkout() {
+    local c=$1
+    mkdir -p "$c"
+    g() { git -C "$c" -c user.name=t -c user.email=t@t "$@"; }
+    g init -q -b master
+    printf '/build/\n/node_modules/\n/python/.venv/\n/config/settings.json\n/mavlink-routerd\n' > "$c/.gitignore"
+    mkdir -p "$c/config" "$c/build" "$c/node_modules/m" "$c/python/.venv/bin" "$c/.superpowers"
+    echo factory > "$c/config/user.json"
+    g add -A && g commit -qm one
+    g tag v1.0.0 && g tag history/old && g tag latest
+    g branch feature
+    echo two > "$c/config/user.json" && g commit -qam two
+    echo stash > "$c/config/user.json" && g stash -q
+    echo local > "$c/config/user.json"
+    echo '{}' > "$c/config/settings.json"
+    echo built > "$c/build/index.html"
+    echo dep > "$c/node_modules/m/index.js"
+    echo py > "$c/python/.venv/bin/python3"
+    echo bin > "$c/mavlink-routerd"
+    echo notes > "$c/.superpowers/notes.md"
+    echo scratch > "$c/scratch.txt"
+    g remote add origin https://example.com/a.git
+    g remote add upstream https://example.com/b.git
+    g update-ref refs/remotes/upstream/master HEAD
+    g config user.email me@example.com
+}
+
 make_tree() {
     rm -rf "${TMP:?}/root" "${TMP:?}/boot" "${TMP:?}/outside"
     R="$TMP/root" B="$TMP/boot"
@@ -23,7 +51,7 @@ make_tree() {
         "$R"/home/pi/{.claude,.vscode-server/bin,.ssh,Rpanion-server} "$R"/root/{.cache,.ssh,.local/share/nano} \
         "$R"/var/lib/{zerotier-one/networks.d,zerotier-one/peers.d,cloud/instances/old,dbus,systemd,NetworkManager,apt/lists/partial} \
         "$R"/var/log/{journal/0123abcd,apt} "$R"/var/cache/apt/archives/partial "$R"/var/tmp/stale \
-        "$R"/usr/lib/rpi-swap/bin "$R"/usr/share/rpanion-server/app/config "$B"
+        "$R"/usr/lib/rpi-swap/bin "$B"
 
     printf 'root:x:0:0:root:/root:/bin/bash\npi:x:1000:1000:,,,:/home/pi:/bin/bash\nrpanion:x:999:988::/nonexistent:/usr/sbin/nologin\n' > "$R/etc/passwd"
     printf 'root:*:20000:0:99999:7:::\npi:%s:20100:0:99999:7:::\nrpanion:!:20000::::::\n' "$OLD_HASH" > "$R/etc/shadow"
@@ -61,9 +89,9 @@ make_tree() {
     echo log > "$R/etc/rpanion-server/logs/terminal/session.log"
     echo img > "$R/etc/rpanion-server/logs/media/sub/p.jpg"
     chmod 2770 "$R/etc/rpanion-server/logs/terminal"
-    echo '{}' > "$R/usr/share/rpanion-server/app/config/settings.json"
 
     chmod 700 "$R/home/pi"
+    make_checkout "$R/home/pi/Rpanion-server"
     echo history > "$R/home/pi/.bash_history"
     echo '{}' > "$R/home/pi/.claude.json"
     echo creds > "$R/home/pi/.claude/credentials"
@@ -135,7 +163,7 @@ check "shadow pi other fields kept" "$(echo "$PI_LINE" | cut -d: -f3-)" "20100:0
 check "shadow- matches shadow" "$(cat "$R/etc/shadow-")" "$(cat "$R/etc/shadow")"
 check "shadow root line kept" "$(grep '^root:' "$R/etc/shadow")" "root:*:20000:0:99999:7:::"
 
-check "home reset to skel" "$(cd "$R/home/pi" && find . -mindepth 1 | sort | tr '\n' ' ')" "./.bashrc ./.profile "
+check "home reset to skel and checkout" "$(cd "$R/home/pi" && find . -mindepth 1 -maxdepth 1 | sort | tr '\n' ' ')" "./.bashrc ./.profile ./Rpanion-server "
 check "home mode kept" "$(stat -c %a "$R/home/pi")" 700
 check "skel content copied" "$(cat "$R/home/pi/.bashrc")" "stock bashrc"
 gone "root bash_history removed" "$R/root/.bash_history"
@@ -160,13 +188,27 @@ kept "zerotier networks.d kept" "$R/var/lib/zerotier-one/networks.d"
 C="$R/etc/rpanion-server/config"
 check "user.json factory" "$(grep -o '"username": "[a-z]*"\|"passwordhash": "[^"]*"' "$C/user.json" | tr '\n' ' ')" \
     "\"username\": \"admin\" \"passwordhash\": \"$FACTORY_BCRYPT\" "
-check "user.json matches the packaged file" "$(md5sum < "$C/user.json" | cut -d' ' -f1)" b7c10dc1b2eca0898941840eff30d796
+check "user.json matches config/user.json of the repository" "$(md5sum < "$C/user.json")" "$(md5sum < "$DIR/../../config/user.json")"
 check "settings.json reset" "$(cat "$C/settings.json")" "{}"
 gone "app ssh key removed" "$C/ssh/id_rsa"
 gone "app ssh pubkey removed" "$C/ssh/id_rsa.pub"
 gone "app known_hosts removed" "$C/ssh/known_hosts"
 kept "app ssh dir kept" "$C/ssh"
-gone "dev-mode settings removed" "$R/usr/share/rpanion-server/app/config/settings.json"
+G="$R/home/pi/Rpanion-server"
+cg() { git -C "$G" -c safe.directory="$G" "$@"; }
+check "checkout: local change reset" "$(cat "$G/config/user.json")" two
+check "checkout: clean work tree" "$(cg status --porcelain)" ""
+gone "checkout: dev-mode settings removed" "$G/config/settings.json"
+gone "checkout: untracked file removed" "$G/scratch.txt"
+gone "checkout: ignored notes removed" "$G/.superpowers"
+kept "checkout: build kept" "$G/build/index.html"
+kept "checkout: node_modules kept" "$G/node_modules/m/index.js"
+kept "checkout: venv kept" "$G/python/.venv/bin/python3"
+kept "checkout: mavlink-routerd kept" "$G/mavlink-routerd"
+check "checkout: refs" "$(cg for-each-ref --format='%(refname)' | tr '\n' ' ')" "refs/heads/master refs/tags/latest refs/tags/v1.0.0 "
+check "checkout: remotes" "$(cg remote)" origin
+check "checkout: no user identity" "$(cg config --local --get-regexp '^user\.' | wc -l)" 0
+check "checkout: no reflog" "$(cg reflog | wc -l)" 0
 L="$R/etc/rpanion-server/logs"
 check "logs emptied" "$(find "$L" -type f | wc -l)" 0
 check "log dirs kept" "$(cd "$L" && find . -mindepth 1 -maxdepth 1 -type d | sort | tr '\n' ' ')" "./bin ./kmz ./media ./telemetry ./terminal "
@@ -208,6 +250,12 @@ fi
 
 # Second run on the cleaned tree
 bash "$SCRIPT" "$R" "$B" > "$TMP/out" 2>&1; check "second run exits 0" "$?" 0
+
+# Checkout not on master
+make_tree
+git -C "$R/home/pi/Rpanion-server" checkout -q feature 2>/dev/null || git -C "$R/home/pi/Rpanion-server" checkout -qf feature
+bash "$SCRIPT" "$R" "$B" > "$TMP/out" 2>&1; check "checkout not on master: exits 1" "$?" 1
+check "checkout not on master: tree unchanged" "$(cat "$R/etc/hostname")" master
 
 # cmdline without regdom; swap listed in fstab
 make_tree

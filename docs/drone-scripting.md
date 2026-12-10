@@ -377,6 +377,6 @@ NaN or infinity in a position, offset, yaw, altitude, angle, pixel, height or mi
 - Lock: `flock` on `/run/lock/rpanion-drone-fc.lock`.
 - Autopilot: heartbeat from component 1 with `autopilot` ArduPilot or PX4; multicopters only.
 - `pose_at`: linear interpolation of position, spherical of attitude; autopilot time converted to the Pi clock, history cleared on autopilot restart.
-- Dependencies: `python3-numpy`, `python3-yaml` for calibration, `python3-opencv` for `gray()`, `bgr()` and `landing_target_pixel` only, pymavlink from the `.deb`.
-- Import path: the .deb installs `/usr/lib/python3/dist-packages/rpanion.pth`, which adds `/usr/share/rpanion-server/app/python/lib` to the system `python3`. From a repository checkout: `export PYTHONPATH=python/lib`.
+- Dependencies: `python3-numpy`, `python3-yaml` for calibration, `python3-opencv` for `gray()`, `bgr()` and `landing_target_pixel` only, pymavlink from `python/.venv`.
+- Import path: `/usr/lib/python3/dist-packages/rpanion.pth` adds `python/lib` of the installed Rpanion-server to the system `python3`: the checkout for `deploy/install_from_source.sh` and the disk image, `/usr/share/rpanion-server/app/python/lib` for the `.deb`. From another checkout: `export PYTHONPATH=python/lib`.
 - Tests: `npm run testpython`, with a fake autopilot over UDP.

@@ -5,11 +5,24 @@ and Python code in `python/`: the video pipeline `video-server.py` with `pipelin
 
 ## Setup
 
-1. Run the `deploy/` script for the board, for example `deploy/RasPi3-4-5-deploy.sh`.
-2. `deploy/devExtras.sh` downloads a compiled `mavlink-routerd`.
-3. `npm install`. It compiles `node-pty`, which needs `build-essential`.
+See [installing.md](installing.md#source-checkout). `npm ci` compiles `node-pty`, which needs `build-essential`.
 
-## Running
+## Service
+
+The `rpanion-server` service runs `server/index.js` of the checkout it was installed from with
+`deploy/install_from_source.sh`, as the `rpanion` user. On the disk image this is `/home/pi/Rpanion-server`.
+
+| Change in | Then |
+| --- | --- |
+| `server/`, `python/` | `sudo systemctl restart rpanion-server` |
+| `src/` | `npm run build`, then restart |
+| `package.json` dependencies | `npm ci && npm run build`, then restart |
+| `server/rpanion-sudoers`, `server/rpanion-system.sh`, `node_deb.dependencies` | `deploy/install_from_source.sh` |
+
+The checked-out branch is the running code: switching branches changes the service at its next restart.
+Update: `git pull`, then as for the changed files above.
+
+## Running for development
 
 ```
 npm run dev
