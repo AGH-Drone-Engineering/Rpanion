@@ -3,12 +3,13 @@
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
-from rpanion_drone import Drone, FcError, mavlink_link
+from rpanion_drone import Drone, FcError, FcReason, FcState, mavlink_link
 from rpanion_drone.fc import FlightController
 
 from .fake_autopilot import DROP, FOREIGN, OTHER_COMMAND, FakeAutopilot, FcCase, in_progress
@@ -36,7 +37,7 @@ class HeartbeatTest(FcCase):
             from pymavlink import mavutil
 
             self.start()
-            self.fc.arm()
+            self.fc.disarm()
             self.assertEqual(mavutil.mavlink.WIRE_PROTOCOL_VERSION, "1.0")
             self.assertNotIn("MAVLINK20", os.environ)
         with self.ap.lock:
@@ -54,13 +55,14 @@ class DetectionTest(FcCase):
         self.ap.heartbeat(sysid=7, compid=2)
         self.assertFalse(self.ap.wait_for(lambda: self.fc.state.connected, 0.3))
         self.assertIsNone(self.fc.state.mode)
+        self.assertIsNone(self.fc.state.armed)
         with self.assertRaisesRegex(FcError, "no autopilot heartbeat"):
-            self.fc.arm()
+            self.fc.disarm()
         self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
     def test_commands_target_the_autopilot_from_its_heartbeat(self):
         self.start(sysid=7)
-        self.fc.arm()
+        self.fc.disarm()
         cmd = self.ap.messages("COMMAND_LONG")[0]
         self.assertEqual((cmd.target_system, cmd.target_component), (7, 1))
 
@@ -68,15 +70,15 @@ class DetectionTest(FcCase):
         self.start(mav_type=mavlink.MAV_TYPE_FIXED_WING)
         self.assertTrue(self.fc.state.connected)
         with self.assertRaisesRegex(FcError, "not a multicopter"):
-            self.fc.arm()
+            self.fc.disarm()
         with self.assertRaises(FcError):
-            self.fc.landing_target(0.1, 0.1, distance=3.0)
+            self.fc._landing_target(0.1, 0.1, height=3.0)
         self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
     def test_non_ardupilot_autopilot_is_refused(self):
-        self.start(autopilot=mavlink.MAV_AUTOPILOT_PX4)
-        with self.assertRaisesRegex(FcError, "only ArduPilot"):
-            self.fc.arm()
+        self.start(autopilot=mavlink.MAV_AUTOPILOT_GENERIC)
+        with self.assertRaisesRegex(FcError, "only ArduPilot and PX4"):
+            self.fc.disarm()
 
     def test_state_from_the_heartbeat(self):
         from rpanion_drone import FlightMode
@@ -85,19 +87,34 @@ class DetectionTest(FcCase):
         self.ap.armed = True
         self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed))
         self.assertEqual(self.fc.state.mode, FlightMode.LOITER)
-        self.ap.mode = 2
-        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.from_number(2)))
-        self.assertEqual(str(self.fc.state.mode), "OTHER(2)")
+        self.ap.mode = 7
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.mode == FlightMode.other("CIRCLE")))
+        self.assertEqual(str(self.fc.state.mode), "OTHER(CIRCLE)")
 
     def test_not_connected_two_seconds_after_the_last_heartbeat(self):
         from rpanion_drone import fc as fc_module
 
         with mock.patch.object(fc_module, "CONNECTION_TIMEOUT_S", 0.3):
             self.start()
+            self.ap.armed = True
+            self.ap.send(self.ap.mav.sys_status_encode(0, 0, 0, 0, 15800, -1, 70, 0, 0, 0, 0, 0, 0))
+            self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.battery is not None))
             self.ap.heartbeats = False
             self.assertTrue(self.ap.wait_for(lambda: not self.fc.state.connected))
+            self.assertEqual(self.fc.state, FcState(connected=False, armed=None, mode=None, battery=None))
             with self.assertRaisesRegex(FcError, "not connected"):
-                self.fc.arm()
+                self.fc.disarm()
+
+    def test_one_lost_1hz_heartbeat_keeps_the_connection(self):
+        # ArduCopter and PX4 send the heartbeat at 1 Hz: one lost packet and 0.5 s of jitter make a 2.5 s gap
+        self.start(heartbeat_period=1.0)
+        time.sleep(0.2)
+        self.ap.late_s = 0.5
+        self.ap.skip_heartbeats = 1
+        end = time.monotonic() + 3.5
+        while time.monotonic() < end:
+            self.assertTrue(self.fc.state.connected)
+            time.sleep(0.05)
 
     def test_telemetry_values(self):
         self.start()
@@ -114,11 +131,27 @@ class DetectionTest(FcCase):
 
 
 class CommandAckTest(FcCase):
+    def test_keep_sending_is_checked_before_each_send(self):
+        self.start()
+        with self.assertRaises(FcError) as cm:
+            self.fc._link.command_long(ARM, 1, keep_sending=lambda: False)
+        self.assertEqual(cm.exception.reason, FcReason.WRONG_STATE)
+        self.assertEqual(self.commands(), [])
+        self.ap.results[ARM] = ["drop"] * 4
+        sends = []
+
+        def first_only():
+            sends.append(1)
+            return len(sends) == 1
+        with self.assertRaises(FcError):
+            self.fc._link.command_long(ARM, 1, keep_sending=first_only)
+        self.assertEqual(self.commands(), [(ARM, 0)])
+
     def test_accepted(self):
         self.start()
-        self.fc.arm()
+        self.fc.disarm()
         self.assertEqual(self.commands(), [(ARM, 0)])
-        self.assertEqual(self.ap.messages("COMMAND_LONG")[0].param1, 1)
+        self.assertEqual(self.ap.messages("COMMAND_LONG")[0].param1, 0)
 
     def test_refusals_raise_with_the_result_and_are_not_retried(self):
         self.start()
@@ -127,45 +160,45 @@ class CommandAckTest(FcCase):
             self.ap.results[ARM] = [result]
             name = mavlink.enums["MAV_RESULT"][result].name
             with self.assertRaisesRegex(FcError, name):
-                self.fc.arm()
+                self.fc.disarm()
         self.assertEqual(self.commands(), [(ARM, 0)] * 5)
 
     def test_retried_after_a_timeout_with_increasing_confirmation(self):
         self.start()
         self.ap.results[ARM] = [DROP, DROP]
-        self.fc.arm()
+        self.fc.disarm()
         self.assertEqual(self.commands(), [(ARM, 0), (ARM, 1), (ARM, 2)])
 
     def test_three_retries_then_error(self):
         self.start()
         self.ap.results[ARM] = [DROP] * 4
         with self.assertRaisesRegex(FcError, "no COMMAND_ACK after 4 attempts"):
-            self.fc.arm()
+            self.fc.disarm()
         self.assertEqual(self.commands(), [(ARM, c) for c in range(4)])
 
     def test_in_progress_extends_the_wait(self):
         self.start()
         self.ap.results[ARM] = [in_progress(0.6)]
-        self.fc.arm()
+        self.fc.disarm()
         self.assertEqual(self.commands(), [(ARM, 0)])
 
     def test_no_resend_after_in_progress(self):
         self.start()
         self.ap.results[ARM] = [in_progress(0, accept=False)]
         with self.assertRaisesRegex(FcError, "no COMMAND_ACK after IN_PROGRESS"):
-            self.fc.arm()
+            self.fc.disarm()
         self.assertEqual(self.commands(), [(ARM, 0)])
 
     def test_ack_for_another_system_is_ignored(self):
         self.start()
         self.ap.results[ARM] = [FOREIGN]
-        self.fc.arm()
+        self.fc.disarm()
         self.assertEqual(self.commands(), [(ARM, 0), (ARM, 1)])
 
     def test_ack_for_another_command_is_ignored(self):
         self.start()
         self.ap.results[ARM] = [OTHER_COMMAND]
-        self.fc.arm()
+        self.fc.disarm()
         self.assertEqual(self.commands(), [(ARM, 0), (ARM, 1)])
 
 

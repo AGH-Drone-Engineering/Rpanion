@@ -10,11 +10,14 @@ import fcntl
 import logging
 import os
 import queue
+import struct
 import threading
 import time
 from typing import Callable, Iterator, NamedTuple, Optional, Sequence, Tuple
 
-from .types import FcError
+from .backends import Backend, backend_for
+from .mission import Fields, encode
+from .types import FcError, FcReason
 
 log = logging.getLogger("rpanion_drone.mavlink")
 
@@ -28,10 +31,11 @@ ACK_TIMEOUT = 1.0
 RETRIES = 3
 MISSION_TIMEOUT = 1.0
 FIRST_HEARTBEAT_WAIT = 2.0
+# STATUSTEXT follows the ACK it explains
+STATUSTEXT_WAIT = 0.5
 
 # MAV_TYPE values accepted as a multicopter
 MULTICOPTER_TYPES = frozenset((2, 3, 4, 13, 14, 15, 29, 35))
-MAV_AUTOPILOT_ARDUPILOTMEGA = 3
 MAV_AUTOPILOT_INVALID = 8
 
 
@@ -76,16 +80,17 @@ def open_lock(path: str) -> int:
                     os.close(fd)
                     raise
     except OSError as exc:
-        raise FcError("cannot open the d.fc lock {0}: {1}".format(path, exc)) from exc
+        raise FcError("cannot open the d.fc lock {0}: {1}".format(path, exc), FcReason.NOT_CONNECTED) from exc
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         pid = lock_holder(fd)
         os.close(fd)
-        raise FcError("d.fc is in use by another process (pid {0})".format(pid if pid is not None else "unknown"))
+        raise FcError("d.fc is in use by another process (pid {0})".format(pid if pid is not None else "unknown"),
+                      FcReason.IN_USE)
     except OSError as exc:
         os.close(fd)
-        raise FcError("cannot lock {0}: {1}".format(path, exc)) from exc
+        raise FcError("cannot lock {0}: {1}".format(path, exc), FcReason.NOT_CONNECTED) from exc
     return fd
 
 
@@ -101,7 +106,10 @@ class Link:
         self._lock = threading.Lock()
         self._waiters: list = []
         self._autopilot: Optional[Autopilot] = None
+        self._backend: Optional[Tuple[int, Backend]] = None
         self._detected = threading.Event()
+        self._statustext: Optional[Tuple[str, float]] = None
+        self._text_cond = threading.Condition()
         self._stop = threading.Event()
         self._lock_fd = open_lock(lock_path)
         conn = None
@@ -112,7 +120,7 @@ class Link:
             try:
                 conn = mavutil.mavlink_connection(url, source_system=SYSTEM_ID, source_component=COMPONENT_ID)
             except (OSError, ValueError) as exc:
-                raise FcError("cannot open {0}: {1}".format(url, exc)) from exc
+                raise FcError("cannot open {0}: {1}".format(url, exc), FcReason.NOT_CONNECTED) from exc
             # MAVLink 2 for this connection only; the global pymavlink dialect stays as it is
             conn.mav = ardupilotmega.MAVLink(conn, SYSTEM_ID, COMPONENT_ID)
             conn.mav.robust_parsing = True
@@ -143,6 +151,17 @@ class Link:
     @property
     def autopilot(self) -> Optional[Autopilot]:
         return self._autopilot
+
+    @property
+    def backend(self) -> Backend:
+        """Backend of the detected autopilot; FcError when none was seen or its type is not supported."""
+        ap = self._autopilot
+        if ap is None:
+            raise FcError("no autopilot heartbeat", FcReason.NOT_CONNECTED)
+        cached = self._backend
+        if cached is None or cached[0] != ap.autopilot:
+            cached = self._backend = (ap.autopilot, backend_for(ap.autopilot))
+        return cached[1]
 
     def close(self) -> None:
         if self._stop.is_set():
@@ -190,6 +209,10 @@ class Link:
         ap = self._autopilot
         if ap is None or src != (ap.sysid, ap.compid):
             return
+        if mtype == "STATUSTEXT":
+            with self._text_cond:
+                self._statustext = (msg.text.rstrip("\x00"), time.monotonic())
+                self._text_cond.notify_all()
         try:
             self._on_message(msg, recv_ns)
         except Exception:
@@ -211,6 +234,19 @@ class Link:
             with self._lock:
                 self._waiters.remove(entry)
 
+    def last_statustext(self, max_age_s: float = 2.0) -> Optional[str]:
+        last = self._statustext
+        if last is None or time.monotonic() - last[1] > max_age_s:
+            return None
+        return last[0]
+
+    def _refusal_detail(self, since: float) -> Optional[str]:
+        """Waits up to STATUSTEXT_WAIT for a STATUSTEXT received after `since`, then last_statustext()."""
+        with self._text_cond:
+            self._text_cond.wait_for(lambda: self._statustext is not None and self._statustext[1] >= since,
+                                     timeout=STATUSTEXT_WAIT)
+        return self.last_statustext()
+
     @staticmethod
     def _for_us(msg) -> bool:
         return msg.target_system in (0, SYSTEM_ID) and msg.target_component in (0, COMPONENT_ID)
@@ -218,29 +254,36 @@ class Link:
     # -- autopilot --
 
     def target(self, wait: Optional[float] = None) -> Tuple[int, int]:
-        """(sysid, compid) of the autopilot; FcError when none was seen or it is not an ArduPilot multicopter."""
+        """(sysid, compid) of the autopilot; FcError when none was seen or it is not an ArduPilot or PX4 multicopter."""
         if not self._detected.wait(FIRST_HEARTBEAT_WAIT if wait is None else wait):
-            raise FcError("no autopilot heartbeat")
+            raise FcError("no autopilot heartbeat", FcReason.NOT_CONNECTED)
         ap = self._autopilot
-        if ap.autopilot != MAV_AUTOPILOT_ARDUPILOTMEGA:
-            raise FcError("autopilot type {0} is not supported, only ArduPilot".format(ap.autopilot))
+        backend_for(ap.autopilot)
         if ap.type not in MULTICOPTER_TYPES:
-            raise FcError("vehicle type {0} is not a multicopter".format(ap.type))
+            raise FcError("vehicle type {0} is not a multicopter".format(ap.type),
+                          FcReason.UNSUPPORTED_VEHICLE)
         return ap.sysid, ap.compid
 
     def _enum_name(self, enum: str, value: int) -> str:
         entry = self.mavlink.enums.get(enum, {}).get(value)
         return entry.name if entry is not None else str(value)
 
-    def command_long(self, command: int, *params: float) -> None:
-        """COMMAND_LONG until ACCEPTED; FcError on any other result or when no ACK comes."""
+    def command_long(self, command: int, *params: float, keep_sending: Optional[Callable[[], bool]] = None) -> None:
+        """COMMAND_LONG until ACCEPTED; FcError on any other result or when no ACK comes.
+
+        `keep_sending` is called before each send, also the first; False ends the call with FcError(WRONG_STATE).
+        """
         ts, tc = self.target()
         p = [float(v) for v in params] + [0.0] * (7 - len(params))
         name = self._enum_name("MAV_CMD", command)
         m = self.mavlink
         in_progress = False
+        sent_at = time.monotonic()
         with self._subscribe(("COMMAND_ACK",)) as q:
             for confirmation in range(RETRIES + 1):
+                if keep_sending is not None and not keep_sending():
+                    raise FcError("{0}: not sent, the facade's condition for it no longer holds".format(name),
+                                  FcReason.WRONG_STATE)
                 self.send(self.mav.command_long_encode(ts, tc, command, confirmation, *p))
                 deadline = time.monotonic() + ACK_TIMEOUT
                 while True:
@@ -259,11 +302,51 @@ class Link:
                         in_progress = True
                         deadline = time.monotonic() + ACK_TIMEOUT
                         continue
-                    raise FcError("{0}: {1}".format(name, self._enum_name("MAV_RESULT", ack.result)))
+                    raise FcError("{0}: {1}".format(name, self._enum_name("MAV_RESULT", ack.result)), FcReason.REJECTED,
+                                  detail=self._refusal_detail(sent_at))
                 if in_progress:
                     # a resend would start the command again
-                    raise FcError("{0}: no COMMAND_ACK after IN_PROGRESS".format(name))
-        raise FcError("{0}: no COMMAND_ACK after {1} attempts".format(name, RETRIES + 1))
+                    raise FcError("{0}: no COMMAND_ACK after IN_PROGRESS".format(name), FcReason.TIMEOUT)
+        raise FcError("{0}: no COMMAND_ACK after {1} attempts".format(name, RETRIES + 1), FcReason.TIMEOUT)
+
+    def read_param(self, name: str, missing_ok: bool = False) -> Optional[float]:
+        """PARAM_VALUE for `name`; FcError(TIMEOUT) when unanswered. With `missing_ok`, None when the
+        autopilot answers PARAM_ERROR DOES_NOT_EXIST (PX4)."""
+        ts, tc = self.target()
+        # PX4 sends integer parameters as the float with the same bit pattern
+        bytewise = self.backend.name == "PX4"
+        request = self.mav.param_request_read_encode(ts, tc, name.encode(), -1)
+        with self._subscribe(("PARAM_VALUE", "PARAM_ERROR")) as q:
+            for _ in range(RETRIES + 1):
+                self.send(request)
+                deadline = time.monotonic() + ACK_TIMEOUT
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        reply = q.get(timeout=remaining)
+                    except queue.Empty:
+                        break
+                    if reply.param_id.rstrip("\x00") != name:
+                        continue
+                    if reply.get_type() == "PARAM_ERROR":
+                        if (missing_ok and self._for_us(reply)
+                                and reply.error == self.mavlink.MAV_PARAM_ERROR_DOES_NOT_EXIST):
+                            return None
+                        continue
+                    value = reply.param_value
+                    m = self.mavlink
+                    if bytewise and m.MAV_PARAM_TYPE_UINT8 <= reply.param_type <= m.MAV_PARAM_TYPE_INT32:
+                        fmt = "<I" if reply.param_type in (m.MAV_PARAM_TYPE_UINT8, m.MAV_PARAM_TYPE_UINT16,
+                                                           m.MAV_PARAM_TYPE_UINT32) else "<i"
+                        return float(struct.unpack(fmt, struct.pack("<f", value))[0])
+                    return value
+        raise FcError("parameter {0}: no PARAM_VALUE after {1} attempts".format(name, RETRIES + 1), FcReason.TIMEOUT)
+
+    def request_message(self, msg_id: int) -> None:
+        """MAV_CMD_REQUEST_MESSAGE; the message arrives through on_message."""
+        self.command_long(self.mavlink.MAV_CMD_REQUEST_MESSAGE, msg_id)
 
     def _read_mission_count(self, q: queue.Queue) -> Optional[int]:
         """MISSION_COUNT answer to MISSION_REQUEST_LIST, None when unanswered."""
@@ -281,17 +364,20 @@ class Link:
                 pass
         return None
 
-    def upload_mission(self, items: Sequence) -> None:
-        """Upload `items` (rpanion_drone.mission) after a home placeholder at seq 0."""
+    def upload_mission(self, items: Sequence[Fields]) -> None:
+        """Upload mission item fields, after a home placeholder at seq 0 when the autopilot needs one."""
         ts, tc = self.target()
         m = self.mavlink
         mav = self.mav
-        # ArduPilot overwrites seq 0 with home
-        msgs = [mav.mission_item_int_encode(ts, tc, 0, m.MAV_FRAME_GLOBAL, m.MAV_CMD_NAV_WAYPOINT, 0, 1,
-                                            0, 0, 0, 0, 0, 0, 0, m.MAV_MISSION_TYPE_MISSION)]
-        msgs += [item.to_mission_item_int(mav, ts, tc, seq) for seq, item in enumerate(items, start=1)]
+        msgs = []
+        if self.backend.mission_home_placeholder:
+            # ArduPilot overwrites seq 0 with home
+            msgs.append(mav.mission_item_int_encode(ts, tc, 0, m.MAV_FRAME_GLOBAL, m.MAV_CMD_NAV_WAYPOINT, 0, 1,
+                                                    0, 0, 0, 0, 0, 0, 0, m.MAV_MISSION_TYPE_MISSION))
+        msgs += [encode(mav, ts, tc, len(msgs) + i, fields) for i, fields in enumerate(items)]
         count = mav.mission_count_encode(ts, tc, len(msgs), m.MAV_MISSION_TYPE_MISSION)
         with self._subscribe(("MISSION_REQUEST", "MISSION_REQUEST_INT", "MISSION_ACK", "MISSION_COUNT")) as q:
+            sent_at = time.monotonic()
             self.send(count)
             last = None
             misses = 0
@@ -307,10 +393,10 @@ class Link:
                             if stored == len(msgs):
                                 return
                             raise FcError("mission upload: no MISSION_ACK after the last item, autopilot reports {0} of {1} items"
-                                          .format("no count" if stored is None else stored, len(msgs)))
+                                          .format("no count" if stored is None else stored, len(msgs)), FcReason.TIMEOUT)
                         continue
                     if misses > RETRIES:
-                        raise FcError("mission upload: no reply from the autopilot")
+                        raise FcError("mission upload: no reply from the autopilot", FcReason.TIMEOUT)
                     self.send(count if last is None else msgs[last])
                     continue
                 if not self._for_us(reply) or reply.mission_type != m.MAV_MISSION_TYPE_MISSION:
@@ -318,9 +404,11 @@ class Link:
                 if reply.get_type() == "MISSION_ACK":
                     if reply.type == m.MAV_MISSION_ACCEPTED:
                         return
-                    raise FcError("mission upload: {0}".format(self._enum_name("MAV_MISSION_RESULT", reply.type)))
+                    raise FcError("mission upload: {0}".format(self._enum_name("MAV_MISSION_RESULT", reply.type)),
+                                  FcReason.REJECTED, detail=self._refusal_detail(sent_at))
                 if not 0 <= reply.seq < len(msgs):
-                    raise FcError("mission upload: autopilot requested item {0} of {1}".format(reply.seq, len(msgs)))
+                    raise FcError("mission upload: autopilot requested item {0} of {1}".format(reply.seq, len(msgs)),
+                                  FcReason.REJECTED)
                 # MISSION_REQUEST and MISSION_REQUEST_INT are both answered with MISSION_ITEM_INT
                 self.send(msgs[reply.seq])
                 last = reply.seq

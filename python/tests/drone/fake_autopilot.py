@@ -1,9 +1,10 @@
-"""ArduCopter stand-in on an ephemeral localhost UDP port, written with pymavlink."""
+"""ArduCopter or PX4 stand-in on an ephemeral localhost UDP port, written with pymavlink."""
 
 import logging
 import os
 import shutil
 import socket
+import struct
 import tempfile
 import threading
 import time
@@ -34,11 +35,18 @@ class FakeAutopilot:
         self.autopilot = autopilot
         self.mode = mode
         self.armed = False
+        self.system_status = mavlink.MAV_STATE_ACTIVE
+        self.arm_delay_s = 0.0  # seconds between the ACK and the armed flag in heartbeats
+        self.apply_arm = True
         self.request_type = request_type
         self.heartbeats = True
+        self.skip_heartbeats = 0  # heartbeat ticks left out, with their telemetry
+        self.late_s = 0.0  # delay of the next heartbeat after the skipped ones
         self.apply_modes = True
         self.stale_heartbeats = 0  # heartbeats with the old mode sent after a mode change ACK
+        self.mode_after_ack = None  # (delay_s, mode) shown after an accepted mode command while apply_modes is False
         self.results = {}  # command -> list of replies, consumed in order; ACCEPTED when empty
+        self.reject_text = None  # (text, delay_s): STATUSTEXT sent after a refusing COMMAND_ACK
         self.drop_mission_count = 0
         self.drop_items = set()  # seq of MISSION_ITEM_INT ignored once
         self.drop_final_ack = False  # the MISSION_ACK after the last item is not sent
@@ -46,10 +54,38 @@ class FakeAutopilot:
         self.mission_result = mavlink.MAV_MISSION_ACCEPTED
         self.mission_count = 0
         self.mission_items = {}
+        self.params = {}  # name -> (value, MAV_PARAM_TYPE)
+        # integer parameters are sent as the float with the same bit pattern
+        self.px4_bytewise = autopilot == mavlink.MAV_AUTOPILOT_PX4
+        # PX4 answers a read of an unknown parameter with PARAM_ERROR DOES_NOT_EXIST
+        self.param_errors = autopilot == mavlink.MAV_AUTOPILOT_PX4
+        # values the facade requires; VTE_EN is left out, PX4 builds without it answer DOES_NOT_EXIST
+        if autopilot == mavlink.MAV_AUTOPILOT_PX4:
+            for name, value in (("COM_OBL_RC_ACT", 5), ("RTL_PLD_MD", 0), ("PLD_SRCH_TOUT", 0),
+                                ("RTL_LAND_DELAY", 0), ("COM_DISARM_LAND", 2)):
+                self.params[name] = (value, mavlink.MAV_PARAM_TYPE_INT32)
+            self.params["NAV_ACC_RAD"] = (2.0, mavlink.MAV_PARAM_TYPE_REAL32)
+        else:
+            for name, value in (("PLND_ENABLED", 1), ("PLND_TYPE", 1), ("RTL_ALT_FINAL", 0)):
+                self.params[name] = (value, mavlink.MAV_PARAM_TYPE_INT8)
+        self.home_delay = 0.0  # seconds between the ACK and HOME_POSITION
+        self.home = None  # (x, y, z) sent in answer to REQUEST_MESSAGE 242
+        self.setpoint_times = []  # monotonic receive time of each SET_POSITION_TARGET_LOCAL_NED
+        self.last_setpoint = None  # (x, y, z) of the last SET_POSITION_TARGET_LOCAL_NED
+        # seconds from an accepted takeoff (ArduPilot NAV_TAKEOFF, PX4 arm in OFFBOARD below the setpoint)
+        # to `position` at the takeoff altitude
+        self.takeoff_climb_s = 0.2
+        self.position = None  # (north, east, down) sent with ATTITUDE (self.attitude) after each heartbeat
+        self.attitude = (0.0, 0.0, 0.0)
+        self.vz = None  # m/s down, sent as LOCAL_POSITION_NED after each heartbeat
+        self.global_position = None  # (lat, lon) sent as GLOBAL_POSITION_INT after each heartbeat
+        self.landed_state = None  # MAV_LANDED_STATE sent as EXTENDED_SYS_STATE after each heartbeat
         self.boot_ns = time.monotonic_ns()
 
         self.lock = threading.Lock()
         self.received = []
+        # SET_MESSAGE_INTERVAL from the facade, kept out of `received`
+        self.interval_requests = []
         self.raw = []
         self.peer = None
         self.mav = mavlink.MAVLink(None, sysid, 1)
@@ -60,6 +96,7 @@ class FakeAutopilot:
         self.url = "udpout:127.0.0.1:%d" % self.port
         self._heartbeat_period = heartbeat_period
         self._stop = threading.Event()
+        self._timers = []
         self._threads = [threading.Thread(target=self._rx_loop, daemon=True),
                          threading.Thread(target=self._heartbeat_loop, daemon=True)]
         for t in self._threads:
@@ -67,6 +104,10 @@ class FakeAutopilot:
 
     def close(self):
         self._stop.set()
+        with self.lock:
+            timers, self._timers = self._timers, []
+        for timer in timers:
+            timer.cancel()
         for t in self._threads:
             t.join(2.0)
         self.sock.close()
@@ -82,10 +123,24 @@ class FakeAutopilot:
         except OSError:
             pass  # closed by the test
 
+    def after(self, delay, fn, *args):
+        timer = threading.Timer(delay, fn, args)
+        timer.daemon = True
+        with self.lock:
+            self._timers = [t for t in self._timers if t.is_alive()] + [timer]
+        timer.start()
+
     def heartbeat(self, mode=None, **kw):
         base_mode = mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | (mavlink.MAV_MODE_FLAG_SAFETY_ARMED if self.armed else 0)
         self.send(self.mav.heartbeat_encode(self.mav_type, self.autopilot, base_mode,
-                                            self.mode if mode is None else mode, mavlink.MAV_STATE_ACTIVE), **kw)
+                                            self.mode if mode is None else mode, self.system_status), **kw)
+
+    def set_mode_now(self, mode):
+        self.mode = mode
+        self.heartbeat()
+
+    def send_statustext(self, text, severity=3):
+        self.send(self.mav.statustext_encode(severity, text.encode()))
 
     def boot_ms(self):
         return (time.monotonic_ns() - self.boot_ns) // 1_000_000
@@ -93,21 +148,64 @@ class FakeAutopilot:
     def send_attitude(self, roll, pitch, yaw, boot_ms=None):
         self.send(self.mav.attitude_encode(self.boot_ms() if boot_ms is None else boot_ms, roll, pitch, yaw, 0, 0, 0))
 
-    def send_position(self, north, east, down, boot_ms=None):
+    def send_position(self, north, east, down, boot_ms=None, vz=0.0):
         self.send(self.mav.local_position_ned_encode(self.boot_ms() if boot_ms is None else boot_ms,
-                                                     north, east, down, 0, 0, 0))
+                                                     north, east, down, 0, 0, vz))
 
-    def send_altitude(self, relative_alt_m):
-        self.send(self.mav.global_position_int_encode(self.boot_ms(), 0, 0, 0, int(relative_alt_m * 1000), 0, 0, 0, 0))
+    def send_altitude(self, relative_alt_m, vz=0.0):
+        self.send(self.mav.global_position_int_encode(self.boot_ms(), 0, 0, 0, int(relative_alt_m * 1000), 0, 0,
+                                                      int(round(vz * 100)), 0))
 
-    def send_distance(self, current_cm, orientation=mavlink.MAV_SENSOR_ROTATION_PITCH_270, min_cm=20, max_cm=1200):
+    def send_global(self, lat, lon, relative_alt_m=0.0):
+        self.send(self.mav.global_position_int_encode(self.boot_ms(), int(round(lat * 1e7)), int(round(lon * 1e7)), 0,
+                                                      int(relative_alt_m * 1000), 0, 0, 0, 0))
+
+    def send_mission_current(self, seq, state):
+        self.send(self.mav.mission_current_encode(seq, 0, state))
+
+    def send_distance(self, current_cm, orientation=mavlink.MAV_SENSOR_ROTATION_PITCH_270, min_cm=20, max_cm=1200,
+                      sensor_id=0):
         self.send(self.mav.distance_sensor_encode(self.boot_ms(), min_cm, max_cm, current_cm,
-                                                  mavlink.MAV_DISTANCE_SENSOR_LASER, 0, orientation, 0))
+                                                  mavlink.MAV_DISTANCE_SENSOR_LASER, sensor_id, orientation, 0))
+
+    def send_extended_sys_state(self, landed_state):
+        self.send(self.mav.extended_sys_state_encode(0, landed_state))
+
+    def send_home(self, x, y, z):
+        self.send(self.mav.home_position_encode(0, 0, 0, x, y, z, [1, 0, 0, 0], 0, 0, 0))
+
+    def _on_param_request_read(self, m):
+        entry = self.params.get(m.param_id)
+        if entry is None:
+            if self.param_errors:
+                self.send(self.mav.param_error_encode(m.get_srcSystem(), m.get_srcComponent(), m.param_id.encode(),
+                                                      -1, mavlink.MAV_PARAM_ERROR_DOES_NOT_EXIST))
+            return
+        value, ptype = entry
+        if self.px4_bytewise and ptype <= mavlink.MAV_PARAM_TYPE_INT32:
+            value = struct.unpack("<f", struct.pack("<i", int(value)))[0]
+        self.send(self.mav.param_value_encode(m.param_id.encode(), value, ptype, len(self.params), 0))
 
     def _heartbeat_loop(self):
         while not self._stop.wait(self._heartbeat_period):
+            if self.skip_heartbeats:
+                self.skip_heartbeats -= 1
+                continue
+            if self.late_s:
+                self._stop.wait(self.late_s)
+                self.late_s = 0.0
             if self.heartbeats:
                 self.heartbeat()
+                position = self.position
+                vz = self.vz
+                if position is not None or vz is not None:
+                    self.send_position(*(position or (0.0, 0.0, 0.0)), vz=vz or 0.0)
+                if position is not None:
+                    self.send_attitude(*self.attitude)
+                if self.global_position is not None:
+                    self.send_global(*self.global_position)
+                if self.landed_state is not None:
+                    self.send_extended_sys_state(self.landed_state)
 
     # -- receiving --
 
@@ -123,11 +221,29 @@ class FakeAutopilot:
             msgs = self.mav.parse_buffer(data) or []
             with self.lock:
                 self.raw.append(data)
-                self.received.extend(msgs)
+                for m in msgs:
+                    if m.get_type() == "COMMAND_LONG" and m.command == mavlink.MAV_CMD_SET_MESSAGE_INTERVAL:
+                        self.interval_requests.append(m)
+                    else:
+                        self.received.append(m)
             for m in msgs:
                 handler = getattr(self, "_on_" + m.get_type().lower(), None)
                 if handler is not None:
                     handler(m)
+
+    def _on_set_position_target_local_ned(self, m):
+        with self.lock:
+            self.setpoint_times.append(time.monotonic())
+            self.last_setpoint = (m.x, m.y, m.z)
+
+    def _offboard_refused(self, m):
+        """PX4 denies OFFBOARD without a setpoint in the last 0.5 s."""
+        if (self.autopilot != mavlink.MAV_AUTOPILOT_PX4 or m.command != mavlink.MAV_CMD_DO_SET_MODE
+                or int(m.param2) != 6):
+            return False
+        with self.lock:
+            last = self.setpoint_times[-1] if self.setpoint_times else None
+        return last is None or time.monotonic() - last > 0.5
 
     def messages(self, mtype):
         with self.lock:
@@ -146,6 +262,10 @@ class FakeAutopilot:
         self.send(self.mav.command_ack_encode(m.command, result, 0, 0, ts, tc))
 
     def _on_command_long(self, m):
+        if m.command == mavlink.MAV_CMD_REQUEST_MESSAGE and m.param1 == 242 and self.home is not None:
+            self._ack(m, ACCEPTED)
+            self.after(self.home_delay, self.send_home, *self.home)
+            return
         replies = self.results.get(m.command)
         reply = replies.pop(0) if replies else ACCEPTED
         if reply == DROP:
@@ -157,9 +277,15 @@ class FakeAutopilot:
         elif isinstance(reply, tuple):
             threading.Thread(target=self._progress, args=(m,) + reply[1:], daemon=True).start()
         elif reply == ACCEPTED:
-            self._accept(m)
+            if self._offboard_refused(m):
+                self._ack(m, mavlink.MAV_RESULT_DENIED)
+            else:
+                self._accept(m)
         else:
             self._ack(m, reply)
+            if self.reject_text is not None:
+                text, delay = self.reject_text
+                self.after(delay, self.send_statustext, text)
 
     def _progress(self, m, duration, accept):
         end = time.monotonic() + duration
@@ -171,13 +297,34 @@ class FakeAutopilot:
 
     def _accept(self, m):
         self._ack(m, ACCEPTED)
+        px4 = self.autopilot == mavlink.MAV_AUTOPILOT_PX4
         if m.command == mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
-            self.armed = m.param1 == 1
-        elif m.command in (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_CMD_MISSION_START) and self.apply_modes:
-            new = int(m.param2) if m.command == mavlink.MAV_CMD_DO_SET_MODE else 3
+            if self.apply_arm:
+                self.after(self.arm_delay_s, setattr, self, "armed", m.param1 == 1)
+            with self.lock:
+                setpoint = self.last_setpoint
+            position = self.position
+            if (px4 and m.param1 == 1 and self.mode == 6 << 16 and setpoint is not None and position is not None
+                    and setpoint[2] < position[2]):
+                self.after(self.takeoff_climb_s, self._climb_to_setpoint)
+        elif m.command == mavlink.MAV_CMD_NAV_TAKEOFF and not px4:
+            n, e, d = self.position or (0.0, 0.0, 0.0)
+            self.after(self.takeoff_climb_s, setattr, self, "position", (n, e, d - m.param7))
+        elif m.command in (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_CMD_MISSION_START) and not self.apply_modes:
+            if self.mode_after_ack is not None:
+                self.after(self.mode_after_ack[0], self.set_mode_now, self.mode_after_ack[1])
+        elif m.command in (mavlink.MAV_CMD_DO_SET_MODE, mavlink.MAV_CMD_MISSION_START):
+            if m.command == mavlink.MAV_CMD_MISSION_START:
+                new = 4 << 16 | 4 << 24 if px4 else 3
+            else:
+                new = int(m.param2) << 16 | int(m.param3) << 24 if px4 else int(m.param2)
             for _ in range(self.stale_heartbeats):
                 self.heartbeat()
             self.mode = new
+
+    def _climb_to_setpoint(self):
+        with self.lock:
+            self.position = self.last_setpoint
 
     def _request(self, seq):
         encode = (self.mav.mission_request_encode if self.request_type == "MISSION_REQUEST"
@@ -220,21 +367,27 @@ class FcCase(unittest.TestCase):
         quiet = logging.NullHandler()
         logging.getLogger("rpanion_drone").addHandler(quiet)
         self.addCleanup(logging.getLogger("rpanion_drone").removeHandler, quiet)
-        for name, value in (("ACK_TIMEOUT", 0.2), ("MISSION_TIMEOUT", 0.2), ("FIRST_HEARTBEAT_WAIT", 0.5)):
+        for name, value in (("ACK_TIMEOUT", 0.2), ("MISSION_TIMEOUT", 0.2), ("FIRST_HEARTBEAT_WAIT", 0.5),
+                            ("STATUSTEXT_WAIT", 0.2)):
             patcher = mock.patch.object(mavlink_link, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def start(self, wait=True, **kw):
+    def start(self, wait=True, fc_kwargs=None, **kw):
         self.ap = FakeAutopilot(**kw)
         self.addCleanup(self.ap.close)
         if not wait:
             self.ap.heartbeats = False
-        self.fc = FlightController(self.ap.url, self.lock_path)
+        self.fc = FlightController(self.ap.url, self.lock_path, **(fc_kwargs or {}))
         self.addCleanup(self.fc.close)
         if wait:
             self.assertTrue(self.ap.wait_for(lambda: self.fc.state.connected), "no autopilot heartbeat")
         return self.fc
+
+    def give_pose(self):
+        self.ap.send_position(0.0, 0.0, 0.0)
+        self.ap.send_attitude(0.0, 0.0, 0.0)
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.pose is not None), "no pose")
 
     def commands(self):
         return [(m.command, m.confirmation) for m in self.ap.messages("COMMAND_LONG")]

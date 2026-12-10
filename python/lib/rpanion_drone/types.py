@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import enum
+import math
 import time
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, Optional, Tuple
+from typing import Any, ClassVar, Dict, FrozenSet, Optional, Tuple
 
 import numpy as np
 
 _NS = 1_000_000_000
+
+
+def finite(name: str, value) -> float:
+    """float(value); ValueError for NaN and infinity."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("{0} must be a finite number, got {1}".format(name, number))
+    return number
 
 
 @dataclass(frozen=True)
@@ -52,32 +62,37 @@ class GeoPoint:
 
 @dataclass(frozen=True)
 class FlightMode:
-    """ArduCopter flight mode; modes without a name here are OTHER with the raw number."""
+    """Flight mode with names common to ArduCopter and PX4.
+
+    Modes without a common name are OTHER with the autopilot's own mode name in `fc_name`.
+    """
 
     name: str
-    number: int
+    fc_name: Optional[str] = None
 
     EXTERNAL: ClassVar["FlightMode"]
     AUTO: ClassVar["FlightMode"]
     LOITER: ClassVar["FlightMode"]
     RTL: ClassVar["FlightMode"]
     LAND: ClassVar["FlightMode"]
+    POSITION: ClassVar["FlightMode"]
+    ALTITUDE: ClassVar["FlightMode"]
+    STABILIZED: ClassVar["FlightMode"]
+    ACRO: ClassVar["FlightMode"]
+    SETTABLE: ClassVar[FrozenSet["FlightMode"]]
 
     @classmethod
-    def from_number(cls, number: int) -> "FlightMode":
-        return _MODES.get(number) or cls("OTHER", number)
+    def other(cls, fc_name: str) -> "FlightMode":
+        return cls("OTHER", fc_name)
 
     def __str__(self) -> str:
-        return self.name if self.name != "OTHER" else "OTHER({0})".format(self.number)
+        return self.name if self.name != "OTHER" else "OTHER({0})".format(self.fc_name)
 
 
-FlightMode.EXTERNAL = FlightMode("EXTERNAL", 4)  # GUIDED
-FlightMode.AUTO = FlightMode("AUTO", 3)
-FlightMode.LOITER = FlightMode("LOITER", 5)
-FlightMode.RTL = FlightMode("RTL", 6)
-FlightMode.LAND = FlightMode("LAND", 9)
-_MODES = {m.number: m for m in (FlightMode.EXTERNAL, FlightMode.AUTO, FlightMode.LOITER, FlightMode.RTL,
-                                FlightMode.LAND)}
+for _name in ("EXTERNAL", "AUTO", "LOITER", "RTL", "LAND", "POSITION", "ALTITUDE", "STABILIZED", "ACRO"):
+    setattr(FlightMode, _name, FlightMode(_name))
+# LAND, RTL and AUTO go through land(), rtl() and start_mission()
+FlightMode.SETTABLE = frozenset((FlightMode.EXTERNAL, FlightMode.LOITER))
 
 
 @dataclass(frozen=True)
@@ -88,18 +103,38 @@ class Battery:
 
 @dataclass(frozen=True)
 class FcState:
+    """armed, mode, battery and landed are None while not connected; landed is None without a recent
+    EXTENDED_SYS_STATE or while the autopilot reports it as undefined."""
+
     connected: bool
-    armed: bool
-    mode: Optional[FlightMode]  # None before the first autopilot heartbeat
+    armed: Optional[bool]
+    mode: Optional[FlightMode]
     battery: Optional[Battery]
+    landed: Optional[bool] = None
+
+
+class FcReason(str, enum.Enum):
+    NOT_CONNECTED = "NOT_CONNECTED"
+    IN_USE = "IN_USE"
+    UNSUPPORTED_VEHICLE = "UNSUPPORTED_VEHICLE"
+    NOT_CONFIGURED = "NOT_CONFIGURED"
+    WRONG_STATE = "WRONG_STATE"
+    REJECTED = "REJECTED"
+    TIMEOUT = "TIMEOUT"
+    NO_TELEMETRY = "NO_TELEMETRY"
+    TARGET_NOT_BELOW = "TARGET_NOT_BELOW"
 
 
 class FcError(RuntimeError):
-    """A flight controller command failed or was refused."""
+    """A flight controller command failed or was refused.
 
+    `reason` is the autopilot-independent cause; `detail` is the FC's own text (last STATUSTEXT) or None.
+    """
 
-class ControlLost(FcError):
-    """Someone else changed the flight mode. set_mode() takes control again."""
+    def __init__(self, message: str, reason: FcReason, detail: Optional[str] = None):
+        super().__init__(message)
+        self.reason = reason
+        self.detail = detail
 
 
 @dataclass(frozen=True)
