@@ -2,27 +2,30 @@
 
 ## Overview
 
-A release goes through four stages:
+A release goes through three stages:
 
 ```
-repository (master)  ->  .deb package  ->  master device  ->  disk image
-  git tag / commit       build_deb.sh      apt install        create_image_ondevice.sh
-                         or CI             + configuration     or create_image.sh
+repository (master)  ->  master device              ->  disk image
+  version commit          checkout /home/pi/Rpanion-server   create_image_ondevice.sh
+                          + install_from_source.sh
 ```
 
-1. The `.deb` is built from a commit of this repository with `deploy/build_deb.sh` locally or in CI.
-2. The `.deb` is installed on a master device: a Raspberry Pi 5 or CM5 with Raspberry Pi OS that is
-   configured and tested as the product should ship.
+1. The release commit is on `master`: `version` in `package.json` and the `CHANGELOG.md` entry.
+2. The master device, a Raspberry Pi 5 or CM5 with Raspberry Pi OS configured and tested as the product should ship,
+   runs Rpanion-server from the checkout `/home/pi/Rpanion-server` on that commit, with `build/` built.
 3. A disk image is made from the master device. The image is a cleaned copy: personal data, keys and
-   per-device identity are removed and the product defaults are set. The master device itself is not changed.
+   per-device identity are removed and the product defaults are set. The checkout stays in the image, reduced to
+   `master`. The master device itself is not changed.
+
+The `.deb` package is built separately for installs on other systems.
 
 Users install Rpanion-server in one of three ways:
 
 | Method | Use it for | Contents |
 | --- | --- | --- |
-| Disk image | recommended for Raspberry Pi 5, CM5 | Complete system: Raspberry Pi OS, Rpanion-server, access point, Ethernet profiles, default users |
+| Disk image | recommended for Raspberry Pi 5, CM5 | Complete system: Raspberry Pi OS, Rpanion-server running from `/home/pi/Rpanion-server`, access point, Ethernet profiles, default users |
 | `.deb` package | An existing Raspberry Pi OS, Debian or Ubuntu system on any arm64 or amd64 board | Rpanion-server and its package dependencies; system configuration from the `deploy/` scripts is not included |
-| `deploy/` scripts from source | Development, other boards such as Jetson and x86, Ubuntu | Development setup of the repository, see [development.md](development.md) |
+| Source checkout | Existing Raspberry Pi OS, development | Rpanion-server running from a git checkout, see [installing.md](installing.md#source-checkout) |
 
 ## Building the .deb
 
@@ -51,12 +54,14 @@ checks it with lintian and attaches it to the GitHub release of a `v*` tag.
 ## Updating the master device
 
 ```
-sudo apt install -o Dpkg::Options::=--force-confold ./dist/rpanion-server_<version>_arm64.deb
+cd /home/pi/Rpanion-server
+git checkout master && git pull
+npm ci && npm run build
+deploy/install_from_source.sh
 ```
 
-`--force-confold` keeps the installed configuration files without a prompt, in particular the web users
-and passwords in `/etc/rpanion-server/config/user.json`. The image cleanup resets this file to the
-packaged version, so the master device can keep its own users.
+The configuration in `/etc/rpanion-server` is kept. The image cleanup resets the web users to `config/user.json`
+of the checkout, so the master device can keep its own users.
 
 ## Pre-release check
 
@@ -91,7 +96,10 @@ There are two ways to make an image. Both copy the system, run `deploy/clean_ima
 
 `deploy/clean_image.sh` works only on a mounted copy and refuses the running system. It removes:
 
-- the home directory of `pi`, replaced by `/etc/skel`; shell histories and caches of `root`
+- the home directory of `pi`, replaced by `/etc/skel` and the checkout `Rpanion-server`; shell histories and caches of `root`
+- in the checkout: local changes, untracked and ignored files except `build/`, `node_modules/`, `python/.venv/` and
+  `mavlink-routerd`; branches other than `master`, tags other than `v*` and `latest`, remotes other than `origin`,
+  remote-tracking refs, stashes, reflogs, the git user name and e-mail
 - Wi-Fi client and other NetworkManager profiles; only `WiFiAP`, `Ethernet-Client` and `Ethernet-Server` stay
 - WireGuard profiles, ZeroTier identity, auth tokens, joined networks in `networks.d` and peers in `peers.d`
 - SSH host keys, generated again on first boot; `machine-id`, systemd random seed and credential secret
@@ -120,7 +128,8 @@ and sets the image defaults:
    `machine-id`.
 2. `check`, after the cleanup: verifies every item of the list above, then searches the whole copy for the
    collected strings, for private keys and for files named like tokens, secrets or credentials that are not
-   owned by a Debian package. It prints `PASS`/`FAIL` per check and file paths of findings, never the secret
+   owned by a Debian package, committed in the checkout or installed in its `node_modules/` or `python/.venv/`. It also
+   checks that the checkout is on `master` without changes, with only `master`, `v*` and `latest` refs and the `origin` remote. It prints `PASS`/`FAIL` per check and file paths of findings, never the secret
    values. Any `FAIL` stops the image.
 
 Strings that are not stored in the system, for example your e-mail address or other personal names, go into
@@ -145,8 +154,8 @@ compressed image is split into parts of 3900 MB. The script:
 
 1. checks root, `/boot/firmware` and free space on `/`; the work image is in `/var/tmp`, excluded from the copy,
 2. creates an image file with the Raspberry Pi OS layout and copies `/` and `/boot/firmware` with rsync;
-   rpanion-server is stopped during the copy and started again, also on errors; `/home/pi` is not copied
-   and is reset to `/etc/skel`, except `authorized_keys` for the audit,
+   rpanion-server is stopped during the copy and started again, also on errors; of `/home/pi` only the checkout
+   `Rpanion-server` and `authorized_keys`, for the audit, are copied; the checkout must be on `master` without changes,
 3. runs `audit_image.sh collect`, `clean_image.sh`, adds the first-boot resize with `resize` in `cmdline.txt` and
    `x-systemd.growfs` for `/` in `fstab`, and runs `audit_image.sh check --release-image`,
 4. shrinks the root partition to the used size + 256 MiB,
@@ -154,7 +163,7 @@ compressed image is split into parts of 3900 MB. The script:
 6. compresses with `xz -6`, writes `<name>.img.xz.partNN` and `<name>.SHA256SUMS`, drops the page cache and
    verifies the checksums and the xz stream read back from the disk.
 
-The name defaults to `rpanion-<version>-<YYYYMMDD>`, version from the installed package; a second argument
+The name defaults to `rpanion-<version>-<YYYYMMDD>`, version from `package.json` of the checkout; a second argument
 sets another name.
 
 While the image file is attached to a loop device it has the temporary disk id `0x0badc0de`. A loop

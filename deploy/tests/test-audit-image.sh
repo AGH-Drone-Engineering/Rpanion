@@ -29,7 +29,6 @@ ZT_NODE=a1b2c3d4e5
 ZT_NET=0123456789abcdef
 MACHINE_ID=fedcba9876543210fedcba9876543210
 EXTRA=person@example.invalid
-DEFAULT_MD5=b7c10dc1b2eca0898941840eff30d796
 
 export HOME="$TMP/home"
 unset SUDO_USER RPANION_IMAGE_SECRETS
@@ -79,7 +78,16 @@ make_tree() {
     echo peer > "$R/var/lib/zerotier-one/peers.d/$ZT_NODE.peer"
     echo inst > "$R/var/lib/cloud/instances/old/x"
 
-    printf 'Package: rpanion-server\nStatus: install ok installed\nConffiles:\n /etc/rpanion-server/config/user.json %s\n\n' "$DEFAULT_MD5" > "$R/var/lib/dpkg/status"
+    # Rpanion checkout on master with the factory user.json and a key fixture of a dependency
+    local c="$R/home/pi/Rpanion-server"
+    mkdir -p "$c/config" "$c/node_modules/dep/test"
+    cp "$DIR/../../config/user.json" "$c/config/user.json"
+    printf '/node_modules/\n' > "$c/.gitignore"
+    printf -- '-----BEGIN RSA PRIVATE KEY-----\nfixture\n-----END RSA PRIVATE KEY-----\n' > "$c/node_modules/dep/test/key.pem"
+    git -C "$c" init -q -b master
+    git -C "$c" add -A
+    git -C "$c" -c user.name=t -c user.email=t@t commit -qm one
+    git -C "$c" remote add origin https://example.com/a.git
     # Package-owned key and secret files
     printf -- '-----BEGIN PRIVATE KEY-----\nowned\n-----END PRIVATE KEY-----\n' > "$R/etc/ssl/private/owned.pem"
     printf '/etc/ssl/private/owned.pem\n' > "$R/var/lib/dpkg/info/owned.list"
@@ -204,13 +212,29 @@ prepare; echo key > "$R/etc/ssh/ssh_host_rsa_key"
 leak "ssh host key" "FAIL absent:ssh-host-keys"
 
 prepare; echo '[]' > "$R/etc/rpanion-server/config/user.json"
-leak "user.json changed" "FAIL user.json=factory (dpkg conffile md5)"
+leak "user.json changed" "FAIL user.json=config/user.json of the checkout"
 
 prepare; echo master > "$R/etc/hostname"
 leak "hostname" "FAIL hostname=rpanion"
 
 prepare; echo x > "$R/home/pi/.bash_history"
-leak "home not skel" "FAIL home/pi=etc/skel"
+leak "home not skel" "FAIL home/pi=etc/skel+Rpanion-server"
+
+prepare; echo x > "$R/home/pi/Rpanion-server/notes.txt"
+leak "checkout not clean" "FAIL checkout:clean"
+
+prepare; git -C "$R/home/pi/Rpanion-server" branch dev
+leak "checkout branch" "FAIL checkout:refs=master,v*,latest"
+
+prepare; git -C "$R/home/pi/Rpanion-server" remote add upstream https://example.com/b.git
+leak "checkout remote" "FAIL checkout:remotes=origin"
+
+prepare; git -C "$R/home/pi/Rpanion-server" config user.email x@example.com
+leak "checkout identity" "FAIL checkout:no-user-identity"
+
+prepare; printf -- '-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n' > "$R/home/pi/Rpanion-server/config/key.pem"
+git -C "$R/home/pi/Rpanion-server" add config/key.pem
+leak "key staged in the checkout" "FAIL checkout:clean"
 
 prepare; echo "$MACHINE_ID" > "$R/etc/machine-id"
 leak "machine-id" "FAIL empty:etc/machine-id"

@@ -3,8 +3,6 @@
 set -e
 cd "$(dirname "$0")"
 
-[ -d /usr/share/rpanion-server/app/python/lib ] || { echo "Rpanion is not installed"; exit 1; }
-
 # Containers use the host network. Without this config Docker adds iptables
 # rules and the docker0 bridge next to Rpanion's network setup.
 CONF='{ "iptables": false, "ip6tables": false, "bridge": "none" }'

@@ -3,16 +3,16 @@
 # Functional checks of the running Rpanion system before making an image.
 # Prints PASS/FAIL/SKIP per check and a summary; exit 1 on any FAIL.
 # Environment:
-#   RPANION_APP   installed app dir (default /usr/share/rpanion-server/app)
-#   RPANION_REPO  source checkout for the Python tests (default: the checkout holding this script)
+#   RPANION_REPO  checkout the service runs from (default: the checkout holding this script)
+#   RPANION_APP   app dir (default RPANION_REPO; /usr/share/rpanion-server/app for the .deb)
 #   RPANION_PORT  web port (default 3001)
 #   FC_UDP        MAVLink UDP endpoint of mavlink-routerd (default 127.0.0.1:14550)
 #   RPANION_SETTINGS  settings.json (default /etc/rpanion-server/config/settings.json)
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP=${RPANION_APP:-/usr/share/rpanion-server/app}
 REPO=${RPANION_REPO:-$(cd "$SCRIPT_DIR/.." && pwd)}
+APP=${RPANION_APP:-$REPO}
 PORT=${RPANION_PORT:-3001}
 FC_UDP=${FC_UDP:-127.0.0.1:14550}
 SETTINGS=${RPANION_SETTINGS:-/etc/rpanion-server/config/settings.json}

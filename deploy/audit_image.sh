@@ -207,12 +207,13 @@ nm_no_other_secrets() { ! grep -rhE "$NM_SECRET_KEYS" "$1" | grep -qvx "psk=$AP_
 userdata_one_passwd() { [ "$(grep -cE '^\s+passwd:' "$1")" -eq 1 ]; }
 userdata_pi_ok() { is_raspberry "$(grep -E '^\s+passwd:' "$1" | awk '{print $2}' | tr -d "\"'")"; }
 netconfig_no_wifi() { [ ! -f "$1" ] || ! grep -v '^\s*#' "$1" | grep -qiE 'wifi|password|psk|access-points'; }
-user_json_factory() {
-    local want got
-    want=$(awk '$1=="/etc/rpanion-server/config/user.json" && $2 ~ /^[0-9a-f]{32}$/ {print $2; exit}' "$ROOT/var/lib/dpkg/status")
-    got=$(md5sum < "$ROOT/etc/rpanion-server/config/user.json" | cut -d' ' -f1)
-    [ -n "$want" ] && [ "$want" = "$got" ]
-}
+user_json_factory() { cmp -s "$ROOT/etc/rpanion-server/config/user.json" "$CHECKOUT/config/user.json"; }
+cg() { git -C "$CHECKOUT" -c safe.directory="$CHECKOUT" "$@"; }
+checkout_master() { [ "$(cg symbolic-ref --short HEAD)" = master ]; }
+checkout_clean() { [ -z "$(cg status --porcelain)" ]; }
+checkout_refs() { ! cg for-each-ref --format='%(refname)' | grep -vxE 'refs/heads/master|refs/tags/(v[0-9].*|latest)' | grep -q .; }
+checkout_remotes() { [ -z "$(cg remote | grep -vx origin)" ]; }
+checkout_no_identity() { ! cg config --local --get-regexp '^user\.' >/dev/null; }
 settings_empty() { local f="$ROOT/etc/rpanion-server/config/settings.json"; [ ! -e "$f" ] || same_text "$f" '{}'; }
 cmdline_regdom() { grep -qE "(^|[[:space:]])cfg80211\.ieee80211_regdom=$REGDOM([[:space:]]|$)" "$1"; }
 cmdline_ds_id() {
@@ -256,7 +257,14 @@ check() {
     t "absent:boot/System Volume Information" absent "$B/System Volume Information"
     t "empty:etc/machine-id" test ! -s "$R/etc/machine-id"
     t "empty:rpanion-logs" no_files "$R/etc/rpanion-server/logs"
-    t "home/pi=etc/skel" diff -r --no-dereference "$R/etc/skel" "$R/home/pi"
+    CHECKOUT="$R/home/pi/Rpanion-server"
+    t "home/pi=etc/skel+Rpanion-server" diff -r --no-dereference -x Rpanion-server "$R/etc/skel" "$R/home/pi"
+    t "checkout:present" test -d "$CHECKOUT/.git"
+    t "checkout:master" checkout_master
+    t "checkout:clean" checkout_clean
+    t "checkout:refs=master,v*,latest" checkout_refs
+    t "checkout:remotes=origin" checkout_remotes
+    t "checkout:no-user-identity" checkout_no_identity
 
     ## NetworkManager
     local NM="$R/etc/NetworkManager/system-connections"
@@ -276,7 +284,7 @@ check() {
     t "user-data:pi=raspberry" userdata_pi_ok "$B/user-data"
     t "user-data:no-manage_etc_hosts" not_grep manage_etc_hosts "$B/user-data"
     t "network-config:no-wifi" netconfig_no_wifi "$B/network-config"
-    t "user.json=factory (dpkg conffile md5)" user_json_factory
+    t "user.json=config/user.json of the checkout" user_json_factory
     t "settings.json={}" settings_empty
     t "etc/default/rpanion-wifi" same_text "$R/etc/default/rpanion-wifi" "AP_AUTO_RECONNECT=true"
     t "cmdline:regdom=$REGDOM" cmdline_regdom "$B/cmdline.txt"
@@ -303,7 +311,16 @@ check() {
     fi
 
     ## Private keys and secret-like files not owned by a package
-    cat "$R"/var/lib/dpkg/info/*.list 2>/dev/null | sort -u > "$TMP/owned"
+    # Owned: package files, files of the checkout's commit, npm and pip dependencies
+    {
+        cat "$R"/var/lib/dpkg/info/*.list 2>/dev/null
+        if [ -d "$CHECKOUT/.git" ]; then
+            cg ls-files | sed 's|^|/home/pi/Rpanion-server/|'
+            for d in node_modules python/.venv; do
+                [ -d "$CHECKOUT/$d" ] && find "$CHECKOUT/$d" -type f | strip_root
+            done
+        fi
+    } | sort -u > "$TMP/owned"
     keys=$(for p in etc home root var opt usr/local srv; do
                [ -d "$R/$p" ] && grep -rIlE --devices=skip -- '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----' "$R/$p" 2>/dev/null
            done | strip_root | grep -v '^/var/lib/dpkg/info/' | sort -u | comm -23 - "$TMP/owned")

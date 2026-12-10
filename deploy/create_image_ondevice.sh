@@ -1,13 +1,14 @@
 #!/bin/bash
 # Usage: sudo deploy/create_image_ondevice.sh [--backup] <output-dir> [name]
 # Disk image of the running Raspberry Pi, written as xz parts of 3900 MB (FAT32) to <output-dir>.
-#   default   release image: deploy/clean_image.sh, deploy/audit_image.sh, root grows on first boot
+#   default   release image: deploy/clean_image.sh, deploy/audit_image.sh, root grows on first boot;
+#             needs the checkout /home/pi/Rpanion-server on master without changes
 #   --backup  1:1 copy for restore, nothing removed
 # The running system is not changed; rpanion-server is stopped during the copy.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_PKG=/usr/share/rpanion-server/app/package.json
+CHECKOUT=/home/pi/Rpanion-server
 LIVE_BOOT=/boot/firmware
 PART_SIZE=3900M
 # Raspberry Pi OS layout: p1 FAT32 512 MiB at 8 MiB, p2 ext4
@@ -19,7 +20,7 @@ TMP_DISK_ID=0x0badc0de
 die() { echo "create_image_ondevice: $*" >&2; exit 1; }
 log() { echo "[$(date +%H:%M:%S)] $*"; }
 usage() {
-    sed -n '2,6p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     exit "${1:-2}"
 }
 
@@ -70,9 +71,9 @@ if [ -z "$NAME" ]; then
     if [ "$MODE" = backup ]; then
         NAME="rpanion-backup-$(date +%Y%m%d)"
     else
-        [ -f "$APP_PKG" ] || die "$APP_PKG missing: rpanion-server is not installed"
-        VERSION=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$APP_PKG" | head -1)
-        [ -n "$VERSION" ] || die "no version in $APP_PKG"
+        [ -f "$CHECKOUT/package.json" ] || die "$CHECKOUT/package.json missing"
+        VERSION=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$CHECKOUT/package.json" | head -1)
+        [ -n "$VERSION" ] || die "no version in $CHECKOUT/package.json"
         NAME="rpanion-$VERSION-$(date +%Y%m%d)"
     fi
 fi
@@ -80,11 +81,18 @@ if compgen -G "$OUT/$NAME.*" >/dev/null; then
     die "$OUT already has files named $NAME.*"
 fi
 
+if [ "$MODE" = release ]; then
+    g() { git -C "$CHECKOUT" -c safe.directory="$CHECKOUT" "$@"; }
+    [ "$(g symbolic-ref --short HEAD 2>/dev/null)" = master ] || die "$CHECKOUT is not on master"
+    [ -z "$(g status --porcelain)" ] || die "$CHECKOUT has uncommitted or untracked files"
+    [ -f "$CHECKOUT/build/index.html" ] || die "$CHECKOUT/build missing: npm run build"
+fi
+
 ## Work dir on the root filesystem, excluded from the copy
 USED_MB=$(( $(df --output=used -k / | tail -1) / 1024 ))
 if [ "$MODE" = release ] && [ -d /home/pi ]; then
-    # /home/pi is reset to /etc/skel in the release image and not copied
-    USED_MB=$((USED_MB - $(du -sxm /home/pi | cut -f1)))
+    # /home/pi is reset to /etc/skel in the release image; only the checkout is copied
+    USED_MB=$((USED_MB - $(du -sxm /home/pi | cut -f1) + $(du -sxm "$CHECKOUT" | cut -f1)))
 fi
 BOOT_USED_MB=$(( $(df --output=used -k "$LIVE_BOOT" | tail -1) / 1024 ))
 [ "$BOOT_USED_MB" -lt $((P1_SIZE / 2048 - 16)) ] || die "$LIVE_BOOT uses ${BOOT_USED_MB} MiB, more than the image boot partition"
@@ -173,7 +181,7 @@ EXCLUDES=(--exclude=/lost+found --exclude="$WORK/")
 if [ "$MODE" = release ]; then
     # authorized_keys only, read by audit_image.sh collect
     EXCLUDES+=(--exclude=/var/swap --include=/home/pi/.ssh/ --include=/home/pi/.ssh/authorized_keys
-        --exclude='/home/pi/.ssh/*' --exclude='/home/pi/*')
+        --exclude='/home/pi/.ssh/*' --include=/home/pi/Rpanion-server/ --exclude='/home/pi/*')
 fi
 log "rsync /"
 # 24: files vanished during the copy

@@ -1,13 +1,14 @@
 #!/bin/bash
-# Checks the sudoers fragment written by debian/postinst.
+# Checks server/rpanion-sudoers, installed by debian/postinst and deploy/install_from_source.sh.
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 POSTINST="$DIR/../../debian/postinst"
+INSTALL="$DIR/../install_from_source.sh"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
 
-sed -n "/<<'EOF'/,/^EOF$/p" "$POSTINST" | sed '1d;$d' > "$TMP/sudoers"
+cp "$DIR/../../server/rpanion-sudoers" "$TMP/sudoers"
 
 if sudo visudo -cf "$TMP/sudoers" >/dev/null; then
     echo "ok   - sudoers syntax valid"
@@ -55,13 +56,15 @@ check_poll_alias() {
         echo "FAIL - $label: unexpected Cmnd_Alias or Defaults line"; FAILS=$((FAILS + 1))
     fi
 }
-check_poll_alias "$TMP/sudoers" "postinst"
+check_poll_alias "$TMP/sudoers" "rpanion-sudoers"
 
-if grep -q 'visudo -cf' "$POSTINST"; then
-    echo "ok   - postinst validates before install"
-else
-    echo "FAIL - postinst installs sudoers without visudo check"; FAILS=$((FAILS + 1))
-fi
+for f in "$POSTINST" "$INSTALL"; do
+    if grep -q 'visudo -cf' "$f" && grep -q 'rpanion-sudoers' "$f"; then
+        echo "ok   - $(basename "$f") installs rpanion-sudoers after a visudo check"
+    else
+        echo "FAIL - $(basename "$f") does not install rpanion-sudoers with a visudo check"; FAILS=$((FAILS + 1))
+    fi
+done
 
 # Fragment written by deploy/configure_system.sh (image builds)
 CONFIGURE="$DIR/../configure_system.sh"

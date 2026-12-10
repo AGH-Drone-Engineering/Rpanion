@@ -5,14 +5,35 @@ method for them; the `.deb` adds Rpanion-server to an existing system.
 
 | Method | For | Contents |
 | --- | --- | --- |
-| Disk image | Raspberry Pi 5, CM5 | Raspberry Pi OS + Rpanion-server, access point, Ethernet profiles, default users |
+| Disk image | Raspberry Pi 5, CM5 | Raspberry Pi OS + Rpanion-server running from `/home/pi/Rpanion-server`, access point, Ethernet profiles, default users |
 | `.deb` package | existing Raspberry Pi OS, Debian or Ubuntu on arm64 or amd64 | Rpanion-server and its package dependencies only |
-| `deploy/` scripts | development, other boards | see [development.md](development.md) |
+| Source checkout | existing Raspberry Pi OS, development | Rpanion-server running from a git checkout, system setup from `deploy/` |
 
 ## Disk image
 
 Flash with Raspberry Pi Imager using "Use custom". Root grows to the card size on first boot.
 Defaults and first login: [system.md](system.md#image-defaults). How images are made: [releasing.md](releasing.md).
+
+Rpanion-server runs from the git checkout `/home/pi/Rpanion-server`. Changing and updating it: [development.md](development.md).
+
+## Source checkout
+
+Node.js 24 from NodeSource, as for the `.deb`, then:
+
+```
+git clone https://github.com/AGH-Drone-Engineering/Rpanion.git ~/Rpanion-server
+cd ~/Rpanion-server/deploy
+./RasPi3-4-5-deploy.sh      # system setup: access point, Ethernet profiles, terminal, memory limits; reboots
+cd ~/Rpanion-server/deploy
+./devExtras.sh              # mavlink-routerd into the checkout root
+cd ~/Rpanion-server
+npm ci && npm run build
+deploy/install_from_source.sh
+```
+
+`deploy/install_from_source.sh` installs the package dependencies listed in `package.json`, creates the `rpanion` user,
+`python/.venv`, `/etc/rpanion-server`, the sudoers rules and the `rpanion-server` systemd unit, which runs
+`node server/index.js` from the checkout. The web UI is then at `http://<device IP>:3001`; login `admin` / `admin`.
 
 ## .deb package
 
