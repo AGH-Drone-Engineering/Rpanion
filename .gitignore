@@ -42,3 +42,8 @@ __pycache__/
 
 /dist
 /mavlink-routerd
+
+/sitl/.venv
+/sitl/ardupilot
+/sitl/px4
+/sitl/run

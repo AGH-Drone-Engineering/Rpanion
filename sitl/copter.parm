@@ -1,0 +1,14 @@
+# Facade requirements: precision landing from LANDING_TARGET, RTL lands
+PLND_ENABLED 1
+PLND_TYPE 1
+RTL_ALT_FINAL 0
+# Telemetry rates on SERIAL0, the script link
+SR0_POSITION 10
+SR0_EXTRA1 10
+SR0_EXT_STAT 5
+SR0_EXTRA3 10
+# Simulated downward rangefinder
+RNGFND1_TYPE 100
+RNGFND1_ORIENT 25
+RNGFND1_MAX_CM 3000
+RNGFND1_MIN_CM 20
