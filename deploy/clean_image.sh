@@ -173,7 +173,8 @@ fi
 ## Home of root
 rm_f "$ROOT"/root/{.bash_history,.lesshst,.python_history,.wget-hsts,.viminfo,.node_repl_history}
 rm_f "$ROOT/root/.ssh/known_hosts" "$ROOT/root/.ssh/known_hosts.old"
-for d in "$ROOT/root/.cache" "$ROOT/root/.local/share/nano"; do
+# .docker: buildx state and token seed of the Docker CLI (ros/setup.sh)
+for d in "$ROOT/root/.cache" "$ROOT/root/.local/share/nano" "$ROOT/root/.docker" "$ROOT/root/.npm"; do
     removable "$d"
     rm -rf --one-file-system -- "$d"
 done
