@@ -11,6 +11,7 @@
  - Reset settings returns the device to the image defaults: Rpanion settings, Web UI users, device name, SSH
    password, network profiles, VPN, logs and media; Rpanion-server restarts
  - System page: Documentation link
+ - Web UI also on port 80: `http://rpanion.local`
  - `ros/`: ROS 2 Jazzy container with MAVROS and a vision buffer example
  - `sitl/`: ArduCopter and PX4 SITL build and start scripts, example facade mission
  - Disk image: Rpanion-server runs from the git checkout `/home/pi/Rpanion-server`, installed with

@@ -10,10 +10,10 @@ Fork of [stephendade/Rpanion-server](https://github.com/stephendade/Rpanion-serv
 
 1. Flash the [disk image](docs/installing.md) and boot.
 2. Connect a laptop:
-   - Wi-Fi access point `rpanion`, password `rpanion123` → `http://10.0.2.100:3001`
+   - Wi-Fi access point `rpanion`, password `rpanion123` → `http://10.0.2.100`
    - or an Ethernet cable straight to the laptop: with no router on the cable the device becomes a DHCP server
-     → `http://10.0.3.1:3001`
-   - or both on the same network → `http://rpanion.local:3001`
+     → `http://10.0.3.1`
+   - or both on the same network → `http://rpanion.local`
 3. Log in `admin` / `admin`. SSH: `pi` / `raspberry`. You can change both on the **System** page.
 
 ## Modules

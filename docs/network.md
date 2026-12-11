@@ -4,14 +4,14 @@ Wi-Fi, Ethernet and the fallback access point are configured on the **Network** 
 
 ## Reaching the web UI
 
-Port **3001**; the `PORT` environment variable overrides it. Login: see [system.md](system.md#image-defaults).
+Ports **80** and **3001**; the `PORT` environment variable overrides 3001. Login: see [system.md](system.md#image-defaults).
 
 | Link | Address |
 | --- | --- |
-| Any network, mDNS | `http://rpanion.local:3001`, in general `<device name>.local` through avahi-daemon |
-| Device access point | join SSID `rpanion`, password `rpanion123`, open `http://10.0.2.100:3001` |
-| Direct Ethernet cable, Ethernet-Server profile | laptop on DHCP, open `http://10.0.3.1:3001` |
-| Router / DHCP network | `http://<address from the router>:3001` |
+| Any network, mDNS | `http://rpanion.local`, in general `<device name>.local` through avahi-daemon |
+| Device access point | join SSID `rpanion`, password `rpanion123`, open `http://10.0.2.100` |
+| Direct Ethernet cable, Ethernet-Server profile | laptop on DHCP, open `http://10.0.3.1` |
+| Router / DHCP network | `http://<address from the router>` |
 
 The sidebar lists every interface with its network name and IPv4 addresses. Changing the [device name](system.md#device-name) also changes the mDNS name and optionally the AP SSID.
 

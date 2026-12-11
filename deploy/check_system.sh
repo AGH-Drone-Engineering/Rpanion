@@ -62,6 +62,7 @@ done
 
 ## Web UI
 chk "http:ui" "curl -sf -o /dev/null http://127.0.0.1:$PORT/"
+chk "http:ui-port-80" "curl -sf -o /dev/null http://127.0.0.1:80/"
 chk "http:login-endpoint" "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{\"username\":\"xx\",\"password\":\"xx\"}' http://127.0.0.1:$PORT/api/login)\" -ge 400 ]"
 
 ## Flight controller

@@ -33,7 +33,7 @@ deploy/install_from_source.sh
 
 `deploy/install_from_source.sh` installs the package dependencies listed in `package.json`, creates the `rpanion` user,
 `python/.venv`, `/etc/rpanion-server`, the sudoers rules and the `rpanion-server` systemd unit, which runs
-`node server/index.js` from the checkout. The web UI is then at `http://<device IP>:3001`; login `admin` / `admin`.
+`node server/index.js` from the checkout. The web UI is then at `http://<device IP>`; login `admin` / `admin`.
 
 ## .deb package
 
@@ -68,7 +68,7 @@ Install the package with `apt`, which also installs the dependencies:
 sudo apt install ./rpanion-server_<version>_<arch>.deb
 ```
 
-The web UI is then at `http://<device IP>:3001`; login `admin` / `admin`. The package does not create the access point, Ethernet
+The web UI is then at `http://<device IP>`; login `admin` / `admin`. The package does not create the access point, Ethernet
 profiles, memory limits or the terminal service; the board's `deploy/` script, for example `deploy/RasPi3-4-5-deploy.sh`, does.
 
 ## Supported boards

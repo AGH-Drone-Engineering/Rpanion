@@ -41,7 +41,7 @@ The device records flight controller telemetry as `.tlog`, DataFlash logs as `.b
 | Terminal: "Clear inactive logs" | all terminal logs except the file each open tab is writing |
 | Media: "Delete all media" | everything in `media/`, including subfolders |
 
-- Download URLs: `/logdownload/telemetry/`, `/logdownload/bin/`, `/logdownload/kmz/`, `/media/` on port 3001. They need login, like terminal logs: the `Authorization: Bearer <token>` header or the `rpanion_token` cookie. Login sets the cookie as HttpOnly, SameSite=Strict with the 1 h login expiry; logout deletes it. Without login the server answers 401. With `DISABLE_AUTH=1` or in development mode no login is needed.
+- Download URLs: `/logdownload/telemetry/`, `/logdownload/bin/`, `/logdownload/kmz/`, `/media/` on ports 80 and 3001. They need login, like terminal logs: the `Authorization: Bearer <token>` header or the `rpanion_token` cookie. Login sets the cookie as HttpOnly, SameSite=Strict with the 1 h login expiry; logout deletes it. Without login the server answers 401. With `DISABLE_AUTH=1` or in development mode no login is needed.
 
 ## KMZ converter
 
