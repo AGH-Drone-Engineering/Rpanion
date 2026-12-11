@@ -1100,7 +1100,7 @@ app.post('/api/resetsettings', authenticateToken, async function (req, res) {
     if (systemError) {
       messages.push('Rpanion settings and web users have been reset. Device name, SSH password, networks, VPN and logs were not reset: ' + systemError)
     } else {
-      messages.push('Settings have been reset. In a few seconds the network restarts: connect to Wi-Fi rpanion (password rpanion123) or Ethernet and open http://rpanion.local:3001.')
+      messages.push('Settings have been reset. In a few seconds the network restarts: connect to Wi-Fi rpanion (password rpanion123) or Ethernet and open http://rpanion.local.')
     }
     messages.push(restarting ? 'Rpanion-server is restarting.' : 'Restart Rpanion-server for the changes to take effect.')
     res.json({ success: true, restarting, message: messages.join(' ') })
