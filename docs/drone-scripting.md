@@ -17,6 +17,7 @@ with Drone() as d:
 ## Before you start
 
 - **Running:** `python3 script.py` in any directory on the drone.
+- **Without a flight controller:** [SITL](../sitl/README.md) with `Drone(fc_url="udpin:127.0.0.1:14650")`.
 - **Units:** metres and radians. Local frame NED, north-east-down, from the EKF origin; yaw clockwise from north. `goto` and missions: degrees and metres above home. `goto_from_home`: metres north and east of home and metres above home.
 - **One `d.fc` per drone:** the first process that uses `d.fc` holds the lock; another one gets `FcError` with its PID. `d.camera` has no limit.
 - **Autopilot parameters** are set by the user; the facade never sets them. It reads the parameters listed under [Required parameters](#required-parameters). It requests `HOME_POSITION` with `MAV_CMD_REQUEST_MESSAGE` after the arm and when it needs it. It changes one stream rate: on ArduPilot it requests `EXTENDED_SYS_STATE` every 200 ms with `MAV_CMD_SET_MESSAGE_INTERVAL`. Stream rate parameters: ArduPilot `MAVn_*` from 4.7 with USB as `MAV1`, `SRn_*` up to 4.6 with USB as `SR0`; PX4 `MAV_n_*`.
