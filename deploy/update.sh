@@ -54,6 +54,11 @@ fi
 
 step "Service"
 deploy/install_from_source.sh
+# The restarted service answers HTTP about 1 s later
+for _ in $(seq 1 60); do
+    curl -sf -o /dev/null http://127.0.0.1/ && break
+    sleep 1
+done
 
 NEW="$(version) $(git rev-parse --short HEAD)"
 echo

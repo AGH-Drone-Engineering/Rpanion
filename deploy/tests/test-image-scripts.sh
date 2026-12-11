@@ -95,6 +95,7 @@ if [ "$(id -u)" -ne 0 ]; then
     stub() { printf '#!/bin/sh\necho "%s $*" >> "%s"\n%s\n' "$1" "$UL" "${3:-}" > "$2"; chmod +x "$2"; }
     stub sudo "$UB/sudo"
     stub npm "$UB/npm"
+    stub curl "$UB/curl"
     stub git "$UB/git" 'case "$1" in rev-parse) echo abc1234 ;; diff) exit "${GIT_DIRTY:-0}" ;; esac'
     stub setup-venv.sh "$UR/python/setup-venv.sh"
     stub check_system.sh "$UR/deploy/check_system.sh"
@@ -103,13 +104,13 @@ if [ "$(id -u)" -ne 0 ]; then
 
     : > "$UL"
     PATH="$UB:$PATH" bash "$UR/deploy/update.sh" > "$TMP/out" 2>&1; check "update: default: exit 0" "$?" 0
-    check "update: default: steps in order" "$(calls)" "git diff --quiet HEAD --|git rev-parse --short HEAD|sudo apt-get update|sudo apt-get full-upgrade -y|git pull --ff-only|npm ci|npm run build|install_from_source.sh |git rev-parse --short HEAD|check_system.sh |"
+    check "update: default: steps in order" "$(calls)" "git diff --quiet HEAD --|git rev-parse --short HEAD|sudo apt-get update|sudo apt-get full-upgrade -y|git pull --ff-only|npm ci|npm run build|install_from_source.sh |curl -sf -o /dev/null http://127.0.0.1/|git rev-parse --short HEAD|check_system.sh |"
     says "update: versions printed" "Rpanion-server 9.9.9 abc1234 -> 9.9.9 abc1234"
 
     : > "$UL"
     PATH="$UB:$PATH" bash "$UR/deploy/update.sh" --no-upgrade --venv --no-check > "$TMP/out" 2>&1
     check "update: options: exit 0" "$?" 0
-    check "update: options: steps in order" "$(calls)" "git diff --quiet HEAD --|git rev-parse --short HEAD|sudo apt-get update|git pull --ff-only|npm ci|npm run build|setup-venv.sh |install_from_source.sh |git rev-parse --short HEAD|"
+    check "update: options: steps in order" "$(calls)" "git diff --quiet HEAD --|git rev-parse --short HEAD|sudo apt-get update|git pull --ff-only|npm ci|npm run build|setup-venv.sh |install_from_source.sh |curl -sf -o /dev/null http://127.0.0.1/|git rev-parse --short HEAD|"
 
     : > "$UL"
     GIT_DIRTY=1 PATH="$UB:$PATH" bash "$UR/deploy/update.sh" > "$TMP/out" 2>&1; check "update: dirty checkout: exit 1" "$?" 1
