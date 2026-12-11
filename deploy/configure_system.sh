@@ -38,6 +38,7 @@ Defaults!RPANION_TMUX_POLL_IMAGE !log_allowed, !pam_session
 rpanion ALL=(ALL) NOPASSWD: \
   /usr/local/sbin/rpanion-system hostname *, \
   /usr/local/sbin/rpanion-system sshpassword, \
+  /usr/local/sbin/rpanion-system factoryreset, \
   /usr/bin/systemctl start rpanion-terminal, \
   /usr/bin/systemctl stop --no-block rpanion-terminal, \
   /usr/bin/systemctl restart --no-block rpanion-server

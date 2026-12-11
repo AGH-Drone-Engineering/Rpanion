@@ -39,6 +39,12 @@ case "$*" in
         echo "up $(cat "$STATE/ap_ssid")" >> "$STATE/up.log"
         [ "${FAIL_NMCLI_UP:-}" = 1 ] && [ "$(cat "$STATE/ap_ssid")" != "$(cat "$STATE/ssid_before")" ] && exit 1
         exit 0 ;;
+    "-t -f UUID,FILENAME connection show") cat "$STATE/saved" 2>/dev/null ;;
+    "-t -f DEVICE,TYPE device") printf 'wlan0:wifi\nend0:ethernet\nlo:loopback\n' ;;
+    "connection delete uuid "*) echo "$4" >> "$STATE/deleted" ;;
+    "connection add "*)
+        [ "${FAIL_NMCLI_ADD:-}" = 1 ] && exit 1
+        echo "$*" >> "$STATE/added" ;;
     "connection modify WiFiAP 802-11-wireless.ssid "*)
         [ "${FAIL_NMCLI_MODIFY:-}" = 1 ] && [ "$5" != "$(cat "$STATE/ssid_before")" ] && exit 1
         echo "$5" > "$STATE/ap_ssid" ;;
@@ -46,6 +52,7 @@ esac
 EOF
 cat > "$TMP/bin/systemctl" <<'EOF'
 #!/bin/bash
+echo "$*" >> "$STATE/systemctl.log"
 case "$*" in
     "is-active --quiet avahi-daemon") [ "${AVAHI_ACTIVE:-1}" = 1 ] ;;
     "restart avahi-daemon")
@@ -62,6 +69,23 @@ if [ "${RUN_SCHEDULED:-}" = 1 ]; then
     while [ "${1#--}" != "$1" ]; do shift; done
     "$@"
 fi
+EOF
+cat > "$TMP/bin/chpasswd" <<'EOF'
+#!/bin/bash
+cat > "$STATE/chpasswd"
+EOF
+cat > "$TMP/bin/zerotier-cli" <<'EOF'
+#!/bin/bash
+case "$1" in
+    listnetworks) printf '200 listnetworks <nwid> <name> <mac> <status> <type> <dev> <ZT assigned ips>\n'
+                  printf '200 listnetworks 8056c2e21c000001 net1 aa:bb OK PRIVATE zt0 10.1.0.2/24\n'
+                  printf '200 listnetworks 1c33c1ced0000002 net2 aa:cc OK PRIVATE zt1 -\n' ;;
+    leave) echo "$2" >> "$STATE/zt_left"; echo "200 leave OK" ;;
+esac
+EOF
+cat > "$TMP/bin/wg-quick" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$STATE/wg.log"
 EOF
 chmod +x "$TMP/bin/"*
 
@@ -182,5 +206,58 @@ printf '' | run sshpassword; check "empty password rejected" "$?" 2
 printf 'a\tb\n' | run sshpassword; check "control character rejected" "$?" 2
 
 run bogus; check "unknown command exits 64" "$?" 64
+
+# Factory reset: system part
+reset_env() {
+    setup drone-1 active
+    mkdir -p "$STATE/logs/telemetry/2026" "$STATE/logs/terminal" "$STATE/logs/media" "$STATE/wg" "$STATE/home/.ssh" "$STATE/wifi-run"
+    touch "$STATE/logs/telemetry/a.tlog" "$STATE/logs/telemetry/2026/b.tlog" "$STATE/logs/terminal/s.log" \
+        "$STATE/logs/media/p.jpg" "$STATE/logs/old.log" "$STATE/wg/wg0.conf" "$STATE/wg/home.conf" "$STATE/wg/key" \
+        "$STATE/home/.ssh/authorized_keys" "$STATE/home/.ssh/known_hosts" "$STATE/wifi-run/manual-hold" "$STATE/wifi-run/other"
+    echo 'ETH_ALIASES="192.168.5.2/24"' > "$STATE/eth-alias"
+    echo 'AP_AUTO_RECONNECT=false' > "$STATE/wifi"
+}
+run_reset() {
+    PATH="$TMP/bin:$PATH" RPANION_HOSTS_FILE="$STATE/hosts" RPANION_LOCK_FILE="$STATE/lock" \
+        RPANION_LOGS_DIR="$STATE/logs" RPANION_WG_DIR="$STATE/wg" RPANION_NM_CON_DIR=/etc/nm \
+        RPANION_ETH_ALIAS_FILE="$STATE/eth-alias" RPANION_WIFI_CONFIG="$STATE/wifi" \
+        RPANION_WIFI_STATE_DIR="$STATE/wifi-run" RPANION_SSH_HOME="$STATE/home" \
+        bash "$HELPER" "$@" >"$STATE/out" 2>&1
+}
+reset_env
+run_reset factoryreset; check "factoryreset exits 0" "$?" 0
+check "SSH password" "$(cat "$STATE/chpasswd")" "pi:raspberry"
+[ -e "$STATE/home/.ssh/authorized_keys" ] && fail "authorized_keys removed" || ok "authorized_keys removed"
+[ -e "$STATE/home/.ssh/known_hosts" ] && ok "known_hosts kept" || fail "known_hosts kept"
+check "ZeroTier networks left" "$(tr '\n' ' ' < "$STATE/zt_left")" "8056c2e21c000001 1c33c1ced0000002 "
+check "WireGuard profiles down" "$(sort "$STATE/wg.log" | tr '\n' ' ')" "down home down wg0 "
+grep -q "disable wg-quick@wg0" "$STATE/systemctl.log" && ok "WireGuard autostart disabled" || fail "WireGuard autostart disabled"
+check "WireGuard dir emptied" "$(ls -A "$STATE/wg")" ""
+check "log files removed" "$(cd "$STATE/logs" && find . -mindepth 1 ! -type d | sort | tr '\n' ' ')" ""
+check "log category dirs kept" "$(cd "$STATE/logs" && find . -mindepth 1 -type d | sort | tr '\n' ' ')" "./media ./telemetry ./terminal "
+check "Ethernet aliases cleared" "$(cat "$STATE/eth-alias")" 'ETH_ALIASES=""'
+check "AP auto reconnect on" "$(cat "$STATE/wifi")" "AP_AUTO_RECONNECT=true"
+[ -e "$STATE/wifi-run/manual-hold" ] && fail "manual hold cleared" || ok "manual hold cleared"
+grep -q "on-active=3 .*rpanion-system.sh factoryreset-network$" "$STATE/systemd-run.log" \
+    && ok "network reset scheduled" || fail "network reset scheduled"
+check "network untouched before the schedule" "$(cat "$STATE/nmcli.log" 2>/dev/null | grep -c connection)" 0
+check "hostname untouched before the schedule" "$(cat "$STATE/hostname")" drone-1
+
+# Factory reset: network part
+reset_env
+printf 'u1:/etc/nm/home.nmconnection\nu2:/run/NetworkManager/system-connections/lo.nmconnection\nu3:/etc/nm/Ethernet-Client.nmconnection\nu4:/etc/nm/WiFiAP.nmconnection\n' > "$STATE/saved"
+run_reset factoryreset-network; check "network reset exits 0" "$?" 0
+check "saved profiles deleted, runtime kept" "$(tr '\n' ' ' < "$STATE/deleted")" "u1 u3 u4 "
+check "three profiles created" "$(grep -o 'con-name [A-Za-z-]*' "$STATE/added" | tr '\n' ' ')" "con-name Ethernet-Client con-name Ethernet-Server con-name WiFiAP "
+grep -q "ifname end0 con-name Ethernet-Client" "$STATE/added" && ok "Ethernet on the detected interface" || fail "Ethernet on the detected interface"
+grep -q "con-name WiFiAP 802-11-wireless.ssid rpanion .*psk rpanion123 " "$STATE/added" && ok "AP rpanion/rpanion123" || fail "AP rpanion/rpanion123"
+check "device name" "$(cat "$STATE/hostname")" rpanion
+check "hosts entry" "$(grep '^127.0.1.1' "$STATE/hosts")" "127.0.1.1 rpanion rpanion"
+
+reset_env
+printf 'u1:/etc/nm/home.nmconnection\n' > "$STATE/saved"
+FAIL_NMCLI_ADD=1 run_reset factoryreset-network
+check "failed profile creation: device name still set" "$(cat "$STATE/hostname")" rpanion
+check "failed profile creation: all three attempted" "$(grep -c "not created" "$STATE/out")" 3
 
 [ "$FAILS" -eq 0 ] && echo "all passed" || { echo "$FAILS failed"; exit 1; }

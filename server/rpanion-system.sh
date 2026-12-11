@@ -4,6 +4,8 @@
 # rpanion user can write to the application directory.
 #   rpanion-system hostname <name> [--ap]  hostname and mDNS name; --ap also sets the WiFiAP SSID
 #   rpanion-system sshpassword      password on stdin, one line
+#   rpanion-system factoryreset     image defaults: SSH password, VPN, logs, Wi-Fi watchdog; network
+#                                   profiles and device name 3 s later, after the HTTP response
 # RPANION_* variables exist for tests only; sudo env_reset removes them.
 set -eu
 
@@ -11,6 +13,18 @@ SSH_USER=pi
 AP_CON=WiFiAP
 HOSTS_FILE=${RPANION_HOSTS_FILE:-/etc/hosts}
 LOCK_FILE=${RPANION_LOCK_FILE:-/run/rpanion-system.lock}
+LOGS_DIR=${RPANION_LOGS_DIR:-/etc/rpanion-server/logs}
+WG_DIR=${RPANION_WG_DIR:-/etc/wireguard}
+NM_CON_DIR=${RPANION_NM_CON_DIR:-/etc/NetworkManager/system-connections}
+ETH_ALIAS_FILE=${RPANION_ETH_ALIAS_FILE:-/etc/default/rpanion-eth-alias}
+WIFI_CONFIG=${RPANION_WIFI_CONFIG:-/etc/default/rpanion-wifi}
+WIFI_STATE_DIR=${RPANION_WIFI_STATE_DIR:-/run/rpanion-wifi}
+SSH_HOME=${RPANION_SSH_HOME:-/home/pi}
+
+# Image defaults, as deploy/clean_image.sh, wifi_access_point.sh and configure_ethernet.sh
+DEFAULT_NAME=rpanion
+DEFAULT_SSH_PASSWORD=raspberry
+AP_PSK=rpanion123
 
 # The device name can also become the AP SSID, which is limited to 32 bytes.
 # All-digit names are read as IPv4 numbers by inet_aton().
@@ -99,6 +113,83 @@ set_device_name() {
     fi
 }
 
+# Truncated, not deleted: a logger may hold the file open and the owner and mode stay
+replace_contents() {
+    if [ -f "$1" ] && [ ! -L "$1" ]; then
+        printf '%s' "$2" > "$1"
+    fi
+}
+
+reset_vpn() {
+    local id f
+    if command -v zerotier-cli >/dev/null; then
+        while read -r id; do
+            zerotier-cli leave "$id" >/dev/null || echo "ZeroTier: leaving $id failed" >&2
+        done < <(zerotier-cli listnetworks 2>/dev/null | awk '$1 == "200" && $3 ~ /^[0-9a-f]{16}$/ {print $3}')
+    fi
+    for f in "$WG_DIR"/*.conf; do
+        [ -f "$f" ] || continue
+        f=$(basename "$f" .conf)
+        wg-quick down "$f" >/dev/null 2>&1 || true
+        systemctl disable "wg-quick@$f" >/dev/null 2>&1 || true
+    done
+    if [ -d "$WG_DIR" ] && [ ! -L "$WG_DIR" ]; then
+        find "$WG_DIR" -mindepth 1 -delete
+    fi
+}
+
+reset_logs() {
+    # Category directories are kept with their owner and mode
+    if [ -d "$LOGS_DIR" ] && [ ! -L "$LOGS_DIR" ]; then
+        find "$LOGS_DIR" -mindepth 1 -maxdepth 1 ! -type d -delete
+        find "$LOGS_DIR" -mindepth 2 -delete
+    fi
+}
+
+factory_reset() {
+    printf '%s:%s\n' "$SSH_USER" "$DEFAULT_SSH_PASSWORD" | chpasswd
+    rm -f "$SSH_HOME/.ssh/authorized_keys"
+    reset_vpn
+    reset_logs
+    replace_contents "$ETH_ALIAS_FILE" $'ETH_ALIASES=""\n'
+    replace_contents "$WIFI_CONFIG" $'AP_AUTO_RECONNECT=true\n'
+    rm -f "$WIFI_STATE_DIR/manual-hold"
+    # Drops the link the request came over, so it runs after the HTTP response
+    systemd-run --quiet --collect --on-active=3 "$(readlink -f "$0")" factoryreset-network >/dev/null
+}
+
+eth_iface() {
+    local dev
+    dev=$(nmcli -t -f DEVICE,TYPE device 2>/dev/null | awk -F: '$2 == "ethernet" {print $1; exit}')
+    echo "${dev:-eth0}"
+}
+
+# Saved profiles are deleted and the three product profiles created as on a new image.
+# Every step runs even when one fails: the AP and Ethernet are the only way back to the device.
+factory_reset_network() {
+    set +e
+    local uuid file eth
+    while IFS=: read -r uuid file; do
+        case "$file" in "$NM_CON_DIR"/*) nmcli connection delete uuid "$uuid" >/dev/null || true ;; esac
+    done < <(nmcli -t -f UUID,FILENAME connection show 2>/dev/null)
+    eth=$(eth_iface)
+    nmcli connection add type ethernet ifname "$eth" con-name Ethernet-Client \
+        connection.autoconnect yes connection.autoconnect-priority 100 connection.autoconnect-retries 1 \
+        ipv4.method auto ipv4.dhcp-timeout 5 ipv4.may-fail no >/dev/null || echo "Ethernet-Client not created" >&2
+    nmcli connection add type ethernet ifname "$eth" con-name Ethernet-Server \
+        connection.autoconnect yes connection.autoconnect-priority 50 \
+        ipv4.method shared ipv4.addresses 10.0.3.1/24 >/dev/null || echo "Ethernet-Server not created" >&2
+    # Brought up by the Wi-Fi watchdog: no client profile is left
+    nmcli connection add type wifi ifname wlan0 con-name "$AP_CON" \
+        802-11-wireless.ssid "$DEFAULT_NAME" 802-11-wireless.mode ap 802-11-wireless.band bg \
+        ipv4.method shared ipv4.addresses 10.0.2.100/24 \
+        802-11-wireless-security.key-mgmt wpa-psk 802-11-wireless-security.psk "$AP_PSK" \
+        802-11-wireless-security.proto rsn 802-11-wireless-security.group ccmp \
+        802-11-wireless-security.pairwise ccmp 802-11-wireless-security.wps-method 1 \
+        connection.autoconnect no connection.autoconnect-priority 0 >/dev/null || echo "$AP_CON not created" >&2
+    ( set -e; set_device_name "$DEFAULT_NAME" 0 )
+}
+
 exec 9>"$LOCK_FILE"
 if ! flock -w 30 9; then
     echo "Another device settings change is in progress" >&2
@@ -131,8 +222,14 @@ case "${1:-}" in
         fi
         printf '%s:%s\n' "$SSH_USER" "$password" | chpasswd
         ;;
+    factoryreset)
+        factory_reset
+        ;;
+    factoryreset-network)
+        factory_reset_network
+        ;;
     *)
-        echo "Usage: $0 hostname <name> [--ap] | sshpassword" >&2
+        echo "Usage: $0 hostname <name> [--ap] | sshpassword | factoryreset" >&2
         exit 64
         ;;
 esac

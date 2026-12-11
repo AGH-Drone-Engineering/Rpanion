@@ -23,6 +23,7 @@ rpanion ALL=(ALL) NOPASSWD: \
   /usr/sbin/ip addr del * dev *, \
   /usr/local/sbin/rpanion-system hostname *, \
   /usr/local/sbin/rpanion-system sshpassword, \
+  /usr/local/sbin/rpanion-system factoryreset, \
   /usr/bin/systemctl start rpanion-terminal, \
   /usr/bin/systemctl stop --no-block rpanion-terminal, \
   /usr/bin/systemctl restart --no-block rpanion-server

@@ -89,7 +89,19 @@ Reboot and Shutdown, each with a confirmation. They run `sudo shutdown -r now` a
 
 ### Reset settings
 
-Clears `/etc/rpanion-server/config/settings.json`: flight controller, camera, PPP, NTRIP, cloud upload, adhoc Wi-Fi and log conversion settings return to defaults. Not affected: Ethernet aliases, Web UI users, device name, SSH password, NetworkManager connections, logs and media. Rpanion-server then restarts through the sudoers rule `systemctl restart --no-block rpanion-server`; the restart stops telemetry, video and PPP and logs out all users. The page switches to the login screen once Rpanion-server is back. Without that rule the page asks for a manual restart.
+Returns the device to the image defaults:
+
+| | After the reset |
+|---|---|
+| Rpanion settings | `settings.json` empty: flight controller, camera, PPP, NTRIP, cloud upload, Ethernet aliases, adhoc Wi-Fi and log conversion at their defaults; cloud upload key removed |
+| Web UI users | `admin` / `admin` |
+| Device name | `rpanion`, `rpanion.local` |
+| SSH | password `raspberry` for `pi`; `/home/pi/.ssh/authorized_keys` removed |
+| Networks | saved NetworkManager profiles deleted; `Ethernet-Client`, `Ethernet-Server` and the access point `rpanion` / `rpanion123` created as on a new image; AP auto reconnect on |
+| VPN | ZeroTier networks left, WireGuard profiles removed |
+| Logs and media | deleted |
+
+Rpanion-server restarts at once, the network 3 s later through `rpanion-system factoryreset`. The connection to the page drops: connect to the access point `rpanion` or to Ethernet. Without the sudoers rules only the Rpanion settings and Web UI users are reset and the page shows the error.
 
 ## Resource conflict checks
 
@@ -121,4 +133,5 @@ Service: `rpanion-server.service`, user `rpanion`, port 3001, overridden by `POR
 | "Another device settings change is in progress" | wait and retry; one change at a time, 30 s lock |
 | Lost connection after renaming | the access point restarted with the new SSID; reconnect to it |
 | "Restart Rpanion-server for the changes to take effect" after Reset settings | sudoers rule missing: reinstall the .deb or run `deploy/configure_system.sh`; meanwhile run `sudo systemctl restart rpanion-server` |
+| "Device name, SSH password, networks, VPN and logs were not reset" after Reset settings | `rpanion-system factoryreset` not installed or not in sudoers: run `deploy/install_from_source.sh` |
 | Server log | Logs & Media → Server log, last 1000 lines of `rpanion-server.service` |
