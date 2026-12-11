@@ -1,5 +1,8 @@
 ### Changelog
 
+#### v1.2.1 (fork)
+ - Source install: `deploy/install_common_libraries.sh` installs avahi-daemon for `rpanion.local`
+
 #### v1.2.0 (fork)
  - Drone facade: `rpanion_drone` on ArduCopter and PX4 with one API: `takeoff`, `goto`, `goto_from_home`, `move`,
    `land`, `rtl`, missions, `wait_done`, `wait_until_mode`; precision landing with `d.track(detect)` after `land()` or `rtl()`
