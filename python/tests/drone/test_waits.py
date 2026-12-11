@@ -2,6 +2,7 @@
 
 import time
 import unittest
+from unittest import mock
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
@@ -157,6 +158,41 @@ class MissionWaitTest(WaitCase):
     @staticmethod
     def autopilot_seq(autopilot, index):
         return index + 1 if autopilot == ARDU else index
+
+    def in_air_uploaded(self, autopilot, upload=True):
+        self.start(autopilot=autopilot, mode=START_MODE[autopilot])
+        self.ap.landed_state = IN_AIR
+        self.ap.armed = True
+        self.assertTrue(self.ap.wait_for(lambda: self.fc.state.armed and self.fc.state.landed is False))
+        if upload:
+            self.fc.upload_mission([Waypoint(47.1, 19.1, 10)])
+
+    def mission_starts(self):
+        return [c for c, _ in self.commands() if c == mavlink.MAV_CMD_MISSION_START]
+
+    def test_px4_start_repeated_while_the_upload_is_checked(self):
+        self.in_air_uploaded(PX4)
+        self.ap.results[mavlink.MAV_CMD_MISSION_START] = [mavlink.MAV_RESULT_DENIED] * 2
+        self.fc.start_mission()
+        self.assertEqual(self.fc.state.mode, FlightMode.AUTO)
+        self.assertEqual(len(self.mission_starts()), 3)
+
+    def test_px4_denied_start_after_the_check_time(self):
+        self.in_air_uploaded(PX4)
+        self.ap.results[mavlink.MAV_CMD_MISSION_START] = [mavlink.MAV_RESULT_DENIED] * 100
+        with mock.patch.object(fc_module, "MISSION_CHECK_S", 0.5):
+            started = time.monotonic()
+            self.assertEqual(self.reason(self.fc.start_mission), FcReason.REJECTED)
+        self.assertGreaterEqual(time.monotonic() - started, 0.5)
+        self.assertGreater(len(self.mission_starts()), 1)
+
+    def test_denied_start_once_without_an_upload_check(self):
+        # ArduCopter checks the mission before MISSION_ACK; PX4 without an upload by this instance
+        for autopilot in self.each():
+            self.in_air_uploaded(autopilot, upload=autopilot == ARDU)
+            self.ap.results[mavlink.MAV_CMD_MISSION_START] = [mavlink.MAV_RESULT_DENIED]
+            self.assertEqual(self.reason(self.fc.start_mission), FcReason.REJECTED)
+            self.assertEqual(len(self.mission_starts()), 1)
 
     def test_start_mission_sets_the_operation(self):
         for autopilot in self.each():
