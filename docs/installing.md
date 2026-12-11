@@ -35,6 +35,33 @@ deploy/install_from_source.sh
 `python/.venv`, `/etc/rpanion-server`, the sudoers rules and the `rpanion-server` systemd unit, which runs
 `node server/index.js` from the checkout. The web UI is then at `http://<device IP>`; login `admin` / `admin`.
 
+## Updating
+
+On a device installed from the disk image or a source checkout, as `pi`:
+
+```
+cd /home/pi/Rpanion-server
+deploy/update.sh
+```
+
+| Step | Command |
+| --- | --- |
+| System packages | `apt-get update`, `apt-get full-upgrade` |
+| Rpanion-server code | `git pull --ff-only` of the checked-out branch |
+| Node modules, web UI | `npm ci`, `npm run build` |
+| Missing packages, service files, service restart | `deploy/install_from_source.sh` |
+| System check | `deploy/check_system.sh`, each check `PASS`, `FAIL` or `SKIP` |
+
+| Option | Effect |
+| --- | --- |
+| `--no-upgrade` | no `apt-get full-upgrade` |
+| `--venv` | recreates `python/.venv` with the current pymavlink |
+| `--no-check` | no system check |
+
+The device needs internet access. The configuration in `/etc/rpanion-server` is kept. The script stops on uncommitted
+changes in the checkout and on the first failed step; the exit code is 1 when a step or a check fails. When the updated
+packages need a reboot, the script prints it.
+
 ## .deb package
 
 Dependencies listed in the package are installed by apt. Before that, add Node.js 24 from NodeSource:

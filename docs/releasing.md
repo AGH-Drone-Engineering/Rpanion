@@ -55,10 +55,11 @@ checks it with lintian and attaches it to the GitHub release of a `v*` tag.
 
 ```
 cd /home/pi/Rpanion-server
-git checkout master && git pull
-npm ci && npm run build
-deploy/install_from_source.sh
+git checkout master
+deploy/update.sh
 ```
+
+See [installing.md](installing.md#updating) for the steps and options.
 
 The configuration in `/etc/rpanion-server` is kept. The image cleanup resets the web users to `config/user.json`
 of the checkout, so the master device can keep its own users.

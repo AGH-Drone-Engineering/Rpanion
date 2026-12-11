@@ -1,5 +1,5 @@
 #!/bin/bash
-# Syntax, argument and guard checks of the image and packaging scripts.
+# Syntax, argument and guard checks of the image, packaging and update scripts.
 # No root, loop devices or network needed.
 set -u
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,7 +12,7 @@ fail() { echo "FAIL - $1"; FAILS=$((FAILS + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1 (expected '$3', got '$2')"; fi; }
 says() { if grep -qF -- "$2" "$TMP/out"; then ok "$1"; else fail "$1 ('$2' not in output: $(head -c 200 "$TMP/out"))"; fi; }
 
-for s in create_image_ondevice.sh build_deb.sh check_system.sh audit_image.sh clean_image.sh create_image.sh; do
+for s in create_image_ondevice.sh build_deb.sh check_system.sh audit_image.sh clean_image.sh create_image.sh update.sh; do
     bash -n "$D/$s" 2>"$TMP/out"; check "bash -n $s" "$?" 0
 done
 
@@ -79,5 +79,46 @@ for size in 100 9000; do
 done
 grep -qF 'PARTS=("$OUT/$NAME".img.xz.part*)' "$ON" && grep -qF 'mv "${PARTS[0]}" "$OUT/$NAME.img.xz"' "$ON" \
     && ok "ondevice: single part renamed" || fail "ondevice: single part renamed"
+
+## update.sh
+UP="$D/update.sh"
+bash "$UP" --help > "$TMP/out" 2>&1; check "update: --help: exit 0" "$?" 0
+says "update: usage printed" "Usage: deploy/update.sh"
+bash "$UP" --bogus > "$TMP/out" 2>&1; check "update: unknown option: exit 2" "$?" 2
+if [ "$(id -u)" -ne 0 ]; then
+    UR="$TMP/up"
+    UB="$TMP/upbin"
+    UL="$TMP/up.log"
+    mkdir -p "$UR/deploy" "$UR/python" "$UB"
+    cp "$UP" "$UR/deploy/update.sh"
+    printf '{"version":"9.9.9"}\n' > "$UR/package.json"
+    stub() { printf '#!/bin/sh\necho "%s $*" >> "%s"\n%s\n' "$1" "$UL" "${3:-}" > "$2"; chmod +x "$2"; }
+    stub sudo "$UB/sudo"
+    stub npm "$UB/npm"
+    stub git "$UB/git" 'case "$1" in rev-parse) echo abc1234 ;; diff) exit "${GIT_DIRTY:-0}" ;; esac'
+    stub setup-venv.sh "$UR/python/setup-venv.sh"
+    stub check_system.sh "$UR/deploy/check_system.sh"
+    stub install_from_source.sh "$UR/deploy/install_from_source.sh" 'exit "${INSTALL_RC:-0}"'
+    calls() { tr '\n' '|' < "$UL"; }
+
+    : > "$UL"
+    PATH="$UB:$PATH" bash "$UR/deploy/update.sh" > "$TMP/out" 2>&1; check "update: default: exit 0" "$?" 0
+    check "update: default: steps in order" "$(calls)" "git diff --quiet HEAD --|git rev-parse --short HEAD|sudo apt-get update|sudo apt-get full-upgrade -y|git pull --ff-only|npm ci|npm run build|install_from_source.sh |git rev-parse --short HEAD|check_system.sh |"
+    says "update: versions printed" "Rpanion-server 9.9.9 abc1234 -> 9.9.9 abc1234"
+
+    : > "$UL"
+    PATH="$UB:$PATH" bash "$UR/deploy/update.sh" --no-upgrade --venv --no-check > "$TMP/out" 2>&1
+    check "update: options: exit 0" "$?" 0
+    check "update: options: steps in order" "$(calls)" "git diff --quiet HEAD --|git rev-parse --short HEAD|sudo apt-get update|git pull --ff-only|npm ci|npm run build|setup-venv.sh |install_from_source.sh |git rev-parse --short HEAD|"
+
+    : > "$UL"
+    GIT_DIRTY=1 PATH="$UB:$PATH" bash "$UR/deploy/update.sh" > "$TMP/out" 2>&1; check "update: dirty checkout: exit 1" "$?" 1
+    says "update: dirty checkout reported" "uncommitted changes"
+    check "update: dirty checkout: nothing run" "$(calls)" "git diff --quiet HEAD --|"
+
+    : > "$UL"
+    INSTALL_RC=1 PATH="$UB:$PATH" bash "$UR/deploy/update.sh" > "$TMP/out" 2>&1; check "update: failed install: exit 1" "$?" 1
+    if grep -q check_system "$UL"; then fail "update: failed install: no system check"; else ok "update: failed install: no system check"; fi
+fi
 
 if [ "$FAILS" -eq 0 ]; then echo "all passed"; else echo "$FAILS failed"; exit 1; fi
