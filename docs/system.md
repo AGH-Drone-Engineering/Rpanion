@@ -1,6 +1,6 @@
 # System
 
-Device-level settings and status: login, the **Overview** dashboard, and the **System** page with device name, SSH password, Web UI users, hardware and software info, reboot/shutdown and settings reset. The Web UI is at `http://<device name>.local:3001` or `http://<IP address>:3001`.
+Device-level settings and status: login, the **Overview** dashboard, and the **System** page with device name, SSH password, Web UI users, hardware and software info, reboot/shutdown and settings reset. The Web UI is at `http://<device name>.local` or `http://<IP address>`, also on port 3001.
 
 ## Image defaults
 
@@ -54,7 +54,7 @@ One name for hostname, mDNS name `<name>.local` and optionally the SSID of the `
 - Refused when `<name>.local` already answers from another device on the network, and when the new SSID equals a saved Wi-Fi network this device joins.
 - Hostname, `/etc/hosts`, AP SSID and avahi restart are applied together or rolled back together.
 - An active access point restarts with the new SSID about 3 s later, which disconnects its clients. If it does not come up, the old SSID is restored.
-- Afterwards the UI is at `http://<new name>.local:3001`.
+- Afterwards the UI is at `http://<new name>.local`.
 
 Give each drone on the same network its own name. Two drones that both boot as `rpanion` are renamed by mDNS to `rpanion.local` and `rpanion-2.local` in start-up order. Configure new drones one at a time.
 
@@ -109,7 +109,7 @@ Rpanion-server refuses settings that would make two services fight over one reso
 | `/etc/sudoers.d/` | rules that let user `rpanion` run the helper, `shutdown`, `nmcli` and the terminal commands |
 | `/etc/systemd/system/ssh.service.d/rpanion-hostkeys.conf` | installed by `deploy/configure_system.sh`; generates missing SSH host keys at boot; `deploy/clean_image.sh` removes host keys from an image only when this drop-in is present |
 
-Service: `rpanion-server.service`, user `rpanion`, port 3001, overridden by `PORT`.
+Service: `rpanion-server.service`, user `rpanion`, ports 80 and 3001; `PORT` overrides 3001. Port 80 needs `AmbientCapabilities=CAP_NET_BIND_SERVICE` in the unit.
 
 ## Troubleshooting
 

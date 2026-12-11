@@ -23,6 +23,9 @@ const settings = require('settings-store')
 
 const app = express()
 const http = require('http').Server(app)
+const net = require('net')
+// Second listener for http://<device name>.local; its sockets are served by `http`
+let port80 = null
 const path = require('path')
 const os = require('os')
 const appRoot = require('app-root-path')  // for resolving relative paths
@@ -127,6 +130,7 @@ async function gracefulShutdown(signal, exitCode = 0) {
     // io.close() disconnects Socket.IO clients and also closes the http server.
     // Closing http first hangs until SHUTDOWN_TIMEOUT on open websockets.
     console.log('Closing Socket.IO and HTTP server...')
+    if (port80) port80.close()
     await io.close()
     http.closeAllConnections()
     
@@ -1395,5 +1399,11 @@ if (require.main === module) {
     console.log('Press Ctrl+C to stop');
     oomWatch.start()
   });
+  // Binding port 80 needs CAP_NET_BIND_SERVICE, granted by the systemd unit
+  if (Number(port) !== 80) {
+    port80 = net.createServer((socket) => http.emit('connection', socket))
+    port80.on('error', (err) => console.log(`Port 80 not available (${err.code}), the UI is on port ${port} only`))
+    port80.listen(80, () => console.log('Server also running on port 80'))
+  }
 }
 

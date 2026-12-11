@@ -80,6 +80,8 @@ After=network.target
 Type=simple
 User=rpanion
 Group=rpanion
+# Web UI on port 80 as well as 3001
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 ExecStart=/usr/bin/node $REPO/server/index.js
 WorkingDirectory=$REPO
 Restart=on-failure
