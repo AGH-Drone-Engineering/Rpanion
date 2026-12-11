@@ -241,6 +241,7 @@ In PX4 moving the RC sticks can switch to `POSITION`, depending on `MAN_OVERRIDE
 
 - A mission that starts with `Takeoff` is started on the ground by the pilot from the RC.
 - `start_mission()` needs the drone armed, so a script calls it after `takeoff`. A mission uploaded by the script that starts with `Takeoff` then raises `WRONG_STATE`: ArduCopter runs `Takeoff` in the air in place and PX4 flies to the position of the upload.
+- PX4 checks an uploaded mission after the upload and refuses `MAV_CMD_MISSION_START` until the check ends. Within 3 s of `upload_mission` on this `d.fc`, `start_mission()` sends the command again every 0.2 s while PX4 refuses it.
 - `Land` in a mission behaves the same whether or not the script sends `landing_target_pixel`: ArduPilot with `PLND_ENABLED = 1` uses `LANDING_TARGET`, PX4 does not.
 - After the last item of a mission that does not land, ArduPilot stays in `AUTO` and PX4 switches to `AUTO.LOITER`, so `state.mode` is `LOITER`.
 - `ReturnToLaunch` in a mission: PX4 changes the mode to RTL, ArduCopter stays in `AUTO`.

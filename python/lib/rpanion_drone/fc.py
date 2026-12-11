@@ -35,6 +35,9 @@ CLOCK_WINDOW_NS = 5 * _NS
 # a smaller step back is reordering between messages, not a reboot
 REBOOT_STEP_NS = 1 * _NS
 MODE_CONFIRM_TIMEOUT_S = 3.0
+# PX4 navigator mission check after the upload; MISSION_START is repeated while DENIED
+MISSION_CHECK_S = 3.0
+MISSION_CHECK_RETRY_S = 0.2
 HOME_WAIT_S = 2.0
 LANDED_MAX_AGE_S = 2.0
 MSG_ID_EXTENDED_SYS_STATE = 245
@@ -220,6 +223,7 @@ class FlightController:
         # None, False: the mission on the autopilot was not uploaded by this instance
         self._mission_len: Optional[int] = None
         self._mission_ends_landing = False
+        self._mission_uploaded_at: Optional[float] = None
         self._landed_state: Optional[int] = None
         self._landed_ns: Optional[int] = None
         self._home: Optional[Tuple[float, float, float]] = None
@@ -651,7 +655,19 @@ class FlightController:
         with self._cond:
             self._mission_restarted = False
             end = (self._mission_ends_landing, None if self._mission_len is None else self._mission_len - 1)
-        self._switch(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
+        with self._cond:
+            uploaded_at = self._mission_uploaded_at
+        check_end = None
+        if self._link.backend.mission_checked_after_upload and uploaded_at is not None:
+            check_end = uploaded_at + MISSION_CHECK_S
+        while True:
+            try:
+                self._switch(FlightMode.AUTO, self._link.mavlink.MAV_CMD_MISSION_START, 0, 0)
+                break
+            except FcError as e:
+                if e.reason is not FcReason.REJECTED or check_end is None or time.monotonic() >= check_end:
+                    raise
+            time.sleep(MISSION_CHECK_RETRY_S)
         with self._cond:
             self._op = ("mission", end)
 
@@ -693,6 +709,7 @@ class FlightController:
             self._mission_starts_with_takeoff = False
         self._link.upload_mission(fields)
         with self._cond:
+            self._mission_uploaded_at = time.monotonic()
             self._mission_len = len(items)
             self._mission_ends_landing = bool(items) and isinstance(items[-1], (Land, ReturnToLaunch))
             self._mission_starts_with_takeoff = bool(items) and isinstance(items[0], Takeoff)

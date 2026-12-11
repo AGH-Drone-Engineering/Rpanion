@@ -31,6 +31,8 @@ class Backend:
     precland_params: Tuple[float, float, float] = (0, 0, 0)
     # AUTO.LOITER after the last item of a mission without a landing
     mission_end_loiter = False
+    # the uploaded mission is checked after MISSION_ACK; MISSION_START before the check ends is DENIED
+    mission_checked_after_upload = False
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         raise NotImplementedError
@@ -120,6 +122,7 @@ class PX4Backend(Backend):
     uses_setpoint_loop = True
     landing_target_px4 = True
     mission_end_loiter = True
+    mission_checked_after_upload = True
     # VTE_EN=1: the vision target estimator publishes its own landing_target_pose. NAV_ACC_RAD: waypoint
     # acceptance radius, 10 m by default; ArduCopter WPNAV_RADIUS is 2 m
     required_params = (("COM_OBL_RC_ACT", "==", 5, False), ("RTL_PLD_MD", "==", 0, False),
