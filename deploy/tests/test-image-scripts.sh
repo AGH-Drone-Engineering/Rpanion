@@ -63,4 +63,21 @@ check "create_image: line order collect < clean < check" \
     "$(grep -nE 'audit_image.sh" collect|clean_image.sh" "|audit_image.sh" check' "$CI" | sed -E 's/.*(collect|clean_image|check).*/\1/' | tr '\n' ' ')" \
     "collect clean_image check "
 
+check "ondevice: fstrim after the audit check, before umount" \
+    "$(grep -nE 'audit_image.sh" check|^ *fstrim |^umount "\$R"' "$ON" | sed -E 's/.*(check|fstrim|umount).*/\1/' | tr '\n' ' ')" \
+    "check fstrim umount "
+
+# One part is renamed to <name>.img.xz; more parts keep their names
+for size in 100 9000; do
+    T=$(mktemp -d)
+    head -c $((size * 1024)) /dev/urandom | split -b 4000K -d - "$T/n.img.xz.part"
+    PARTS=("$T/n.img.xz.part"*)
+    [ "${#PARTS[@]}" -eq 1 ] && mv "${PARTS[0]}" "$T/n.img.xz"
+    check "ondevice: output files for ${size} KiB" "$(cd "$T" && ls | tr '\n' ' ')" \
+        "$([ "$size" = 100 ] && echo "n.img.xz " || echo "n.img.xz.part00 n.img.xz.part01 n.img.xz.part02 ")"
+    rm -rf "$T"
+done
+grep -qF 'PARTS=("$OUT/$NAME".img.xz.part*)' "$ON" && grep -qF 'mv "${PARTS[0]}" "$OUT/$NAME.img.xz"' "$ON" \
+    && ok "ondevice: single part renamed" || fail "ondevice: single part renamed"
+
 if [ "$FAILS" -eq 0 ]; then echo "all passed"; else echo "$FAILS failed"; exit 1; fi

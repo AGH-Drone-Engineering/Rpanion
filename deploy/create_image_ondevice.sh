@@ -1,6 +1,7 @@
 #!/bin/bash
 # Usage: sudo deploy/create_image_ondevice.sh [--backup] <output-dir> [name]
-# Disk image of the running Raspberry Pi, written as xz parts of 3900 MB (FAT32) to <output-dir>.
+# Disk image of the running Raspberry Pi, written to <output-dir> as <name>.img.xz, or as xz parts
+# of 3900 MB when larger (FAT32).
 #   default   release image: deploy/clean_image.sh, deploy/audit_image.sh, root grows on first boot;
 #             needs the checkout /home/pi/Rpanion-server on master without changes
 #   --backup  1:1 copy for restore, nothing removed
@@ -209,6 +210,9 @@ if [ "$MODE" = release ]; then
         die "audit failed, no image written"
     fi
     rm -rf "$SECRETS_DIR"
+    # Blocks of the files clean_image.sh deleted still hold their data; discard on the loop device zeroes them
+    log "fstrim"
+    fstrim "$R" || die "fstrim failed, deleted files stay readable in the image"
 fi
 
 umount "$B"
@@ -248,17 +252,26 @@ LEVEL=-6
 log "xz $LEVEL -> $OUT/$NAME.img.xz.part*"
 xz -T0 "$LEVEL" -c "$IMG" | split -b "$PART_SIZE" -d - "$OUT/$NAME.img.xz.part"
 rm -f "$IMG"
-( cd "$OUT" && sha256sum "$NAME".img.xz.part* > "$NAME.SHA256SUMS" )
+PARTS=("$OUT/$NAME".img.xz.part*)
+if [ "${#PARTS[@]}" -eq 1 ]; then
+    mv "${PARTS[0]}" "$OUT/$NAME.img.xz"
+fi
+( cd "$OUT" && sha256sum "$NAME".img.xz* > "$NAME.SHA256SUMS" )
 
 if [ "$MODE" = backup ]; then
-    PARTS=$(cd "$OUT" && printf '%s\n' "$NAME".img.xz.part* | paste -sd+)
+    if [ -f "$OUT/$NAME.img.xz" ]; then
+        JOIN="1. One file, nothing to join."
+    else
+        PARTS=$(cd "$OUT" && printf '%s\n' "$NAME".img.xz.part* | paste -sd+)
+        JOIN="1. Join the parts into one file:
+   Windows (cmd):  copy /b $PARTS $NAME.img.xz
+   Linux:          cat $NAME.img.xz.part* > $NAME.img.xz"
+    fi
     cat > "$OUT/$NAME.RESTORE.txt" <<EOF
 Rpanion backup $NAME, $(date '+%Y-%m-%d %H:%M'), $(hostname)
 
-1. Join the parts into one file:
-   Windows (cmd):  copy /b $PARTS $NAME.img.xz
-   Linux:          cat $NAME.img.xz.part* > $NAME.img.xz
-2. Check the parts: sha256sum -c $NAME.SHA256SUMS
+$JOIN
+2. Check the files: sha256sum -c $NAME.SHA256SUMS
 3. Raspberry Pi Imager -> Choose OS -> Use custom -> $NAME.img.xz
    Do NOT apply OS customisation.
 4. The root partition is ${ROOT_MB} MiB. To use the whole disk after the first boot:
@@ -272,7 +285,7 @@ echo 3 > /proc/sys/vm/drop_caches
 log "verify sha256"
 ( cd "$OUT" && sha256sum -c --quiet "$NAME.SHA256SUMS" )
 log "verify xz"
-cat "$OUT/$NAME".img.xz.part* | xz -t -T0
+cat "$OUT/$NAME".img.xz* | xz -t -T0
 boot_mounted
 ls -l "$OUT/$NAME".*
 log "DONE $OUT/$NAME"

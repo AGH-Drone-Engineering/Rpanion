@@ -90,7 +90,7 @@ There are two ways to make an image. Both copy the system, run `deploy/clean_ima
 | Needs | USB disk for the output; free space on `/` about the size of the copy | Linux PC, space for the full card image |
 | Downtime | rpanion-server stopped for some minutes during the copy | device switched off |
 | Shrink and first-boot resize | built in | `deploy/pishrink.sh` |
-| Output | `rpanion-<version>-<date>.img.xz.partNN`, `.SHA256SUMS` | `Rpanion-Server-X.Y.Z-RasPiOS.img.xz` |
+| Output | `rpanion-<version>-<date>.img.xz` or `.img.xz.partNN` above 3900 MB, `.SHA256SUMS` | `Rpanion-Server-X.Y.Z-RasPiOS.img.xz` |
 
 ### What the cleanup removes and sets
 
@@ -157,10 +157,12 @@ compressed image is split into parts of 3900 MB. The script:
    rpanion-server is stopped during the copy and started again, also on errors; of `/home/pi` only the checkout
    `Rpanion-server` and `authorized_keys`, for the audit, are copied; the checkout must be on `master` without changes,
 3. runs `audit_image.sh collect`, `clean_image.sh`, adds the first-boot resize with `resize` in `cmdline.txt` and
-   `x-systemd.growfs` for `/` in `fstab`, and runs `audit_image.sh check --release-image`,
+   `x-systemd.growfs` for `/` in `fstab`, runs `audit_image.sh check --release-image` and `fstrim`, so the blocks of
+   the deleted files read as zeros,
 4. shrinks the root partition to the used size + 256 MiB,
 5. writes the disk id of the master device into the image, so `PARTUUID`s in `fstab` and `cmdline.txt` match,
-6. compresses with `xz -6`, writes `<name>.img.xz.partNN` and `<name>.SHA256SUMS`, drops the page cache and
+6. compresses with `xz -6`, writes `<name>.img.xz`, or `<name>.img.xz.partNN` parts of 3900 MB for FAT32 when larger,
+   and `<name>.SHA256SUMS`, drops the page cache and
    verifies the checksums and the xz stream read back from the disk.
 
 The name defaults to `rpanion-<version>-<YYYYMMDD>`, version from `package.json` of the checkout; a second argument
@@ -184,9 +186,9 @@ copy, then `deploy/pishrink.sh -Zpa` shrinks it, sets up the first-boot resize a
 
 ### Flashing an image
 
-1. Join the parts: Linux `cat <name>.img.xz.part* > <name>.img.xz`,
+1. Only for parts: Linux `cat <name>.img.xz.part* > <name>.img.xz`,
    Windows `copy /b <name>.img.xz.part00+<name>.img.xz.part01 <name>.img.xz` with all parts in order.
-2. Check the parts: `sha256sum -c <name>.SHA256SUMS`.
+2. Check the files: `sha256sum -c <name>.SHA256SUMS`.
 3. Raspberry Pi Imager, Choose OS, Use custom, select `<name>.img.xz`. OS customisation is optional; it
    replaces the defaults in `user-data`.
 
@@ -198,7 +200,7 @@ sudo deploy/create_image_ondevice.sh --backup /mnt/usb/backup
 
 A 1:1 copy of the running system for restoring the master device: no cleanup, no audit, no resize. The root
 partition is the used size + 3 GiB, compressed with `xz -3`, with the disk id of the live disk. Output:
-`rpanion-backup-<YYYYMMDD>.img.xz.partNN`, `.SHA256SUMS` and `.RESTORE.txt`. The backup holds all personal
+`rpanion-backup-<YYYYMMDD>.img.xz` or `.img.xz.partNN`, `.SHA256SUMS` and `.RESTORE.txt`. The backup holds all personal
 data, keys and passwords of the device; keep it private.
 
 Restore:
