@@ -1,5 +1,8 @@
 ### Changelog
 
+#### Unreleased
+ - `deploy/update.sh`: system packages, Rpanion-server update, service restart and system check in one step
+
 #### v1.2.1 (fork)
  - Source install: `deploy/install_common_libraries.sh` installs avahi-daemon for `rpanion.local`
 

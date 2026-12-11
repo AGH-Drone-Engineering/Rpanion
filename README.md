@@ -83,6 +83,9 @@ with Drone() as d:
 ## Install, build, release
 
 - Installing, supported boards: [docs/installing.md](docs/installing.md).
+- Updating a device: `deploy/update.sh` in `/home/pi/Rpanion-server` updates the system packages and Rpanion-server,
+  installs missing packages, restarts the service and runs the system check,
+  see [docs/installing.md](docs/installing.md#updating).
 - Development, tests: [docs/development.md](docs/development.md).
 - Package, master device, disk images: [docs/releasing.md](docs/releasing.md).
 - Full 1:1 backup of a device onto a USB disk, restored with Raspberry Pi Imager: `sudo deploy/create_image_ondevice.sh --backup <dir on USB>`,
