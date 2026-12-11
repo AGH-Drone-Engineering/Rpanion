@@ -31,7 +31,11 @@ chk() {
         echo "PASS $name"
         NPASS=$((NPASS + 1))
     else
-        echo "FAIL $name :: $(tail -c 300 "$TMP/out" | tr '\n' ' ')"
+        # unittest prints the failed test names before the output of the last tests
+        local why
+        why=$(grep -E '^(FAIL|ERROR): ' "$TMP/out" | head -5 | tr '\n' ' ')
+        [ -n "$why" ] || why=$(tail -c 300 "$TMP/out" | tr '\n' ' ')
+        echo "FAIL $name :: $why"
         NFAIL=$((NFAIL + 1))
     fi
 }
