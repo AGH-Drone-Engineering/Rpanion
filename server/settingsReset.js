@@ -1,46 +1,40 @@
 const childProcess = require('child_process')
 const fs = require('fs')
+const path = require('path')
 
-// Matches the sudoers rule in debian/postinst and deploy/configure_system.sh
+// Match the sudoers rules in server/rpanion-sudoers and deploy/configure_system.sh
 const RESTART_CMD = ['/usr/bin/systemctl', 'restart', '--no-block', 'rpanion-server']
+const SYSTEM_RESET_CMD = ['/usr/local/sbin/rpanion-system', 'factoryreset']
 
-// Top-level sections kept by the reset; Ethernet aliases also live in /etc/default/rpanion-eth-alias
-const KEPT_SECTIONS = ['ethernet']
+// Cloud upload key and known hosts
+const SSH_FILES = ['id_rsa', 'id_rsa.pub', 'known_hosts', 'known_hosts.old']
 
-function keptSettings (text) {
-  try {
-    const current = JSON.parse(text)
-    const kept = {}
-    for (const key of KEPT_SECTIONS) {
-      if (current && current[key] !== undefined) kept[key] = current[key]
-    }
-    return kept
-  } catch {
-    return {}
-  }
-}
-
-function createSettingsReset ({ settingsPath, execFile = childProcess.execFile, readFile = fs.readFileSync, writeFile = fs.writeFileSync }) {
+function createSettingsReset ({
+  settingsPath, usersPath, factoryUsersPath, sshDir,
+  execFile = childProcess.execFile, readFile = fs.readFileSync, writeFile = fs.writeFileSync, rm = fs.rmSync
+}) {
   // -n: fail instead of waiting for a password when the sudoers rule is missing
   const sudo = (args) => new Promise((resolve) => {
-    execFile('sudo', ['-n', ...args], (err) => resolve(!err))
+    execFile('sudo', ['-n', ...args], (err, stdout, stderr) => resolve(err ? (String(stderr || '').trim() || err.message) : null))
   })
 
   return {
-    // Clears the settings file except KEPT_SECTIONS; resolves true when sudoers permits the service restart
+    // Image defaults; resolves { restarting, systemError }. systemError: the system part failed or is not permitted
     async reset () {
-      let current = ''
-      try {
-        current = readFile(settingsPath, 'utf8')
-      } catch {}
-      writeFile(settingsPath, JSON.stringify(keptSettings(current)))
-      return sudo(['-l', ...RESTART_CMD])
+      writeFile(settingsPath, '{}')
+      if (path.resolve(usersPath) !== path.resolve(factoryUsersPath)) {
+        writeFile(usersPath, readFile(factoryUsersPath, 'utf8'))
+      }
+      for (const name of SSH_FILES) rm(path.join(sshDir, name), { force: true })
+      const systemError = await sudo(SYSTEM_RESET_CMD)
+      const restarting = (await sudo(['-l', ...RESTART_CMD])) === null
+      return { restarting, systemError }
     },
 
-    restart () {
-      return sudo(RESTART_CMD)
+    async restart () {
+      return (await sudo(RESTART_CMD)) === null
     }
   }
 }
 
-module.exports = { createSettingsReset, RESTART_CMD }
+module.exports = { createSettingsReset, RESTART_CMD, SYSTEM_RESET_CMD }

@@ -94,8 +94,6 @@ class SystemPage extends basePage {
           waitForServerRestart(this.state.token).then((back) => {
             if (back) {
               window.location.assign('/');
-            } else {
-              this.setState({ resetMessage: 'Rpanion-server did not come back within 60 s. Reload the page.' });
             }
           });
         } else {
@@ -324,15 +322,17 @@ class SystemPage extends basePage {
           </Modal.Header>
 
           <Modal.Body>
-            <p>Are you sure you want to reset all settings to defaults?</p>
-            <p className="text-warning">This will clear all configuration including:</p>
+            <p>Reset the device to the image defaults?</p>
             <ul>
-              <li>Flight controller settings</li>
-              <li>Video stream settings</li>
-              <li>PPP settings</li>
-              <li>NTRIP settings</li>
+              <li>All Rpanion settings: flight controller, video, PPP, NTRIP, cloud upload, Ethernet aliases</li>
+              <li>Web UI users: admin / admin</li>
+              <li>Device name: rpanion</li>
+              <li>SSH: password raspberry for pi, authorized keys removed</li>
+              <li>Networks: saved Wi-Fi networks removed, access point rpanion / rpanion123, Ethernet profiles recreated</li>
+              <li>VPN: ZeroTier networks left, WireGuard profiles removed</li>
+              <li>Logs and media deleted</li>
             </ul>
-            <p className="text-danger"><strong>Rpanion-server restarts: telemetry, video and PPP stop, and you need to log in again.</strong></p>
+            <p className="text-danger"><strong>The connection to this page drops. Rpanion-server restarts and you need to log in again.</strong></p>
           </Modal.Body>
 
           <Modal.Footer>

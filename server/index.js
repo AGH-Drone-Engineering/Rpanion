@@ -96,7 +96,12 @@ const pppConnectionManager = new pppConnection(settings)
 // Must be wired synchronously after construction: PPP autostart runs after
 // async serial detection and already uses the guard.
 const resourceGuard = new ResourceGuard({ fcManager, pppManager: pppConnectionManager, networkManager })
-const settingsReset = createSettingsReset({ settingsPath: logpaths.settingsFile })
+const settingsReset = createSettingsReset({
+  settingsPath: logpaths.settingsFile,
+  usersPath: logpaths.usersFile,
+  factoryUsersPath: path.join(appRoot.toString(), 'config', 'user.json'),
+  sshDir: logpaths.sshDir
+})
 fcManager.setStartGuard((request) => resourceGuard.checkTelemetryStart(request))
 pppConnectionManager.setStartGuard((request) => resourceGuard.checkPppStart(request))
 networkManager.setStaticAddressGuard((subnet) => resourceGuard.checkStaticIp(subnet))
@@ -1076,8 +1081,8 @@ app.post('/api/rebootcc', authenticateToken, function () {
 
 app.post('/api/resetsettings', authenticateToken, async function (req, res) {
   try {
-    const restarting = await settingsReset.reset()
-    console.log('Settings reset to defaults')
+    const { restarting, systemError } = await settingsReset.reset()
+    console.log('Settings reset to the image defaults' + (systemError ? ', system part failed: ' + systemError : ''))
     if (restarting) {
       res.on('finish', () => {
         console.log('Restarting Rpanion-server after settings reset')
@@ -1087,13 +1092,14 @@ app.post('/api/resetsettings', authenticateToken, async function (req, res) {
         })
       })
     }
-    res.json({
-      success: true,
-      restarting,
-      message: restarting
-        ? 'Settings have been reset. Rpanion-server is restarting.'
-        : 'Settings have been reset. Restart Rpanion-server for the changes to take effect.'
-    })
+    const messages = []
+    if (systemError) {
+      messages.push('Rpanion settings and web users have been reset. Device name, SSH password, networks, VPN and logs were not reset: ' + systemError)
+    } else {
+      messages.push('Settings have been reset. In a few seconds the network restarts: connect to Wi-Fi rpanion (password rpanion123) or Ethernet and open http://rpanion.local:3001.')
+    }
+    messages.push(restarting ? 'Rpanion-server is restarting.' : 'Restart Rpanion-server for the changes to take effect.')
+    res.json({ success: true, restarting, message: messages.join(' ') })
   } catch (error) {
     console.error('Error resetting settings:', error)
     res.status(500).json({ error: 'Failed to reset settings: ' + error.message })

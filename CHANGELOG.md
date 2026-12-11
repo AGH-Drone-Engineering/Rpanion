@@ -8,7 +8,8 @@
  - Camera: startup start retried, saved settings kept
  - PPP: saved port kept when it is not connected
  - Terminal page: system memory and CPU
- - Reset settings restarts Rpanion-server
+ - Reset settings returns the device to the image defaults: Rpanion settings, Web UI users, device name, SSH
+   password, network profiles, VPN, logs and media; Rpanion-server restarts
  - System page: Documentation link
  - `ros/`: ROS 2 Jazzy container with MAVROS and a vision buffer example
  - `sitl/`: ArduCopter and PX4 SITL build and start scripts, example facade mission
