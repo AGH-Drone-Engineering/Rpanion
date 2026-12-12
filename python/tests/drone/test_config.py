@@ -40,23 +40,32 @@ class ConfigTest(FcCase):
 
     def test_wrong_values_listed_together(self):
         self.begin(PX4)
-        self.ap.params["RTL_PLD_MD"] = (2, INT32)
+        self.ap.params["COM_OBL_RC_ACT"] = (0, INT32)
         self.ap.params["COM_DISARM_LAND"] = (0, INT32)
         with self.assertRaises(FcError) as cm:
             self.trigger()
         self.assertEqual(cm.exception.reason, FcReason.NOT_CONFIGURED)
-        self.assertIn("RTL_PLD_MD=2, needs RTL_PLD_MD == 0", str(cm.exception))
+        self.assertIn("COM_OBL_RC_ACT=0, needs COM_OBL_RC_ACT in 3, 4, 5", str(cm.exception))
         self.assertIn("COM_DISARM_LAND=0, needs COM_DISARM_LAND > 0", str(cm.exception))
         self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
 
     def test_fixed_param_is_read_again(self):
         self.begin()
-        self.ap.params["PLND_TYPE"] = (2, INT8)
+        self.ap.params["RTL_ALT_FINAL"] = (200, INT8)
         with self.assertRaises(FcError):
             self.trigger()
-        self.ap.params["PLND_TYPE"] = (1, INT8)
+        self.ap.params["RTL_ALT_FINAL"] = (0, INT8)
         self.trigger()
         self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+
+    def test_offboard_loss_return_land_hold(self):
+        for value in (3, 4, 5):
+            with self.subTest(value=value):
+                self.begin(PX4)
+                self.ap.params["COM_OBL_RC_ACT"] = (value, INT32)
+                self.trigger()
+                self.fc.close()
+                self.ap.close()
 
     def test_ge_accepts_larger(self):
         self.begin(PX4)
@@ -76,19 +85,49 @@ class ConfigTest(FcCase):
         self.trigger()
         self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
 
-    def test_missing_optional_param_passes(self):
+    def test_missing_vte_passes(self):
         self.begin(PX4)
         self.assertNotIn("VTE_EN", self.ap.params)
         self.trigger()
         self.assertIn("VTE_EN", self.reads())
+        self.assertIsNone(self.fc._precland_off)
 
-    def test_optional_param_with_wrong_value(self):
+    def test_wrong_precland_values_turn_precland_off(self):
         self.begin(PX4)
+        self.ap.params["RTL_PLD_MD"] = (2, INT32)
         self.ap.params["VTE_EN"] = (1, INT32)
-        with self.assertRaises(FcError) as cm:
+        with self.assertLogs("rpanion_drone.fc", "WARNING") as logs:
             self.trigger()
-        self.assertEqual(cm.exception.reason, FcReason.NOT_CONFIGURED)
-        self.assertIn("VTE_EN=1", str(cm.exception))
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+        self.assertIn("RTL_PLD_MD=2, needs RTL_PLD_MD == 0", self.fc._precland_off)
+        self.assertIn("VTE_EN=1, needs VTE_EN == 0", self.fc._precland_off)
+        self.assertIn("precision landing off", logs.output[0])
+
+    def test_unread_precland_param_turns_precland_off(self):
+        self.begin()
+        del self.ap.params["PLND_TYPE"]
+        with self.assertLogs("rpanion_drone.fc", "WARNING"):
+            self.trigger()
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+        self.assertEqual(self.fc._precland_off, "PLND_TYPE not read")
+
+    def test_px4_before_1_18_does_not_answer_for_vte(self):
+        self.begin(PX4)
+        self.ap.version = (1, 17, 0)
+        self.ap.param_errors = False
+        self.trigger()
+        self.assertIsNone(self.fc._precland_off)
+        self.assertEqual(self.reads().count("VTE_EN"), 1)
+        self.assertIn(148, [int(m.param1) for m in self.ap.messages("COMMAND_LONG")
+                            if m.command == mavlink.MAV_CMD_REQUEST_MESSAGE])
+
+    def test_unanswered_vte_on_1_18_turns_precland_off(self):
+        self.begin(PX4)
+        self.ap.version = (1, 18, 0)
+        self.ap.param_errors = False
+        with self.assertLogs("rpanion_drone.fc", "WARNING"):
+            self.trigger()
+        self.assertEqual(self.fc._precland_off, "VTE_EN not read")
 
     def test_safety_commands_skip_the_check(self):
         self.begin()
@@ -104,22 +143,22 @@ class ConfigTest(FcCase):
 
     def test_read_timeout_is_retried(self):
         self.begin()
-        del self.ap.params["PLND_TYPE"]
+        del self.ap.params["RTL_ALT_FINAL"]
         with self.assertRaises(FcError) as cm:
             self.trigger()
         self.assertEqual(cm.exception.reason, FcReason.TIMEOUT)
-        self.ap.params["PLND_TYPE"] = (1, INT8)
+        self.ap.params["RTL_ALT_FINAL"] = (0, INT8)
         self.trigger()
 
     def test_read_error_after_a_wrong_value_reads_it_again(self):
-        self.begin()
-        self.ap.params["PLND_ENABLED"] = (0, INT8)
-        del self.ap.params["PLND_TYPE"]
+        self.begin(PX4)
+        self.ap.params["COM_DISARM_LAND"] = (0, INT32)
+        del self.ap.params["NAV_ACC_RAD"]
         with self.assertRaises(FcError) as cm:
             self.trigger()
         self.assertEqual(cm.exception.reason, FcReason.TIMEOUT)
-        self.ap.params["PLND_ENABLED"] = (1, INT8)
-        self.ap.params["PLND_TYPE"] = (1, INT8)
+        self.ap.params["COM_DISARM_LAND"] = (2, INT32)
+        self.ap.params["NAV_ACC_RAD"] = (2.0, REAL32)
         self.trigger()
         self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
 

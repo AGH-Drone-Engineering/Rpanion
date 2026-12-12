@@ -2,6 +2,9 @@
 
 #### Unreleased
  - `deploy/update.sh`: system packages, Rpanion-server update, service restart and system check in one step
+ - Drone facade: wrong or unread precision landing parameters turn precision landing off with a warning instead of
+   refusing `takeoff`; `VTE_EN` passes on PX4 before 1.18; PX4 `COM_OBL_RC_ACT` accepts 3, 4 and 5; calls that need
+   the pose wait up to 2 s for the first one; a PX4 refusal without text names QGroundControl and `commander check`
 
 #### v1.2.1 (fork)
  - Source install: `deploy/install_common_libraries.sh` installs avahi-daemon for `rpanion.local`

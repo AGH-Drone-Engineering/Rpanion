@@ -37,7 +37,7 @@ with Drone() as d:
 - **Arming:** only `takeoff` arms. There is no `arm()`. `takeoff` sets `EXTERNAL` itself before the arm, also after a landing or a disarm. This holds on both autopilots.
 - **Script dies in `EXTERNAL`:**
   - ArduPilot: the facade does nothing. The drone flies to the last target and hovers in GUIDED until the pilot or GCS takes over. `GUID_TIMEOUT` does not apply to position targets; `FS_GCS_*` reacts only to a GCS heartbeat from system 255.
-  - PX4: the setpoint stream stops with the script. PX4 leaves OFFBOARD after `COM_OF_LOSS_T` and `COM_OBL_RC_ACT = 5` makes it hold. `d.close()` and leaving the `with` block stop the stream the same way.
+  - PX4: the setpoint stream stops with the script. PX4 leaves OFFBOARD after `COM_OF_LOSS_T` and holds with `COM_OBL_RC_ACT = 5`, returns with 3, lands with 4. `d.close()` and leaving the `with` block stop the stream the same way.
 - **Pilot sticks:** ArduPilot ignores the sticks in GUIDED and AUTO. See [Pilot](#pilot).
 - **Security:** no access control; anyone on the drone's network can already send MAVLink through the router.
 
@@ -91,6 +91,7 @@ Rejection by the autopilot: `FcError(REJECTED)` with `detail`, see [Errors](#err
 - `goto_from_home` uses the last `HOME_POSITION` received, at every call. Home is the point of the last arm. Without `HOME_POSITION` within 2 s it raises `FcError(NO_TELEMETRY)` and sends nothing.
 - Yaw is always sent, so the drone does not turn towards the target. `yaw` of `goto` and `goto_from_home` is absolute, `None` keeps the heading. `yaw` of `move` is relative, positive clockwise, `None` makes no turn.
 - `move` is computed from the pose at the call.
+- Telemetry is taken only after the first autopilot heartbeat. A call that needs the pose waits up to 2 s for the first one, then raises `FcError(NO_TELEMETRY)`.
 
 ### wait_done
 
@@ -169,16 +170,19 @@ d.track(detect)
 
 The facade reads these parameters and never sets them. The check runs at the first call of `takeoff`, `set_mode(EXTERNAL)`, `goto`, `goto_from_home`, `move` and `start_mission`. It never runs for `disarm`, `land`, `rtl`, `set_mode(LOITER)`, `landing_target_pixel`, `d.track` and `wait_*`, so those work on a drone that the script finds in the air.
 
-| ArduPilot | PX4 |
-|---|---|
-| `PLND_ENABLED = 1`, `PLND_TYPE = 1`, `RTL_ALT_FINAL = 0` | `COM_OBL_RC_ACT = 5`, `RTL_PLD_MD = 0`, `PLD_SRCH_TOUT = 0`, `RTL_LAND_DELAY ≥ 0`, `COM_DISARM_LAND > 0`, `NAV_ACC_RAD ≤ 2`, `VTE_EN = 0` when the parameter exists |
+| | ArduPilot | PX4 |
+|---|---|---|
+| Flight | `RTL_ALT_FINAL = 0` | `COM_OBL_RC_ACT` 3, 4 or 5, `RTL_LAND_DELAY ≥ 0`, `COM_DISARM_LAND > 0`, `NAV_ACC_RAD ≤ 2` |
+| Precision landing | `PLND_ENABLED = 1`, `PLND_TYPE = 1` | `RTL_PLD_MD = 0`, `PLD_SRCH_TOUT = 0`, `VTE_EN = 0` when the parameter exists |
 
-A wrong value raises `FcError(NOT_CONFIGURED)` with all wrong parameters in `detail`. A passed check is kept; a failed read repeats the check at the next call.
+A wrong flight parameter raises `FcError(NOT_CONFIGURED)` with all wrong parameters in the message. A passed check is kept; a failed read repeats the check at the next call.
 
-- `COM_OBL_RC_ACT = 5` makes PX4 hold when the script dies in OFFBOARD, with no RC connected.
+A wrong or unread precision landing parameter does not stop the call. The facade logs a warning on the `rpanion_drone.fc` logger and turns precision landing off until the script ends: PX4 `land()` and `rtl()` land vertically without the switch to AUTO.PRECLAND, ArduPilot ignores the targets with `PLND_ENABLED = 0`.
+
+- `COM_OBL_RC_ACT` sets what PX4 does when the script dies in OFFBOARD, with no RC connected: 3 Return, 4 Land, 5 Hold. 5 hovers as ArduPilot does. The other values need RC sticks or stop the motors.
 - `RTL_PLD_MD = 0` makes PX4 RTL land vertically until the facade switches to AUTO.PRECLAND. `PLD_SRCH_TOUT = 0` makes AUTO.PRECLAND land on the target when one is sent and vertically when none is.
 - `NAV_ACC_RAD ≤ 2` makes PX4 accept a waypoint within 2 m, as ArduCopter does with the default `WPNAV_RADIUS`. The PX4 default is 10 m.
-- `VTE_EN` exists on PX4 builds with `vision_target_estimator`, for example the PX4 SITL build. With `VTE_EN = 1` that module publishes its own target position and in SITL the drone landed 1.2 to 10.6 m from the target. Default PX4 builds for flight controller boards do not include it; PX4 answers the read with `PARAM_ERROR` and the facade goes on.
+- `VTE_EN` exists on PX4 builds with `vision_target_estimator`, for example the PX4 SITL build. With `VTE_EN = 1` that module publishes its own target position and in SITL the drone landed 1.2 to 10.6 m from the target. Default PX4 builds for flight controller boards do not include it; PX4 from 1.18 answers the read with `PARAM_ERROR` and the facade goes on. PX4 before 1.18 does not answer; after one unanswered read the facade requests `AUTOPILOT_VERSION` and goes on when the version is below 1.18.
 
 ### Target lost during precision landing
 
@@ -319,7 +323,7 @@ with Drone(calibration="cam.yaml") as d:
 
 ## Errors
 
-`FcError.reason` is an `FcReason`; `FcError.detail` is the autopilot's own text or `None`. For `REJECTED` it is the `STATUSTEXT` received after the command was sent, for example `PreArm: GPS not healthy`; the facade waits up to 0.5 s after the refusal for it, because ArduPilot sends the text after the refusal. Without one it is the last `STATUSTEXT` from the last 2 s.
+`FcError.reason` is an `FcReason`; `FcError.detail` is the autopilot's own text or `None`. For `REJECTED` it is the `STATUSTEXT` received after the command was sent, for example `PreArm: GPS not healthy`; the facade waits up to 0.5 s after the refusal for it, because ArduPilot sends the text after the refusal. Without one it is the last `STATUSTEXT` from the last 2 s. PX4 sends `STATUSTEXT` only on a link with a GCS heartbeat; a PX4 refusal without text names QGroundControl and `commander check` in the message.
 
 | `reason` | When |
 |---|---|
@@ -343,7 +347,7 @@ NaN or infinity in a position, offset, yaw, altitude, angle, pixel, height or mi
 | `takeoff` | GUIDED, arm, then `MAV_CMD_NAV_TAKEOFF`; a failed takeoff command disarms | stream, OFFBOARD, stream target at the climb height, then arm |
 | `land()` | LAND | AUTO.LAND |
 | Target during `land()` or `rtl()` | used in LAND and RTL | used after the facade switches to AUTO.PRECLAND at the first target |
-| Script dies in `EXTERNAL` | stays in GUIDED and hovers at the last target | holds after `COM_OF_LOSS_T` with `COM_OBL_RC_ACT = 5` |
+| Script dies in `EXTERNAL` | stays in GUIDED and hovers at the last target | after `COM_OF_LOSS_T` holds with `COM_OBL_RC_ACT = 5`, returns with 3, lands with 4 |
 | Link loss | stays in GUIDED; the next motion command works | holds; the next motion command raises `WRONG_STATE` |
 | First target during `rtl()` | the return flight goes on; the target is used in the final descent | switches to AUTO.PRECLAND at once and ends the return flight; the drone lands where it is when the target is lost |
 | Target lost during precision landing | `PLND_*` | `PLD_*` |

@@ -13,6 +13,7 @@ from unittest import mock
 
 from pymavlink.dialects.v20 import ardupilotmega as mavlink
 
+from rpanion_drone import fc as fc_module
 from rpanion_drone import mavlink_link
 from rpanion_drone.fc import FlightController
 
@@ -68,6 +69,7 @@ class FakeAutopilot:
         else:
             for name, value in (("PLND_ENABLED", 1), ("PLND_TYPE", 1), ("RTL_ALT_FINAL", 0)):
                 self.params[name] = (value, mavlink.MAV_PARAM_TYPE_INT8)
+        self.version = None  # (major, minor, patch) sent in answer to REQUEST_MESSAGE 148
         self.home_delay = 0.0  # seconds between the ACK and HOME_POSITION
         self.home = None  # (x, y, z) sent in answer to REQUEST_MESSAGE 242
         self.setpoint_times = []  # monotonic receive time of each SET_POSITION_TARGET_LOCAL_NED
@@ -266,6 +268,12 @@ class FakeAutopilot:
             self._ack(m, ACCEPTED)
             self.after(self.home_delay, self.send_home, *self.home)
             return
+        if m.command == mavlink.MAV_CMD_REQUEST_MESSAGE and m.param1 == 148 and self.version is not None:
+            self._ack(m, ACCEPTED)
+            major, minor, patch = self.version
+            self.send(self.mav.autopilot_version_encode(0, major << 24 | minor << 16 | patch << 8 | 255, 0, 0, 0,
+                                                        [0] * 8, [0] * 8, [0] * 8, 0, 0, 0))
+            return
         replies = self.results.get(m.command)
         reply = replies.pop(0) if replies else ACCEPTED
         if reply == DROP:
@@ -372,6 +380,9 @@ class FcCase(unittest.TestCase):
             patcher = mock.patch.object(mavlink_link, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(fc_module, "POSE_WAIT_S", 0.3)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def start(self, wait=True, fc_kwargs=None, **kw):
         self.ap = FakeAutopilot(**kw)

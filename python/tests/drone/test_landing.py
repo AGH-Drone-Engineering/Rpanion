@@ -352,6 +352,14 @@ class Px4PreclandSwitchTest(LandingCase):
         self.assertEqual(self.mode_commands(), [LAND_PARAMS[PX4], PRECLAND_PARAMS])
         self.assertEqual(self.fc.state.mode, FlightMode.LAND)
 
+    def test_precland_off_lands_without_switch(self):
+        self.airborne()
+        self.fc._precland_off = "RTL_PLD_MD=2, needs RTL_PLD_MD == 0"
+        self.fc.land()
+        self.target()
+        self.sent()
+        self.assertEqual(self.order(), [LAND_PARAMS[PX4], "target"])
+
     def test_rtl_then_first_target_switches_to_precland(self):
         self.airborne()
         self.fc.rtl()

@@ -276,6 +276,13 @@ class CommandRulesTest(FcCase):
         self.fc.start_mission()
         self.assertEqual(self.fc.state.mode, FlightMode.AUTO)
 
+    def test_pose_after_the_command_is_waited_for(self):
+        self.start(autopilot=mavlink.MAV_AUTOPILOT_PX4, mode=LOITER_MODE[mavlink.MAV_AUTOPILOT_PX4])
+        self.ap.after(0.1, self.ap.send_position, 0.0, 0.0, 0.0)
+        self.ap.after(0.15, self.ap.send_attitude, 0.0, 0.0, 0.0)
+        self.fc.set_mode(FlightMode.EXTERNAL)
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+
     def test_set_mode_external_needs_pose_on_px4(self):
         self.start(autopilot=mavlink.MAV_AUTOPILOT_PX4, mode=LOITER_MODE[mavlink.MAV_AUTOPILOT_PX4])
         err = self.reason(lambda: self.fc.set_mode(FlightMode.EXTERNAL))

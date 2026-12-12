@@ -39,6 +39,9 @@ MODE_CONFIRM_TIMEOUT_S = 3.0
 MISSION_CHECK_S = 3.0
 MISSION_CHECK_RETRY_S = 0.2
 HOME_WAIT_S = 2.0
+# telemetry is taken only after the first autopilot heartbeat, so the first pose can follow a command
+POSE_WAIT_S = 2.0
+VERSION_WAIT_S = 2.0
 LANDED_MAX_AGE_S = 2.0
 MSG_ID_EXTENDED_SYS_STATE = 245
 LANDED_INTERVAL_US = 200_000
@@ -62,7 +65,13 @@ DONE_RADIUS_M = 0.5
 FEED_PERIOD_S = 0.05
 # WGS84 equatorial radius
 EARTH_RADIUS_M = 6378137.0
-_PARAM_OPS = {"==": operator.eq, ">=": operator.ge, ">": operator.gt, "<=": operator.le}
+_PARAM_OPS = {"==": operator.eq, ">=": operator.ge, ">": operator.gt, "<=": operator.le,
+              "in": lambda value, wanted: value in wanted}
+
+
+def _needs(name: str, value: float, op: str, wanted) -> str:
+    text = ", ".join("{0:g}".format(w) for w in wanted) if op == "in" else "{0:g}".format(wanted)
+    return "{0}={1:g}, needs {0} {2} {3}".format(name, value, op, text)
 
 
 # ---- time and interpolation ----
@@ -235,6 +244,10 @@ class FlightController:
         self._mission_starts_with_takeoff = False
         self._configured = False
         self._params = {}
+        # why precision landing is off, None while on
+        self._precland_off: Optional[str] = None
+        # (major, minor) from AUTOPILOT_VERSION
+        self._version: Optional[Tuple[int, int]] = None
         self._clock = ClockSync()
         self._positions = History(_lerp)
         self._attitudes = History(_slerp)
@@ -271,6 +284,11 @@ class FlightController:
                 self._attitudes.add(self._boot_ns(msg.time_boot_ms, recv_ns),
                                     euler_to_quat(msg.roll, msg.pitch, msg.yaw))
                 self._euler, self._euler_ns = (msg.roll, msg.pitch, msg.yaw), recv_ns
+                self._cond.notify_all()
+            elif mtype == "AUTOPILOT_VERSION":
+                v = msg.flight_sw_version
+                self._version = (v >> 24 & 0xFF, v >> 16 & 0xFF)
+                self._cond.notify_all()
             elif mtype == "GLOBAL_POSITION_INT":
                 self._gps = GeoPoint(msg.lat / 1e7, msg.lon / 1e7, msg.alt / 1000.0, msg.relative_alt / 1000.0)
                 self._gps_ns = recv_ns
@@ -448,12 +466,12 @@ class FlightController:
             self._params[name] = value
         return value
 
-    def _optional_param(self, name: str) -> Optional[float]:
+    def _optional_param(self, name: str, attempts: Optional[int] = None) -> Optional[float]:
         """Parameter value, None when the autopilot reports it does not exist; read once per connection."""
         with self._cond:
             if name in self._params:
                 return self._params[name]
-        value = self._link.read_param(name, missing_ok=True)
+        value = self._link.read_param(name, missing_ok=True, attempts=attempts)
         with self._cond:
             self._params[name] = value
         return value
@@ -469,27 +487,69 @@ class FlightController:
                 raise FcError("no HOME_POSITION from the autopilot", FcReason.NO_TELEMETRY)
             return self._home
 
+    def _firmware_version(self) -> Optional[Tuple[int, int]]:
+        """(major, minor) from AUTOPILOT_VERSION, None when it does not arrive."""
+        with self._cond:
+            if self._version is not None:
+                return self._version
+        try:
+            self._link.request_message(148)  # AUTOPILOT_VERSION
+        except FcError:
+            return None
+        with self._cond:
+            self._cond.wait_for(lambda: self._version is not None, timeout=VERSION_WAIT_S)
+            return self._version
+
     def _check_config(self) -> None:
-        """FcError(NOT_CONFIGURED) listing every required parameter with a wrong value; checked until it passes."""
+        """FcError(NOT_CONFIGURED) listing every required parameter with a wrong value; checked until it passes.
+
+        The precision landing parameters are read with it; a wrong value or a failed read turns precision
+        landing off with a warning."""
         if self._configured:
             return
         self._require()
-        required = self._link.backend.required_params
+        backend = self._link.backend
         try:
             wrong = []
-            for name, op, wanted, optional in required:
-                value = self._optional_param(name) if optional else self._param(name)
-                if value is not None and not _PARAM_OPS[op](value, wanted):
-                    wrong.append("{0}={1:g}, needs {0} {2} {3:g}".format(name, value, op, wanted))
+            for name, op, wanted in backend.required_params:
+                value = self._param(name)
+                if not _PARAM_OPS[op](value, wanted):
+                    wrong.append(_needs(name, value, op, wanted))
             if wrong:
                 raise FcError("autopilot parameters: " + "; ".join(wrong), FcReason.NOT_CONFIGURED)
         except BaseException:
             # read again at the next call, after the user fixed them
             with self._cond:
-                for name, _, _, _ in required:
+                for name, _, _ in backend.required_params:
                     self._params.pop(name, None)
             raise
+        problems = [p for p in (self._precland_problem(*entry) for entry in backend.precland_config) if p]
+        off = "; ".join(problems) or None
+        with self._cond:
+            self._precland_off = off
+        if off:
+            log.warning("precision landing off, land() and rtl() land without the target: %s", off)
         self._configured = True
+
+    def _precland_problem(self, name: str, op: str, wanted, since: Optional[Tuple[int, int]]) -> Optional[str]:
+        try:
+            # PX4 before 1.18 does not answer a read of a parameter it does not have
+            value = self._optional_param(name, attempts=1 if since else None)
+        except FcError as e:
+            if e.reason is not FcReason.TIMEOUT:
+                raise
+            if since is not None:
+                version = self._firmware_version()
+                if version is not None and version < since:
+                    with self._cond:
+                        self._params[name] = None
+                    return None
+            return "{0} not read".format(name)
+        if value is None:
+            return None if since is not None else "{0} does not exist".format(name)
+        if not _PARAM_OPS[op](value, wanted):
+            return _needs(name, value, op, wanted)
+        return None
 
     # -- checks --
 
@@ -532,7 +592,9 @@ class FlightController:
             self._cond.wait(max(wake - now, 0) / _NS)
 
     def _require_pose(self) -> Pose:
-        pose = self.pose
+        with self._cond:
+            self._cond.wait_for(lambda: self.pose is not None, timeout=POSE_WAIT_S)
+            pose = self.pose
         if pose is None:
             raise FcError("no pose from the autopilot, EXTERNAL needs position and attitude", FcReason.NO_TELEMETRY)
         return pose
@@ -678,7 +740,14 @@ class FlightController:
                 raise FcError("vehicle is not armed", FcReason.WRONG_STATE, "not armed")
 
     def _arm_disarm(self, arm: bool, valid: Callable[[], Optional[str]] = lambda: None) -> None:
-        self._link.command_long(self._link.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1 if arm else 0)
+        try:
+            self._link.command_long(self._link.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1 if arm else 0)
+        except FcError as e:
+            # PX4 sends STATUSTEXT only on a link with a GCS heartbeat
+            if e.reason is FcReason.REJECTED and e.detail is None and self._link.backend.name == "PX4":
+                raise FcError("{0}; PX4 sends the reason only to a GCS: QGroundControl or "
+                              "'commander check'".format(e), e.reason) from None
+            raise
         with self._cond:
             self._wait_locked(lambda: self._armed is arm, valid, MODE_CONFIRM_TIMEOUT_S, "arm" if arm else "disarm")
 
@@ -1040,7 +1109,7 @@ class FlightController:
         if backend.precland_custom_mode is None:
             return
         with self._cond:
-            if not self._precland_due_locked():
+            if self._precland_off is not None or not self._precland_due_locked():
                 return
         # checked again under the mode lock: a mode command of another thread may be in progress
         with self._mode_lock:

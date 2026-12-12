@@ -12,8 +12,11 @@ MAV_AUTOPILOT_PX4 = 12
 
 _CUSTOM_MODE_ENABLED = 1  # MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
 
-# (name, op, value, optional); op is "==", ">=", ">" or "<="
-RequiredParam = Tuple[str, str, float, bool]
+# (name, op, value); op is "==", ">=", ">", "<=" or "in" (value is then a tuple)
+RequiredParam = Tuple[str, str, object]
+# (name, op, value, since): `since` (major, minor) for a parameter that firmware before that version and
+# builds without its module do not have; such an autopilot passes the check
+PreclandParam = Tuple[str, str, object, Optional[Tuple[int, int]]]
 
 
 class Backend:
@@ -24,8 +27,10 @@ class Backend:
     landing_target_px4 = False
     # EXTENDED_SYS_STATE is in no stream group: the facade requests it with SET_MESSAGE_INTERVAL
     requests_landed_interval = False
-    # an optional parameter the autopilot does not have passes
+    # a wrong value or a failed read refuses the first command that needs a configured autopilot
     required_params: Tuple[RequiredParam, ...] = ()
+    # a wrong value or a failed read only turns precision landing off: land() and rtl() land without the target
+    precland_config: Tuple[PreclandParam, ...] = ()
     # custom_mode and DO_SET_MODE param1..3 of the mode the first landing target of land()/rtl() switches to
     precland_custom_mode: Optional[int] = None
     precland_params: Tuple[float, float, float] = (0, 0, 0)
@@ -93,8 +98,8 @@ class ArduPilotBackend(Backend):
     mission_home_placeholder = True
     requests_landed_interval = True
     # PLND_TYPE 1: MAVLink LANDING_TARGET
-    required_params = (("PLND_ENABLED", "==", 1, False), ("PLND_TYPE", "==", 1, False),
-                       ("RTL_ALT_FINAL", "==", 0, False))
+    required_params = (("RTL_ALT_FINAL", "==", 0),)
+    precland_config = (("PLND_ENABLED", "==", 1, None), ("PLND_TYPE", "==", 1, None))
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         mode = _ARDU_COMMON.get(custom_mode)
@@ -123,12 +128,13 @@ class PX4Backend(Backend):
     landing_target_px4 = True
     mission_end_loiter = True
     mission_checked_after_upload = True
-    # VTE_EN=1: the vision target estimator publishes its own landing_target_pose. NAV_ACC_RAD: waypoint
-    # acceptance radius, 10 m by default; ArduCopter WPNAV_RADIUS is 2 m
-    required_params = (("COM_OBL_RC_ACT", "==", 5, False), ("RTL_PLD_MD", "==", 0, False),
-                       ("PLD_SRCH_TOUT", "==", 0, False), ("RTL_LAND_DELAY", ">=", 0, False),
-                       ("COM_DISARM_LAND", ">", 0, False), ("NAV_ACC_RAD", "<=", 2, False),
-                       ("VTE_EN", "==", 0, True))
+    # COM_OBL_RC_ACT: 3 Return, 4 Land, 5 Hold; the others need RC sticks or stop the motors.
+    # NAV_ACC_RAD: waypoint acceptance radius, 10 m by default; ArduCopter WPNAV_RADIUS is 2 m
+    required_params = (("COM_OBL_RC_ACT", "in", (3, 4, 5)), ("RTL_LAND_DELAY", ">=", 0),
+                       ("COM_DISARM_LAND", ">", 0), ("NAV_ACC_RAD", "<=", 2))
+    # VTE_EN=1: the vision target estimator publishes its own landing_target_pose; in PX4 from 1.18
+    precland_config = (("RTL_PLD_MD", "==", 0, None), ("PLD_SRCH_TOUT", "==", 0, None),
+                       ("VTE_EN", "==", 0, (1, 18)))
     # AUTO.PRECLAND decodes as LAND; precland takes a target only if one arrives as the mode starts
     precland_custom_mode = 4 << 16 | 9 << 24
     precland_params = (_CUSTOM_MODE_ENABLED, 4, 9)
