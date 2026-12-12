@@ -300,6 +300,20 @@ class PickDecoderTest(unittest.TestCase):
 
 @unittest.skipUnless(h.HAVE_GST, "GStreamer bindings not installed")
 class HelperTest(unittest.TestCase):
+    def test_payloader_wfb(self):
+        self.assertEqual(br.payloader("H264"), "rtph264pay config-interval=1 pt=96")
+        self.assertEqual(br.payloader("H264", True), "rtph264pay config-interval=1 pt=96 mtu=1400")
+        self.assertEqual(br.payloader("H265", True), "rtph265pay config-interval=1 pt=97 mtu=1400")
+
+    def test_stream_out_wfb(self):
+        st = br.StreamSpec(transport="RTP", codec="H265", wfb=True, sink="fakesink")
+        self.assertIn("pt=97 mtu=1400", br.stream_out_description(st))
+        self.assertNotIn("mtu", br.stream_out_description(br.StreamSpec(transport="RTP", codec="H265")))
+
+    def test_wfb_flag(self):
+        self.assertTrue(h.parse_args("--wfb").wfb)
+        self.assertFalse(h.parse_args().wfb)
+
     def test_fit_vision_fps(self):
         self.assertEqual(fit_vision_fps(30, 15), (15, None))
         self.assertEqual(fit_vision_fps(None, 15), (15, None))

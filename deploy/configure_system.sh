@@ -39,6 +39,12 @@ rpanion ALL=(ALL) NOPASSWD: \
   /usr/local/sbin/rpanion-system hostname *, \
   /usr/local/sbin/rpanion-system sshpassword, \
   /usr/local/sbin/rpanion-system factoryreset, \
+  /usr/local/sbin/rpanion-system wfb apply *, \
+  /usr/local/sbin/rpanion-system wfb install *, \
+  /usr/local/sbin/rpanion-system wfb enable, \
+  /usr/local/sbin/rpanion-system wfb disable, \
+  /usr/local/sbin/rpanion-system wfb restart, \
+  /usr/local/sbin/rpanion-system wfb stop, \
   /usr/bin/systemctl start rpanion-terminal, \
   /usr/bin/systemctl stop --no-block rpanion-terminal, \
   /usr/bin/systemctl restart --no-block rpanion-server

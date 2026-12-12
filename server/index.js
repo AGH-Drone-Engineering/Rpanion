@@ -49,6 +49,8 @@ const { createSettingsReset } = require('./settingsReset.js')
 const createNetworkRouter = require('./routes/network.js')
 const createSystemRouter = require('./routes/system.js')
 const createVpnRouter = require('./routes/vpn.js')
+const WfbManager = require('./wfbManager.js')
+const createWfbRouter = require('./routes/wfb.js')
 const { createSystemIdentity } = require('./systemIdentity.js')
 const createTerminalRouter = require('./routes/terminal.js')
 const { createTerminalSystem } = require('./terminalSystem.js')
@@ -86,6 +88,15 @@ const fcManager = new fcManagerClass(settings)
 const logManager = new flightLogger()
 const ntripClient = new ntrip(settings)
 const cloud = new cloudManager(settings, fcManager)
+const wfbManager = new WfbManager({ settings })
+fcManager.setWfbEnabled(wfbManager.isEnabled())
+vManager.setWfbEnabled(wfbManager.isEnabled(), { start: false })
+wfbManager.on('enabled', (enabled) => {
+  fcManager.setWfbEnabled(enabled)
+  vManager.setWfbEnabled(enabled)
+})
+wfbManager.startCardWatch()
+wfbManager.stats.start()
 
 // Pass the fcManager instance to the videoStream,
 // so it can access position data for geotagging photos
@@ -163,6 +174,8 @@ async function gracefulShutdown(signal, exitCode = 0) {
     }
 
     oomWatch.stop()
+    wfbManager.stopCardWatch()
+    wfbManager.stats.stop()
     pppConnectionManager.quitting()
     cloud.quitting()
     logConversion.quitting()
@@ -1145,6 +1158,10 @@ app.post('/api/addudpoutput', authenticateToken, [check('newoutputIP').isIP(), c
     return res.status(422).json({ error: JSON.stringify(errors.array()) })
   }
 
+  if (fcManager.isFixedOutput(req.body.newoutputIP, parseInt(req.body.newoutputPort))) {
+    return res.status(400).json({ error: req.body.newoutputIP + ':' + parseInt(req.body.newoutputPort) + ' is reserved' })
+  }
+
   const newOutput = fcManager.addUDPOutput(req.body.newoutputIP, parseInt(req.body.newoutputPort), req.body.desc)
 
   res.setHeader('Content-Type', 'application/json')
@@ -1382,6 +1399,7 @@ app.post('/api/camera/stop', authenticateToken, (req, res) => {
 app.use(createNetworkRouter({ networkManager, authenticateToken }))
 app.use(createSystemRouter({ systemIdentity: createSystemIdentity(), authenticateToken }))
 app.use(createVpnRouter({ vpnManager: VPNManager, authenticateToken }))
+app.use(createWfbRouter({ wfbManager, authenticateToken }))
 app.use(createTerminalRouter({ terminalSystem, authenticateToken, terminalLogs: createTerminalLogs({ listPanes: () => terminalSystem.listPanes() }) }))
 
 // Pass GUI requests to the React app only in production mode
@@ -1389,7 +1407,7 @@ if (process.env.NODE_ENV !== 'development')
 {
   app.get(['/', '/controller', '/about', '/network',
           '/video', '/vpn', '/ntrip', '/cloud', '/flightlogs',
-          '/apclients', '/adhoc', '/logoutconfirm', '/users', '/device', '/ppp', '/terminal'], (req, res) => {
+          '/apclients', '/adhoc', '/logoutconfirm', '/users', '/device', '/ppp', '/terminal', '/wfb'], (req, res) => {
     res.sendFile(path.join(__dirname, '..', '/build/index.html'))
   })
 }

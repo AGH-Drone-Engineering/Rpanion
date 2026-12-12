@@ -12,6 +12,7 @@ const nmcli = require('./nmcli')
 const ipCommand = require('./ipCommand')
 const { toSubnet, prefixToNetmask, subnetsOverlap, formatSubnet } = require('./ipv4Subnet')
 const wifiWatchdogState = require('./wifiWatchdogState')
+const { isWfbInterface } = require('./wfbCards')
 const {
   PROFILE,
   profileRole,
@@ -77,12 +78,13 @@ async function getWifiChannels () {
   return cachedWifiChannels
 }
 
-async function getAdapters () {
+async function getAdapters (sysClassNet = '/sys/class/net') {
   const out = await nmcli.run(['-t', '-f', 'DEVICE,TYPE,STATE', 'dev'])
   const adapters = []
   for (const line of out.split('\n').filter(Boolean)) {
     const [device, type, state] = nmcli.parseTerseRow(line)
     if (!type || IGNORED_DEVICE_TYPES.includes(type) || device.startsWith('can')) continue
+    if (isWfbInterface(device, sysClassNet)) continue
     adapters.push({
       value: device,
       label: `${device} (${type})`,
@@ -108,14 +110,15 @@ function getIPv4Addresses (ifaces = os.networkInterfaces()) {
   return addresses
 }
 
-// Wi-Fi and Ethernet devices with their active profile and IPv4 addresses
-async function getLinkStatus () {
+// Wi-Fi and Ethernet devices with their active profile and IPv4 addresses; wfb-ng cards excluded
+async function getLinkStatus (sysClassNet = '/sys/class/net') {
   const out = await nmcli.run(['-t', '-f', 'DEVICE,TYPE,STATE,CONNECTION', 'dev'])
   const addresses = getIPv4Addresses()
   const links = []
   for (const line of out.split('\n').filter(Boolean)) {
     const [iface, type, state, connection = ''] = nmcli.parseTerseRow(line)
     if (type !== 'wifi' && type !== 'ethernet') continue
+    if (isWfbInterface(iface, sysClassNet)) continue
     const link = {
       iface,
       type,

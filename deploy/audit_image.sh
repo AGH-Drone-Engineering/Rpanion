@@ -248,7 +248,9 @@ check() {
     for p in home/pi/.ssh/authorized_keys home/pi/.bash_history root/.bash_history \
         var/lib/zerotier-one/identity.secret var/lib/zerotier-one/identity.public \
         var/lib/zerotier-one/authtoken.secret var/lib/zerotier-one/metricstoken.secret \
-        etc/rpanion-server/config/ssh/id_rsa var/lib/cloud/instances var/swap; do
+        etc/rpanion-server/config/ssh/id_rsa var/lib/cloud/instances var/swap \
+        etc/drone.key etc/wifibroadcast.cfg etc/systemd/system/multi-user.target.wants/wifibroadcast.service \
+        etc/systemd/system/wifibroadcast.service.wants/wifibroadcast@drone.service; do
         t "absent:$p" absent "$R/$p"
     done
     t "empty:var/lib/zerotier-one/networks.d" empty_dir "$R/var/lib/zerotier-one/networks.d"

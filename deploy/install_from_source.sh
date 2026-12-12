@@ -2,7 +2,7 @@
 # Usage: deploy/install_from_source.sh   (as the owner of the checkout; uses sudo)
 # Runs Rpanion-server from this checkout as the rpanion-server service. Before it:
 #   npm ci && npm run build, and mavlink-routerd in the checkout root (deploy/devExtras.sh)
-# Installs: package dependencies from package.json, rpanion user, python/.venv, /etc/rpanion-server,
+# Installs: package dependencies from package.json, wfb-ng driver and package, rpanion user, python/.venv, /etc/rpanion-server,
 # sudoers rules, rpanion-system helper, import paths, systemd unit. Safe to run again.
 set -euo pipefail
 
@@ -19,6 +19,9 @@ command -v node >/dev/null || die "node missing"
 DEPS=$(node -e 'const p = require(process.argv[1]); console.log(p.node_deb.dependencies.split(",").map(d => d.trim().split(" ")[0]).filter(d => d !== "nodejs").join(" "))' "$REPO/package.json")
 # shellcheck disable=SC2086
 sudo apt-get install -y $DEPS
+
+## wfb-ng driver and package
+sudo "$REPO/deploy/install_wfb.sh" || echo "install_wfb.sh failed; wfb-ng unavailable" >&2
 
 ## Service user
 if ! getent passwd rpanion >/dev/null; then
@@ -94,3 +97,6 @@ sudo systemctl daemon-reload
 sudo systemctl enable rpanion-server
 sudo systemctl restart rpanion-server
 echo "rpanion-server runs from $REPO"
+if [ -e /run/reboot-required ]; then
+    echo "Reboot required: sudo reboot"
+fi

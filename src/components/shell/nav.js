@@ -4,6 +4,7 @@ export const MAIN_NAV = [
   { to: '/video', label: 'Camera' },
   { to: '/flightlogs', label: 'Logs & Media' },
   { to: '/network', label: 'Network' },
+  { to: '/wfb', label: 'wfb-ng' },
   { to: '/terminal', label: 'Terminal' },
   { to: '/system', label: 'System' }
 ]

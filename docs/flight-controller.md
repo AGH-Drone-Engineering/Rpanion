@@ -11,7 +11,7 @@ Section "Input", then "Start Telemetry". All fields are locked while telemetry r
 | Input Type | `UART` or `UDP Server` | `UART` |
 | Serial Device | detected ports, UART only | first detected port |
 | Baud Rate | 9600 … 1500000, UART only | 57600 |
-| UDP Input Port (NET_Pn_PORT) | port the FC sends to, UDP only; 14540-14542 refused | 9000 |
+| UDP Input Port (NET_Pn_PORT) | port the FC sends to, UDP only; 14540-14543 and 5602 refused | 9000 |
 | MAVLink Version | 1.0 / 2.0 | 2.0 |
 
 - Serial devices: USB devices are listed as `<name> (<path>)`, for example `Pixhawk1-1M (/dev/ttyACM0)`. The selection is stored as the `/dev/serial/by-id` name, so a different `/dev/ttyACMx` after a reboot does not matter. Also listed when present: `/dev/serial0`; on Raspberry Pi `/dev/ttyAMA0`-`4`, where the Pi 5 GPIO UART is `/dev/ttyAMA0`; `/dev/ttyS0` on a Pi with Ubuntu; `/dev/ttyTHS1`-`3` on Jetson; `/dev/ttyS5` and `/dev/ttyAS5` on Orange Pi.
@@ -32,7 +32,7 @@ Section "Telemetry destinations". The router forwards MAVLink between the FC and
 | TCP Server | "Enable TCP Server at port 5760", off by default | GCS connects to `<device-ip>:5760` |
 
 - UDP client destinations need an IP address, not a host name. Duplicates are ignored. "Add" is locked while telemetry runs; "Delete" works at any time and restarts the router.
-- UDP server ports 14540-14542 are refused.
+- UDP server ports 14540-14543 and 5602 are refused.
 
 ## Reserved internal ports
 
@@ -43,8 +43,10 @@ Loopback UDP endpoints created by Rpanion-server. Do not use them for anything e
 | 127.0.0.1:14540 | Rpanion-server | FC page status, options below, NTRIP corrections, MAVLink camera, arming state for cloud upload |
 | 127.0.0.1:14541 | DataFlash/telemetry logger | `.tlog` and `.bin` logs, see [logging.md](logging.md) |
 | 127.0.0.1:14542 | drone facade `rpanion_drone` | Python scripts on the drone; the router learns the script address from its first packet |
+| 127.0.0.1:14543 | wfb-ng `drone_mavlink` | MAVLink to the ground station while the wfb-ng link is enabled, see [wfb-ng.md](wfb-ng.md) |
+| 127.0.0.1:5602 | wfb-ng `drone_video` | camera stream with transport `wfb-ng` |
 
-14540 and 14542 are shown as "Built-in" rows in the UDP Client table and cannot be removed.
+All five are shown as "Built-in" rows in the UDP Client table. They cannot be added as outputs or used as the UDP server or UDP input port.
 
 ## Options
 
@@ -94,6 +96,6 @@ Python scripts use the drone facade on 127.0.0.1:14542: [drone-scripting.md](dro
 | Error "ModemManager package is installed" | `sudo apt remove modemmanager` |
 | Error "Serial port … is already used by PPP" | the same port is selected for PPP; stop PPP or use another port |
 | "Could not find mavlink-routerd" | `mavlink-routerd` missing from `PATH` and from the app directory |
-| "UDP … ports 14540-14542 are reserved" | choose another port |
+| "UDP … ports 14540-14543 and 5602 are reserved" | choose another port |
 | Not connected on a GPIO UART | wrong baud rate, or serial console still active on the UART; disable it with `raspi-config` |
 | GCS on UDP server gets nothing | the GCS must send first by connecting to `<device-ip>:14550`, or add a UDP Client destination instead |

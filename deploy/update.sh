@@ -1,7 +1,7 @@
 #!/bin/bash
-# Usage: deploy/update.sh [--no-upgrade] [--venv] [--no-check]   (as the owner of the checkout; uses sudo)
+# Usage: deploy/update.sh [--venv] [--no-check]   (as the owner of the checkout; uses sudo)
 # Updates the system packages and the Rpanion-server checkout, reinstalls the service and checks the system:
-#   1. apt-get update and apt-get full-upgrade; --no-upgrade skips full-upgrade
+#   1. apt-get update and apt-get full-upgrade
 #   2. git pull --ff-only of the checked-out branch
 #   3. npm ci and npm run build
 #   4. python/setup-venv.sh, only with --venv: recreates python/.venv with the current pymavlink
@@ -14,12 +14,10 @@ die() { echo "update: $*" >&2; exit 1; }
 step() { echo; echo "== $*"; }
 usage() { sed -n '2,10s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
 
-UPGRADE=1
 VENV=0
 CHECK=1
 for a in "$@"; do
     case "$a" in
-        --no-upgrade) UPGRADE=0 ;;
         --venv) VENV=1 ;;
         --no-check) CHECK=0 ;;
         -h|--help) usage; exit 0 ;;
@@ -36,9 +34,7 @@ OLD="$(version) $(git rev-parse --short HEAD)"
 
 step "System packages"
 sudo apt-get update
-if [ "$UPGRADE" -eq 1 ]; then
-    sudo apt-get full-upgrade -y
-fi
+sudo apt-get full-upgrade -y
 
 step "Rpanion-server checkout"
 git pull --ff-only

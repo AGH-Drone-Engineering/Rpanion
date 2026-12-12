@@ -19,7 +19,9 @@ function spawnLowPriority (command, args) {
 
 const PID_FILE = '/dev/shm/rpanion-video.pid'
 const PIXEL_FORMATS = ['NV12', 'GRAY8', 'BGR']
-const TRANSPORTS = ['off', 'RTSP', 'RTP']
+const TRANSPORTS = ['off', 'RTSP', 'RTP', 'wfb']
+const { WFB_VIDEO_ENDPOINT } = require('./routerConfig.js')
+const WFB_VIDEO_TARGET = WFB_VIDEO_ENDPOINT.IP + ':' + WFB_VIDEO_ENDPOINT.port
 const VISION_DEFAULTS = { enabled: false, width: 640, height: 360, fps: 15, pixelFormat: 'NV12' }
 // Exit code of video-server.py when the hardware encoder fails
 const ENCODER_FAILED_CODE = 3
@@ -60,6 +62,7 @@ class videoStream {
     this.restartAbandoned = false; // a restart could not start a process and the restarts ended
     this.startGeneration = 0;      // incremented by every start and by stopCamera
     this.softwareEncoder = false;  // set after the hardware encoder failed
+    this.wfbEnabled = false;       // wfb-ng service state, set by setWfbEnabled()
 
     // Replaceable in tests
     this.spawnProcess = spawnLowPriority;
@@ -246,6 +249,7 @@ class videoStream {
     const options = [
       { value: 'RTP', label: 'RTP' },
       { value: 'RTSP', label: 'RTSP' },
+      { value: 'wfb', label: 'wfb-ng' },
     ]
     const sel = options.filter(it => it.value === val)
     if (sel.length === 1) {
@@ -260,6 +264,7 @@ class videoStream {
     return [
       { value: 'RTP', label: 'RTP' },
       { value: 'RTSP', label: 'RTSP' },
+      { value: 'wfb', label: 'wfb-ng' },
     ];
   }
 
@@ -521,7 +526,27 @@ class videoStream {
     return this.startsInProgress > 0;
   }
 
+  // Follows the wfb-ng service; camera.active is kept, so the camera starts again with the link
+  setWfbEnabled(enabled, { start = true } = {}) {
+    this.wfbEnabled = !!enabled;
+    if (!start) return;
+    if (videoStream.transportOf(this.videoSettings) !== 'wfb') return;
+    if (this.wfbEnabled) {
+      if (!this.settings.value('camera.active', false)) return;
+      if (this.hasLiveProcess() || this.startInProgress || this.restarting) return;
+      this.startCamera((err) => {
+        if (err) console.log('Camera start after wfb-ng enable failed:', err.message || err);
+      });
+    } else {
+      this.stopCamera(false);
+      this.active = false;
+    }
+  }
+
   startCamera(callback, opts = {}) {
+    if (this.videoSettings && videoStream.transportOf(this.videoSettings) === 'wfb' && !this.wfbEnabled) {
+      return callback('wfb-ng disabled');
+    }
     console.log('Attempting to start camera');
     if (!opts.restart) {
       // A start requested by the user begins with a clean restart history
@@ -667,6 +692,8 @@ class videoStream {
   buildStreamingArgs(device, format, ipSource = false) {
     const vs = this.videoSettings;
     const transport = videoStream.transportOf(vs);
+    const udp = transport === 'wfb' ? WFB_VIDEO_TARGET
+      : (transport === 'RTP' ? `${vs.useUDPIP}:${vs.useUDPPort}` : '0');
     const args = [
       '-u', // force the stdout and stderr streams to be unbuffered
       './python/video-server.py',
@@ -677,10 +704,11 @@ class videoStream {
       '--bitrate=' + vs.bitrate,
       '--rotation=' + vs.rotation,
       '--fps=' + vs.fps,
-      '--transport=' + transport,
-      '--udp=' + (transport === 'RTP' ? `${vs.useUDPIP}:${vs.useUDPPort}` : '0'),
+      '--transport=' + (transport === 'wfb' ? 'RTP' : transport),
+      '--udp=' + udp,
       '--compression=' + vs.compression
     ];
+    if (transport === 'wfb') args.push('--wfb');
 
     if (vs.useTimestamp) args.push('--timestamp');
     // Recordings started through the vision control socket
@@ -1555,7 +1583,7 @@ class videoStream {
     console.log(`Responding to MAVLink request for VideoStreamInformation from SysID: ${senderSysId}, CompID: ${targetComponent}`)
 
     // Without RTSP or RTP there is no stream to advertise
-    if (this.videoSettings && videoStream.transportOf(this.videoSettings) === 'off') return
+    if (this.videoSettings && ['off', 'wfb'].includes(videoStream.transportOf(this.videoSettings))) return
 
     const modelName = this.extractModelName(this.videoSettings && this.videoSettings.device);
 

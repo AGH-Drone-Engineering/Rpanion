@@ -211,6 +211,12 @@ leak "networks.d entry" "FAIL empty:var/lib/zerotier-one/networks.d"
 prepare; echo key > "$R/etc/ssh/ssh_host_rsa_key"
 leak "ssh host key" "FAIL absent:ssh-host-keys"
 
+prepare; echo key > "$R/etc/drone.key"
+leak "wfb-ng drone key" "FAIL absent:etc/drone.key"
+
+prepare; mkdir -p "$R/etc/systemd/system/wifibroadcast.service.wants"; ln -s /x "$R/etc/systemd/system/wifibroadcast.service.wants/wifibroadcast@drone.service"
+leak "wfb-ng link autostart" "FAIL absent:etc/systemd/system/wifibroadcast.service.wants/wifibroadcast@drone.service"
+
 prepare; echo '[]' > "$R/etc/rpanion-server/config/user.json"
 leak "user.json changed" "FAIL user.json=config/user.json of the checkout"
 

@@ -332,7 +332,10 @@ class FCPage extends basePage {
               </thead>
               <tbody>
                 <tr key="rpanion"><td>127.0.0.1:14540</td><td>Rpanion-server</td><td className="text-muted">Built-in</td></tr>
+                <tr key="dflogger"><td>127.0.0.1:14541</td><td>Telemetry logger</td><td className="text-muted">Built-in</td></tr>
                 <tr key="facade"><td>127.0.0.1:14542</td><td>Drone-facade</td><td className="text-muted">Built-in</td></tr>
+                <tr key="wfb"><td>127.0.0.1:14543</td><td>wfb-ng</td><td className="text-muted">Built-in</td></tr>
+                <tr key="wfb-video"><td>127.0.0.1:5602</td><td>wfb-ng video</td><td className="text-muted">Built-in</td></tr>
                 {this.renderUDPTableData(this.state.UDPoutputs)}
               </tbody>
             </Table>

@@ -32,7 +32,7 @@ deploy/install_from_source.sh
 ```
 
 `deploy/install_from_source.sh` installs the package dependencies listed in `package.json`, creates the `rpanion` user,
-`python/.venv`, `/etc/rpanion-server`, the sudoers rules and the `rpanion-server` systemd unit, which runs
+`python/.venv`, `/etc/rpanion-server`, the wfb-ng driver and package, the sudoers rules and the `rpanion-server` systemd unit, which runs
 `node server/index.js` from the checkout. The web UI is then at `http://<device IP>`; login `admin` / `admin`.
 
 ## Updating
@@ -54,7 +54,6 @@ deploy/update.sh
 
 | Option | Effect |
 | --- | --- |
-| `--no-upgrade` | no `apt-get full-upgrade` |
 | `--venv` | recreates `python/.venv` with the current pymavlink |
 | `--no-check` | no system check |
 

@@ -496,6 +496,30 @@ describe('Flight Controller Functions', function () {
       assert.strictEqual(saved, 0)
     })
 
+    it('setWfbEnabled restarts the router only when the value changes and the link is active', function () {
+      const FC = new FCManagerClass(fakeSettings())
+      const calls = []
+      FC.closeLink = (cb) => { calls.push('close'); cb() }
+      FC.startLink = (cb) => { calls.push('start'); cb(null, true) }
+      FC.setWfbEnabled(true)
+      assert.deepStrictEqual(calls, [])
+      assert.strictEqual(FC.enableWfb, true)
+      FC.m = {}
+      FC.setWfbEnabled(true)
+      assert.deepStrictEqual(calls, [])
+      FC.setWfbEnabled(false)
+      assert.deepStrictEqual(calls, ['close', 'start'])
+      assert.strictEqual(FC.enableWfb, false)
+    })
+
+    it('treats 127.0.0.1:14541, 14543 and 5602 as fixed outputs', function () {
+      const FC = new FCManagerClass(fakeSettings())
+      assert.strictEqual(FC.isFixedOutput('127.0.0.1', 14541), true)
+      assert.strictEqual(FC.isFixedOutput('127.0.0.1', 14543), true)
+      assert.strictEqual(FC.isFixedOutput('127.0.0.1', 5602), true)
+      assert.strictEqual(FC.isFixedOutput('127.0.0.1', 14544), false)
+    })
+
     it('does not add or remove the fixed 14540 and 14542 outputs', function () {
       const FC = new FCManagerClass(fakeSettings())
       FC.addUDPOutput('127.0.0.1', 14540, 'a')
@@ -601,7 +625,7 @@ describe('Flight Controller Functions', function () {
         let result = null
         FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, 'UDP', port, (err, ok) => { result = { err, ok } })
         assert.ok(result.err instanceof Error, 'port ' + port)
-        assert.match(result.err.message, /14540-14542/)
+        assert.match(result.err.message, /14540-14543/)
         assert.strictEqual(result.ok, false)
         assert.strictEqual(FC.activeDevice, null)
       }
@@ -613,7 +637,7 @@ describe('Flight Controller Functions', function () {
         let result = null
         FC.startStopTelemetry(null, 57600, 2, false, false, true, port, false, false, 'UDP', 9000, (err, ok) => { result = { err, ok } })
         assert.ok(result.err instanceof Error, 'port ' + port)
-        assert.match(result.err.message, /UDP server ports 14540-14542/)
+        assert.match(result.err.message, /UDP server ports 14540-14543/)
         assert.strictEqual(result.ok, false)
         assert.strictEqual(FC.activeDevice, null)
         assert.strictEqual(FC.UDPBPort, 14550)
@@ -627,7 +651,7 @@ describe('Flight Controller Functions', function () {
       }))
       FC.validMavlinkRouter = () => { FC.mavlinkRouterPath = '/bin/true'; return true }
       FC.startLink((err, ok) => {
-        assert.match(err, /14540-14542/)
+        assert.match(err, /14540-14543/)
         assert.strictEqual(ok, false)
         done()
       })
@@ -637,10 +661,10 @@ describe('Flight Controller Functions', function () {
       const FC = new FCManagerClass(fakeSettings())
       FC.validMavlinkRouter = () => { FC.mavlinkRouterPath = '/bin/true'; return true }
       FC.m = { close: () => {}, eventEmitter: new (require('events').EventEmitter)() }
-      FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, 'UDP', 14543, (err, ok) => {
+      FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, 'UDP', 14544, (err, ok) => {
         assert.equal(err, null)
         assert.strictEqual(ok, true)
-        FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, 'UDP', 14543, (err, ok) => {
+        FC.startStopTelemetry(null, 57600, 2, false, false, true, 14550, false, false, 'UDP', 14544, (err, ok) => {
           assert.equal(err, null)
           assert.strictEqual(ok, false)
           done()

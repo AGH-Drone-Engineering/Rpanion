@@ -490,7 +490,7 @@ def buildProducerConfig(args):
                         encoder_name=encoder, encoder_kind=encoder_kind(encoder), input_format=input_format,
                         width=args.stream_width, height=args.stream_height, fps=args.stream_fps,
                         rotation=args.rotation, sink=sink,
-                        fallback=software and encoder_kind(auto) == "hardware")
+                        fallback=software and encoder_kind(auto) == "hardware", wfb=args.wfb)
 
     vision = None
     if args.vision:
@@ -567,6 +567,7 @@ def buildArgParser():
                         default=0, type=int, choices=[0, 90, 180, 270])
     parser.add_argument("--transport", help="Transport protocol selection",
                         default="RTSP", type=str, choices=['off', 'RTSP', 'RTP'])
+    parser.add_argument("--wfb", help="wfb-ng payloader settings for RTP", default=False, action='store_true')
     parser.add_argument(
         "--udp", help="If using RTP, the destinatinon IP:port", default="127.0.0.1:5600", type=str)
     parser.add_argument(

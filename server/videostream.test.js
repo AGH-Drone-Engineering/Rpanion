@@ -111,7 +111,7 @@ describe('Video Functions', function () {
 
     // Transport Options
     const options = vManager.getTransportOptions()
-    assert.equal(options.length, 2)
+    assert.equal(options.length, 3)
   })
 
   it('#pathHelpers()', function () {
@@ -828,6 +828,123 @@ describe('Video Functions', function () {
           done()
         })
       })
+    })
+  })
+
+  describe('wfb transport', function () {
+    const WFB = {
+      device: '/dev/video0', width: 1280, height: 720, format: 'image/jpeg', bitrate: 1100, fps: 30, rotation: 0,
+      transport: 'wfb', useUDPIP: '10.0.0.5', useUDPPort: 5600, compression: 'H264'
+    }
+    function manager (saved = WFB) {
+      settings.clear()
+      settings.setValue('camera.videoSettings', saved)
+      const vManager = new VideoStream(settings)
+      vManager.videoSettings = VideoStream.normalizeVideoSettings(saved)
+      return vManager
+    }
+
+    it('keeps the wfb transport', function () {
+      assert.equal(VideoStream.transportOf({ transport: 'wfb' }), 'wfb')
+      assert.equal(VideoStream.transportFromBody({ transport: 'wfb' }), 'wfb')
+    })
+
+    it('lists wfb-ng as a transport option', function () {
+      const vManager = manager()
+      assert.ok(vManager.getTransportOptions().some(o => o.value === 'wfb' && o.label === 'wfb-ng'))
+      assert.deepEqual(vManager.getTransportSelect('wfb'), { value: 'wfb', label: 'wfb-ng' })
+    })
+
+    it('pushes RTP to the wfb-ng video port with the wfb payloader', function () {
+      const args = manager().buildStreamingArgs('/dev/video0', 'image/jpeg')
+      assert.ok(args.includes('--transport=RTP'))
+      assert.ok(args.includes('--udp=127.0.0.1:5602'))
+      assert.ok(args.includes('--wfb'))
+      assert.equal(args.filter(a => a.startsWith('--udp=')).length, 1)
+      const rtp = manager({ ...WFB, transport: 'RTP' }).buildStreamingArgs('/dev/video0', 'image/jpeg')
+      assert.ok(!rtp.includes('--wfb'))
+    })
+
+    it('does not start while wfb-ng is disabled', function (done) {
+      const vManager = manager()
+      let spawned = 0
+      vManager.spawnProcess = () => { spawned++ }
+      assert.equal(vManager.wfbEnabled, false)
+      vManager.startCamera((err) => {
+        assert.equal(err, 'wfb-ng disabled')
+        assert.equal(spawned, 0)
+        done()
+      })
+    })
+
+    it('advertises no stream information', function () {
+      const vManager = manager()
+      const received = []
+      vManager.eventEmitter.on('videostreaminfo', (msg) => received.push(msg))
+      vManager.sendVideoStreamInformation(1, 1, 1)
+      assert.equal(received.length, 0)
+    })
+
+    it('starts the saved active camera when wfb-ng is enabled', function () {
+      const vManager = manager()
+      settings.setValue('camera.active', true)
+      let starts = 0
+      vManager.startCamera = () => { starts++ }
+      vManager.setWfbEnabled(true)
+      assert.equal(vManager.wfbEnabled, true)
+      assert.equal(starts, 1)
+    })
+
+    it('start:false only sets the flag', function () {
+      const vManager = manager()
+      settings.setValue('camera.active', true)
+      const calls = []
+      vManager.startCamera = () => calls.push('start')
+      vManager.stopCamera = () => calls.push('stop')
+      vManager.setWfbEnabled(true, { start: false })
+      assert.equal(vManager.wfbEnabled, true)
+      vManager.setWfbEnabled(false, { start: false })
+      assert.equal(vManager.wfbEnabled, false)
+      assert.deepStrictEqual(calls, [])
+    })
+
+    it('does not start when the camera is not saved active, the transport is not wfb or a process runs', function () {
+      let vManager = manager()
+      let starts = 0
+      vManager.startCamera = () => { starts++ }
+      settings.setValue('camera.active', false)
+      vManager.setWfbEnabled(true)
+      vManager = manager({ ...WFB, transport: 'RTSP' })
+      settings.setValue('camera.active', true)
+      vManager.startCamera = () => { starts++ }
+      vManager.setWfbEnabled(true)
+      vManager = manager()
+      settings.setValue('camera.active', true)
+      vManager.startCamera = () => { starts++ }
+      vManager.deviceStream = { killed: false, closed: false }
+      vManager.setWfbEnabled(true)
+      assert.equal(starts, 0)
+    })
+
+    it('stops the camera without changing the saved state when wfb-ng is disabled', function () {
+      const vManager = manager()
+      vManager.setWfbEnabled(true)
+      settings.setValue('camera.active', true)
+      const calls = []
+      vManager.stopCamera = (...a) => { calls.push(a) }
+      vManager.setWfbEnabled(false)
+      assert.equal(vManager.wfbEnabled, false)
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0][0], false)
+      assert.equal(settings.value('camera.active'), true)
+    })
+
+    it('leaves a non-wfb camera running when wfb-ng is disabled', function () {
+      const vManager = manager({ ...WFB, transport: 'RTP' })
+      let stops = 0
+      vManager.stopCamera = () => { stops++ }
+      vManager.setWfbEnabled(false)
+      assert.equal(stops, 0)
     })
   })
 

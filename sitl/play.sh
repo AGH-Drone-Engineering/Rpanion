@@ -48,7 +48,7 @@ else
     # px4 links etc in the working dir to the -d copy
     rm -rf $RUN/px4 $RUN/px4-etc && mkdir -p $RUN/px4
     cp -r $B/etc $RUN/px4-etc
-    # Stock ports collide with Rpanion's router (GCS 14550) and MAVROS (14543).
+    # Stock ports collide with Rpanion's router (GCS 14550) and MAVROS (14544).
     # GCS link: local 18673, remote 14653 (gcs_tcp.py). Script link: remote 14650.
     M=$RUN/px4-etc/init.d-posix/px4-rc.mavlink
     sed -i -e 's/^udp_gcs_port_local=.*/udp_gcs_port_local=18673/' \

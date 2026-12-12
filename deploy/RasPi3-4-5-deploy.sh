@@ -30,6 +30,9 @@ fi
 
 ./install_common_libraries.sh
 
+## wfb-ng driver and package
+sudo ./install_wfb.sh || echo "install_wfb.sh failed; wfb-ng unavailable" >&2
+
 # Also need gstreamer1.0-libcamera, as the libcamerasrc gst element has moved in bookworm
 source /etc/os-release
 if [[ "$ID" == "debian" || "$ID" == "raspbian" ]] && [ "$VERSION_CODENAME" == "bookworm" ]; then

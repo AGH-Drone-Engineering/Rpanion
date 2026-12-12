@@ -108,9 +108,12 @@ if [ "$(id -u)" -ne 0 ]; then
     says "update: versions printed" "Rpanion-server 9.9.9 abc1234 -> 9.9.9 abc1234"
 
     : > "$UL"
-    PATH="$UB:$PATH" bash "$UR/deploy/update.sh" --no-upgrade --venv --no-check > "$TMP/out" 2>&1
+    PATH="$UB:$PATH" bash "$UR/deploy/update.sh" --venv --no-check > "$TMP/out" 2>&1
     check "update: options: exit 0" "$?" 0
-    check "update: options: steps in order" "$(calls)" "git diff --quiet HEAD --|git rev-parse --short HEAD|sudo apt-get update|git pull --ff-only|npm ci|npm run build|setup-venv.sh |install_from_source.sh |curl -sf -o /dev/null http://127.0.0.1/|git rev-parse --short HEAD|"
+    check "update: options: steps in order" "$(calls)" "git diff --quiet HEAD --|git rev-parse --short HEAD|sudo apt-get update|sudo apt-get full-upgrade -y|git pull --ff-only|npm ci|npm run build|setup-venv.sh |install_from_source.sh |curl -sf -o /dev/null http://127.0.0.1/|git rev-parse --short HEAD|"
+
+    : > "$UL"
+    PATH="$UB:$PATH" bash "$UR/deploy/update.sh" --no-upgrade > "$TMP/out" 2>&1; check "update: --no-upgrade rejected" "$?" 2
 
     : > "$UL"
     GIT_DIRTY=1 PATH="$UB:$PATH" bash "$UR/deploy/update.sh" > "$TMP/out" 2>&1; check "update: dirty checkout: exit 1" "$?" 1

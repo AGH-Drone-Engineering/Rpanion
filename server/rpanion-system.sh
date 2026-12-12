@@ -6,8 +6,14 @@
 #   rpanion-system sshpassword      password on stdin, one line
 #   rpanion-system factoryreset     image defaults: SSH password, VPN, logs, Wi-Fi watchdog; network
 #                                   profiles and device name 3 s later, after the HTTP response
+#   rpanion-system wfb apply <channel> <bandwidth> <region> <mcs> <stbc> <ldpc> <short_gi> <link_domain> <tunnel_ifaddr> <txpower>
+#                                   render /etc/wifibroadcast.cfg from validated values
+#   rpanion-system wfb install <same 10 values>   bundle: 64-byte drone key on stdin as /etc/drone.key,
+#                                   /etc/wifibroadcast.cfg and enable; the previous files are restored on failure
+#   rpanion-system wfb enable|disable|restart|stop   wifibroadcast services; stop keeps the boot setting
 # RPANION_* variables exist for tests only; sudo env_reset removes them.
 set -eu
+export LC_ALL=C
 
 SSH_USER=pi
 AP_CON=WiFiAP
@@ -20,6 +26,8 @@ ETH_ALIAS_FILE=${RPANION_ETH_ALIAS_FILE:-/etc/default/rpanion-eth-alias}
 WIFI_CONFIG=${RPANION_WIFI_CONFIG:-/etc/default/rpanion-wifi}
 WIFI_STATE_DIR=${RPANION_WIFI_STATE_DIR:-/run/rpanion-wifi}
 SSH_HOME=${RPANION_SSH_HOME:-/home/pi}
+WFB_CFG=${RPANION_WFB_CFG:-/etc/wifibroadcast.cfg}
+WFB_KEY=${RPANION_WFB_KEY:-/etc/drone.key}
 
 # Image defaults, as deploy/clean_image.sh, wifi_access_point.sh and configure_ethernet.sh
 DEFAULT_NAME=rpanion
@@ -146,11 +154,153 @@ reset_logs() {
     fi
 }
 
+uint_in() {
+    [[ "$1" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$1))" -ge "$2" ] && [ "$((10#$1))" -le "$3" ]
+}
+
+valid_ifaddr() {
+    local re='^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]{1,2})$' i
+    [[ "$1" =~ $re ]] || return 1
+    for i in 1 2 3 4; do
+        [ "$((10#${BASH_REMATCH[i]}))" -le 255 ] || return 1
+    done
+    [ "$((10#${BASH_REMATCH[5]}))" -ge 8 ] && [ "$((10#${BASH_REMATCH[5]}))" -le 30 ]
+}
+
+# Arguments: channel bandwidth region mcs stbc ldpc short_gi link_domain tunnel_ifaddr txpower
+wfb_check() {
+    local channel=$1 bandwidth=$2 region=$3 mcs=$4 stbc=$5 ldpc=$6 short_gi=$7 domain=$8 ifaddr=$9 txpower=${10}
+    if ! { uint_in "$channel" 1 7125 &&
+           { [ "$bandwidth" = 10 ] || [ "$bandwidth" = 20 ]; } &&
+           [[ "$region" =~ ^[A-Z0-9]{2}$ ]] &&
+           uint_in "$mcs" 0 7 && uint_in "$stbc" 0 3 && uint_in "$ldpc" 0 1 &&
+           { [ "$short_gi" = True ] || [ "$short_gi" = False ]; } &&
+           [[ "$domain" =~ ^[A-Za-z0-9_-]{1,32}$ ]] &&
+           valid_ifaddr "$ifaddr" &&
+           uint_in "$txpower" 0 3150; }; then
+        echo "Invalid wfb setting" >&2
+        exit 2
+    fi
+}
+
+# Validated values to a new file next to $WFB_CFG; prints its path
+wfb_render() {
+    local channel=$1 bandwidth=$2 region=$3 mcs=$4 stbc=$5 ldpc=$6 short_gi=$7 domain=$8 ifaddr=$9 txpower=${10} tmp
+    tmp=$(mktemp "$WFB_CFG.XXXXXX")
+    cat > "$tmp" <<WFBCFG
+[common]
+wifi_channel = $((10#$channel))
+wifi_region = '$region'
+wifi_txpower = $((10#$txpower))
+
+[base]
+bandwidth = $bandwidth
+mcs_index = $((10#$mcs))
+stbc = $((10#$stbc))
+ldpc = $((10#$ldpc))
+short_gi = $short_gi
+
+[mavlink]
+inject_rssi = True
+mavlink_sys_id = 3
+fec_k = 1
+fec_n = 2
+fec_timeout = 30
+
+[tunnel]
+fec_k = 1
+fec_n = 2
+fec_timeout = 20
+
+[video]
+fec_k = 8
+fec_n = 12
+
+[drone]
+link_domain = "$domain"
+
+[drone_video]
+peer = 'listen://127.0.0.1:5602'
+
+[drone_mavlink]
+peer = 'listen://127.0.0.1:14543'
+
+[drone_tunnel]
+ifaddr = '$ifaddr'
+WFBCFG
+    chmod 0644 "$tmp"
+    echo "$tmp"
+}
+
+wfb_apply() {
+    local tmp
+    wfb_check "$@"
+    tmp=$(wfb_render "$@")
+    mv -f "$tmp" "$WFB_CFG"
+}
+
+wfb_install() {
+    local key cfg f was_enabled=0
+    wfb_check "$@"
+    key=$(mktemp "$WFB_KEY.XXXXXX")
+    head -c 65 > "$key" || true
+    if [ "$(stat -c %s "$key")" != 64 ]; then
+        rm -f "$key"
+        echo "Invalid key" >&2
+        exit 2
+    fi
+    chmod 0600 "$key"
+    cfg=$(wfb_render "$@")
+    ! systemctl is-enabled --quiet wifibroadcast@drone || was_enabled=1
+    # A missing .prev after this loop means the file did not exist before
+    for f in "$WFB_CFG" "$WFB_KEY"; do
+        rm -f "$f.prev"
+        [ ! -e "$f" ] || cp -p "$f" "$f.prev"
+    done
+    mv -f "$key" "$WFB_KEY"
+    mv -f "$cfg" "$WFB_CFG"
+    if ! { systemctl enable wifibroadcast.service && systemctl enable wifibroadcast@drone; }; then
+        for f in "$WFB_CFG" "$WFB_KEY"; do
+            if [ -e "$f.prev" ]; then mv -f "$f.prev" "$f"; else rm -f "$f"; fi
+        done
+        [ "$was_enabled" -eq 1 ] || systemctl disable wifibroadcast@drone wifibroadcast.service || true
+        echo "wfb-ng enable failed, previous bundle kept" >&2
+        exit 1
+    fi
+    rm -f "$WFB_CFG.prev" "$WFB_KEY.prev"
+    systemctl restart wifibroadcast@drone || true
+}
+
+wfb_enable() {
+    systemctl enable wifibroadcast.service
+    systemctl enable wifibroadcast@drone
+    systemctl restart wifibroadcast@drone || true
+}
+
+wfb_disable() {
+    systemctl disable --now wifibroadcast@drone
+    systemctl disable wifibroadcast.service
+}
+
+wfb_restart() {
+    systemctl restart wifibroadcast@drone || true
+}
+
+wfb_stop() {
+    systemctl stop wifibroadcast@drone
+}
+
+wfb_reset() {
+    wfb_disable >/dev/null 2>&1 || true
+    rm -f "$WFB_CFG" "$WFB_KEY" "$WFB_CFG.prev" "$WFB_KEY.prev"
+}
+
 factory_reset() {
     printf '%s:%s\n' "$SSH_USER" "$DEFAULT_SSH_PASSWORD" | chpasswd
     rm -f "$SSH_HOME/.ssh/authorized_keys"
     reset_vpn
     reset_logs
+    wfb_reset
     replace_contents "$ETH_ALIAS_FILE" $'ETH_ALIASES=""\n'
     replace_contents "$WIFI_CONFIG" $'AP_AUTO_RECONNECT=true\n'
     rm -f "$WIFI_STATE_DIR/manual-hold"
@@ -222,6 +372,23 @@ case "${1:-}" in
         fi
         printf '%s:%s\n' "$SSH_USER" "$password" | chpasswd
         ;;
+    wfb)
+        case "${2:-}" in
+            apply)
+                [ "$#" -eq 12 ] || { echo "Invalid wfb setting" >&2; exit 2; }
+                wfb_apply "${@:3}"
+                ;;
+            install)
+                [ "$#" -eq 12 ] || { echo "Invalid wfb setting" >&2; exit 2; }
+                wfb_install "${@:3}"
+                ;;
+            enable) wfb_enable ;;
+            disable) wfb_disable ;;
+            restart) wfb_restart ;;
+            stop) wfb_stop ;;
+            *) echo "Usage: $0 wfb apply|install <10 values> | enable | disable | restart | stop" >&2; exit 64 ;;
+        esac
+        ;;
     factoryreset)
         factory_reset
         ;;
@@ -229,7 +396,7 @@ case "${1:-}" in
         factory_reset_network
         ;;
     *)
-        echo "Usage: $0 hostname <name> [--ap] | sshpassword | factoryreset" >&2
+        echo "Usage: $0 hostname <name> [--ap] | sshpassword | factoryreset | wfb ..." >&2
         exit 64
         ;;
 esac

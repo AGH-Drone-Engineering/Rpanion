@@ -6,7 +6,7 @@ and an example of reading camera frames from Rpanion's shared memory.
 ## Setup
 
 1. In Rpanion:
-   - Flight Controller page: add UDP output `127.0.0.1:14543`.
+   - Flight Controller page: add UDP output `127.0.0.1:14544`.
    - Camera page: enable Onboard Vision Output.
 2. Run:
    ```sh
