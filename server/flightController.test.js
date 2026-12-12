@@ -526,6 +526,8 @@ describe('Flight Controller Functions', function () {
         autopilotFromID: () => '',
         vehicleFromID: () => '',
         conStatusStr: () => 'Connected',
+        flightModeName: () => '',
+        battery: null,
         statusText: '',
         fcVersion: ''
       }

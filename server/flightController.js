@@ -313,6 +313,8 @@ class FCDetails {
         statusText: this.m.statusText,
         byteRate: this.m.statusBytesPerSec.avgBytesSec,
         fcVersion: this.m.fcVersion,
+        flightMode: this.m.flightModeName(),
+        battery: this.m.battery,
         vehiclePosition: this.vehiclePosition
 
       }
@@ -327,6 +329,8 @@ class FCDetails {
         statusText: '',
         byteRate: 0,
         fcVersion: '',
+        flightMode: '',
+        battery: null,
         vehiclePosition: { lat: 0, lon: 0, alt: 0, relAlt: 0, hdg: 0 }
       }
     }

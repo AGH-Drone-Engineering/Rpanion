@@ -103,6 +103,16 @@ describe('Overview telemetry button', () => {
     expect(headerButton(div, 'Flight Controller').className).toContain('btn-outline-secondary')
   })
 
+  test('flight controller tile shows flight mode and battery', async () => {
+    stubFetch({})
+    const { div } = await renderPage()
+    await emit('FCStatus', { conStatus: 'Connected', telemetryActive: true, vehType: 'Copter', FW: 'ArduPilot', flightMode: 'LOITER', battery: { voltage: 12.42, current: 3.21, remaining: 76 } })
+    expect(div.textContent).toContain('Flight modeLOITER')
+    expect(div.textContent).not.toContain('Vehicle')
+    expect(div.textContent).not.toContain('Firmware')
+    expect(div.textContent).toContain('Battery12.4 V · 3.2 A · 76%')
+  })
+
   test('keeps the new state over a stale status message until the status confirms it', async () => {
     stubFetch({ '/api/FCModify': { status: 200, body: { telemetryStatus: true, error: null } } })
     const { div } = await renderPage()

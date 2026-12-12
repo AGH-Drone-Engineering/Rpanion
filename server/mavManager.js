@@ -14,6 +14,26 @@ const REGISTRY = {
 
 const STATUS_TEXT_LINES = 50
 
+// ArduPilot custom_mode names by MAV_TYPE
+const ARDU_MODES = [
+  [[1, 16, 19, 20, 21, 22, 23, 24, 25], ardupilotmega.PlaneMode],
+  [[2, 3, 4, 13, 14, 15, 29], ardupilotmega.CopterMode],
+  [[10, 11], ardupilotmega.RoverMode],
+  [[12], ardupilotmega.SubMode],
+  [[5], ardupilotmega.TrackerMode]
+]
+
+// PX4 custom_mode: main_mode << 16 | sub_mode << 24
+const PX4_MAIN = { 1: 'MANUAL', 2: 'ALTCTL', 3: 'POSCTL', 4: 'AUTO', 5: 'ACRO', 6: 'OFFBOARD', 7: 'STABILIZED', 8: 'RATTITUDE' }
+const PX4_AUTO = { 1: 'READY', 2: 'TAKEOFF', 3: 'LOITER', 4: 'MISSION', 5: 'RTL', 6: 'LAND', 8: 'FOLLOW_TARGET', 9: 'PRECLAND', 10: 'VTOL_TAKEOFF' }
+
+function px4ModeName (customMode) {
+  const main = (customMode >> 16) & 0xff
+  const sub = (customMode >> 24) & 0xff
+  if (main === 4 && PX4_AUTO[sub]) return PX4_AUTO[sub]
+  return PX4_MAIN[main] || 'Mode ' + customMode
+}
+
 class mavManager {
   constructor (version, inudpIP, inudpPort) {
     this.mav = null
@@ -36,6 +56,9 @@ class mavManager {
     this.heartbeatTimes = new Map()
     this.statusTextLines = []
     this.statusArmed = 0
+    this.statusCustomMode = null
+    // SYS_STATUS: { voltage V, current A, remaining % }, null fields when not reported
+    this.battery = null
     this.seq = 0
     this.rtcmDropped = 0
     this.rtcmDropWarnTime = 0
@@ -114,6 +137,7 @@ class mavManager {
         // System status
         this.statusFWName = data.autopilot
         this.statusVehType = data.type
+        this.statusCustomMode = data.customMode
 
         // arming status
         if ((data.baseMode & 128) !== 0 && this.statusArmed === 0) {
@@ -124,6 +148,12 @@ class mavManager {
           console.log('Vehicle DISARMED')
           this.statusArmed = 0
           this.eventEmitter.emit('disarmed')
+        }
+      } else if (packet.header.msgid === common.SysStatus.MSG_ID) {
+        this.battery = {
+          voltage: data.voltageBattery === 0xffff ? null : data.voltageBattery / 1000,
+          current: data.currentBattery < 0 ? null : data.currentBattery / 100,
+          remaining: data.batteryRemaining < 0 ? null : data.batteryRemaining
         }
       } else if (packet.header.msgid === common.StatusText.MSG_ID) {
         // Remove whitespace
@@ -434,6 +464,15 @@ class mavManager {
       this.sendData(msg)
     }
     return true
+  }
+
+  flightModeName () {
+    const m = this.statusCustomMode
+    if (m === null) return ''
+    if (this.statusFWName === 12) return px4ModeName(m)
+    if (this.statusFWName !== 3) return ''
+    const entry = ARDU_MODES.find(([types]) => types.includes(this.statusVehType))
+    return (entry && entry[1][m]) || 'Mode ' + m
   }
 
   autopilotFromID () {

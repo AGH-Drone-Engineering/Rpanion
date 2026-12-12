@@ -66,6 +66,8 @@ Updated every second.
 |---|---|
 | Status | `Connected`, `Connection lost for N seconds` after 5 s without a packet, `Not connected` |
 | Vehicle, Firmware | from the FC heartbeat and `AUTOPILOT_VERSION`, for example `Quadcopter`, `APM 4.6.2-official` |
+| Flight mode | from the heartbeat `custom_mode`: ArduPilot mode names per vehicle type (`LOITER`, `AUTO`, `HOLD`), PX4 main mode or AUTO sub mode (`POSCTL`, `MISSION`); `Mode N` for an unknown number |
+| Battery | from `SYS_STATUS`: voltage, current and remaining charge, for example `12.4 V · 3.2 A · 76%`; values the FC does not report are omitted |
 | Packets, Data rate | packets and bytes/s received from the FC |
 | Drone-facade | `Connected (1/192)` while a script's facade heartbeat arrived within the last 3.5 s |
 | Position, Altitude, Heading | from `GLOBAL_POSITION_INT`; `No fix` at 0,0 |
