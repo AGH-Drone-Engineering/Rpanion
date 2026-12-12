@@ -85,6 +85,15 @@ class ErrorReasonTest(FcCase):
         self.assertEqual(cm.exception.reason, FcReason.REJECTED)
         self.assertEqual(cm.exception.detail, "PreArm: GPS not healthy")
 
+    def test_px4_refusal_without_statustext_names_the_gcs(self):
+        self.start(autopilot=mavlink.MAV_AUTOPILOT_PX4)
+        self.ap.results[mavlink.MAV_CMD_COMPONENT_ARM_DISARM] = [mavlink.MAV_RESULT_TEMPORARILY_REJECTED]
+        with self.assertRaises(FcError) as cm:
+            self.fc.disarm()
+        self.assertEqual(cm.exception.reason, FcReason.REJECTED)
+        self.assertIsNone(cm.exception.detail)
+        self.assertIn("commander check", str(cm.exception))
+
     def test_rejected_carries_a_statustext_sent_after_the_ack(self):
         # ArduPilot queues STATUSTEXT and sends it after the COMMAND_ACK
         self.start()
