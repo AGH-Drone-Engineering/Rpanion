@@ -170,6 +170,28 @@ describe('MAVLink Functions', function () {
     }
   })
 
+  it('#receiveStatusText() keeps the last 50 lines', function () {
+    const m = new mavManager(2, '127.0.0.1', 15450)
+    try {
+      m.inStream.write(Buffer.from([0xfd, 0x09, 0x00, 0x00, 0x07, 0x2a, 0x96, 0x00, 0x00, 0x00, 0x44, 0x00, 0x00, 0x00, 0x05, 0x03, 0x2d, 0x0d, 0x02, 0x7e, 0xfd]))
+      const protocol = new MavLinkProtocolV2(42, 150)
+      for (let i = 0; i < 60; i++) {
+        const msg = new common.StatusText()
+        msg.severity = 6
+        msg.text = 'line ' + i
+        msg.id = 0
+        msg.chunkSeq = 0
+        m.inStream.write(protocol.serialize(msg, i + 1))
+      }
+      const lines = m.statusText.trimEnd().split('\n')
+      assert.equal(lines.length, 50)
+      assert.match(lines[0], / line 10$/)
+      assert.match(lines[49], / line 59$/)
+    } finally {
+      m.close()
+    }
+  })
+
   it('#sendRTCMMessage() fragments up to 720 bytes and drops larger blocks', function () {
     const clock = sinon.useFakeTimers({ now: 100000, toFake: ['Date'] })
     const log = sinon.stub(console, 'log')
