@@ -2,13 +2,20 @@
 PLND_ENABLED 1
 PLND_TYPE 1
 RTL_ALT_FINAL 0
-# Telemetry rates on SERIAL0, the script link
+RTL_ALT_FINAL_M 0
+# Telemetry rates on SERIAL0, the script link: SR0_* up to 4.6, MAV1_* from 4.7; each version skips the other
 SR0_POSITION 10
 SR0_EXTRA1 10
 SR0_EXT_STAT 5
 SR0_EXTRA3 10
-# Simulated downward rangefinder
+MAV1_POSITION 10
+MAV1_EXTRA1 10
+MAV1_EXT_STAT 5
+MAV1_EXTRA3 10
+# Simulated downward rangefinder: _CM names up to 4.6, metres from 4.7
 RNGFND1_TYPE 100
 RNGFND1_ORIENT 25
 RNGFND1_MAX_CM 3000
 RNGFND1_MIN_CM 20
+RNGFND1_MAX 30
+RNGFND1_MIN 0.2

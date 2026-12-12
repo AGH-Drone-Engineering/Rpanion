@@ -309,16 +309,15 @@ class Link:
                     raise FcError("{0}: no COMMAND_ACK after IN_PROGRESS".format(name), FcReason.TIMEOUT)
         raise FcError("{0}: no COMMAND_ACK after {1} attempts".format(name, RETRIES + 1), FcReason.TIMEOUT)
 
-    def read_param(self, name: str, missing_ok: bool = False, attempts: Optional[int] = None) -> Optional[float]:
+    def read_param(self, name: str, missing_ok: bool = False) -> Optional[float]:
         """PARAM_VALUE for `name`; FcError(TIMEOUT) when unanswered. With `missing_ok`, None when the
         autopilot answers PARAM_ERROR DOES_NOT_EXIST (PX4 from 1.18)."""
         ts, tc = self.target()
         # PX4 sends integer parameters as the float with the same bit pattern
         bytewise = self.backend.name == "PX4"
-        attempts = RETRIES + 1 if attempts is None else attempts
         request = self.mav.param_request_read_encode(ts, tc, name.encode(), -1)
         with self._subscribe(("PARAM_VALUE", "PARAM_ERROR")) as q:
-            for _ in range(attempts):
+            for _ in range(RETRIES + 1):
                 self.send(request)
                 deadline = time.monotonic() + ACK_TIMEOUT
                 while True:
@@ -343,7 +342,7 @@ class Link:
                                                            m.MAV_PARAM_TYPE_UINT32) else "<i"
                         return float(struct.unpack(fmt, struct.pack("<f", value))[0])
                     return value
-        raise FcError("parameter {0}: no PARAM_VALUE after {1} attempts".format(name, attempts), FcReason.TIMEOUT)
+        raise FcError("parameter {0}: no PARAM_VALUE after {1} attempts".format(name, RETRIES + 1), FcReason.TIMEOUT)
 
     def request_message(self, msg_id: int) -> None:
         """MAV_CMD_REQUEST_MESSAGE; the message arrives through on_message."""

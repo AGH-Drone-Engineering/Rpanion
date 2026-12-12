@@ -69,7 +69,8 @@ class FakeAutopilot:
         else:
             for name, value in (("PLND_ENABLED", 1), ("PLND_TYPE", 1), ("RTL_ALT_FINAL", 0)):
                 self.params[name] = (value, mavlink.MAV_PARAM_TYPE_INT8)
-        self.version = None  # (major, minor, patch) sent in answer to REQUEST_MESSAGE 148
+        # (major, minor, patch) sent in answer to REQUEST_MESSAGE 148; None: no answer
+        self.version = (1, 18, 0) if autopilot == mavlink.MAV_AUTOPILOT_PX4 else (4, 6, 3)
         self.home_delay = 0.0  # seconds between the ACK and HOME_POSITION
         self.home = None  # (x, y, z) sent in answer to REQUEST_MESSAGE 242
         self.setpoint_times = []  # monotonic receive time of each SET_POSITION_TARGET_LOCAL_NED
@@ -86,8 +87,9 @@ class FakeAutopilot:
 
         self.lock = threading.Lock()
         self.received = []
-        # SET_MESSAGE_INTERVAL from the facade, kept out of `received`
+        # SET_MESSAGE_INTERVAL and REQUEST_MESSAGE AUTOPILOT_VERSION from the facade, kept out of `received`
         self.interval_requests = []
+        self.version_requests = []
         self.raw = []
         self.peer = None
         self.mav = mavlink.MAVLink(None, sysid, 1)
@@ -226,6 +228,9 @@ class FakeAutopilot:
                 for m in msgs:
                     if m.get_type() == "COMMAND_LONG" and m.command == mavlink.MAV_CMD_SET_MESSAGE_INTERVAL:
                         self.interval_requests.append(m)
+                    elif (m.get_type() == "COMMAND_LONG" and m.command == mavlink.MAV_CMD_REQUEST_MESSAGE
+                          and m.param1 == 148):
+                        self.version_requests.append(m)
                     else:
                         self.received.append(m)
             for m in msgs:

@@ -172,8 +172,10 @@ The facade reads these parameters and never sets them. The check runs at the fir
 
 | | ArduPilot | PX4 |
 |---|---|---|
-| Flight | `RTL_ALT_FINAL = 0` | `COM_OBL_RC_ACT` 3, 4 or 5, `RTL_LAND_DELAY ≥ 0`, `COM_DISARM_LAND > 0`, `NAV_ACC_RAD ≤ 2` |
-| Precision landing | `PLND_ENABLED = 1`, `PLND_TYPE = 1` | `RTL_PLD_MD = 0`, `PLD_SRCH_TOUT = 0`, `VTE_EN = 0` when the parameter exists |
+| Flight | `RTL_ALT_FINAL = 0`, from ArduCopter 4.7 `RTL_ALT_FINAL_M = 0` | `COM_OBL_RC_ACT` 3, 4 or 5, `RTL_LAND_DELAY ≥ 0`, `COM_DISARM_LAND > 0`, `NAV_ACC_RAD ≤ 2` |
+| Precision landing | `PLND_ENABLED = 1`, `PLND_TYPE = 1` | `RTL_PLD_MD = 0`, `PLD_SRCH_TOUT = 0`, from PX4 1.18 `VTE_EN = 0` when the parameter exists |
+
+Before the parameters the facade requests `AUTOPILOT_VERSION`, logs the firmware version on the `rpanion_drone.fc` logger and reads the parameters of that version. Without an answer the call raises `FcError(NOT_CONFIGURED)`. The facade is tested with ArduCopter 4.6 and 4.7 and PX4 1.16 to 1.18; for other versions it logs a warning.
 
 A wrong flight parameter raises `FcError(NOT_CONFIGURED)` with all wrong parameters in the message. A passed check is kept; a failed read repeats the check at the next call.
 
@@ -181,8 +183,8 @@ A wrong or unread precision landing parameter does not stop the call. The facade
 
 - `COM_OBL_RC_ACT` sets what PX4 does when the script dies in OFFBOARD, with no RC connected: 3 Return, 4 Land, 5 Hold. 5 hovers as ArduPilot does. The other values need RC sticks or stop the motors.
 - `RTL_PLD_MD = 0` makes PX4 RTL land vertically until the facade switches to AUTO.PRECLAND. `PLD_SRCH_TOUT = 0` makes AUTO.PRECLAND land on the target when one is sent and vertically when none is.
-- `NAV_ACC_RAD ≤ 2` makes PX4 accept a waypoint within 2 m, as ArduCopter does with the default `WPNAV_RADIUS`. The PX4 default is 10 m.
-- `VTE_EN` exists on PX4 builds with `vision_target_estimator`, for example the PX4 SITL build. With `VTE_EN = 1` that module publishes its own target position and in SITL the drone landed 1.2 to 10.6 m from the target. Default PX4 builds for flight controller boards do not include it; PX4 from 1.18 answers the read with `PARAM_ERROR` and the facade goes on. PX4 before 1.18 does not answer; after one unanswered read the facade requests `AUTOPILOT_VERSION` and goes on when the version is below 1.18.
+- `NAV_ACC_RAD ≤ 2` makes PX4 accept a waypoint within 2 m, as ArduCopter does with the default `WPNAV_RADIUS`. The PX4 default is 10 m; multicopter airframes before 1.18 set 2 m.
+- `VTE_EN` exists on PX4 builds with `vision_target_estimator`, for example the PX4 SITL build. With `VTE_EN = 1` that module publishes its own target position and in SITL the drone landed 1.2 to 10.6 m from the target. Default PX4 builds for flight controller boards do not include it, answer the read with `PARAM_ERROR` and pass the check. PX4 before 1.18 has no `vision_target_estimator`; the facade does not read `VTE_EN` there.
 
 ### Target lost during precision landing
 
