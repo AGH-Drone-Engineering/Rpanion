@@ -12,6 +12,8 @@ const REGISTRY = {
   ...ardupilotmega.REGISTRY
 }
 
+const STATUS_TEXT_LINES = 50
+
 class mavManager {
   constructor (version, inudpIP, inudpPort) {
     this.mav = null
@@ -32,7 +34,7 @@ class mavManager {
     this.timeofLastPacket = 0
     // time of the last heartbeat from each system/component pair, keyed "sysid/compid"
     this.heartbeatTimes = new Map()
-    this.statusText = ''
+    this.statusTextLines = []
     this.statusArmed = 0
     this.seq = 0
     this.rtcmDropped = 0
@@ -127,13 +129,18 @@ class mavManager {
         // Remove whitespace
         const t = new Date()
         const hms = [t.getHours(), t.getMinutes(), t.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':')
-        this.statusText += hms + ' ' + data.text.trim().replace(/[^ -~]+/g, '') + '\n'
+        this.statusTextLines.push(hms + ' ' + data.text.trim().replace(/[^ -~]+/g, '') + '\n')
+        if (this.statusTextLines.length > STATUS_TEXT_LINES) this.statusTextLines.shift()
       } else if (packet.header.msgid === 148) {
         // decode Ardupilot version (AUTOPILOT_VERSION message)
         this.fcVersion = this.decodeFlightSwVersion(data.flightSwVersion)
         console.log(this.fcVersion)
       }
     })
+  }
+
+  get statusText () {
+    return this.statusTextLines.join('')
   }
 
   decodeFlightSwVersion (flightSwVersion) {
