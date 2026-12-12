@@ -12,11 +12,20 @@ MAV_AUTOPILOT_PX4 = 12
 
 _CUSTOM_MODE_ENABLED = 1  # MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
 
-# (name, op, value); op is "==", ">=", ">", "<=" or "in" (value is then a tuple)
-RequiredParam = Tuple[str, str, object]
-# (name, op, value, since): `since` (major, minor) for a parameter that firmware before that version and
-# builds without its module do not have; such an autopilot passes the check
-PreclandParam = Tuple[str, str, object, Optional[Tuple[int, int]]]
+# (major, minor) from AUTOPILOT_VERSION
+Version = Tuple[int, int]
+# (first, before): firmware versions with the parameter, None for no limit
+Versions = Tuple[Optional[Version], Optional[Version]]
+ALL_VERSIONS: Versions = (None, None)
+# (name, op, value, versions); op is "==", ">=", ">", "<=" or "in" (value is then a tuple).
+# A precision landing parameter with a first version is left out of builds without its module; a missing
+# one passes the check.
+Param = Tuple[str, str, object, Versions]
+
+
+def in_versions(versions: Versions, version: Version) -> bool:
+    first, before = versions
+    return (first is None or version >= first) and (before is None or version < before)
 
 
 class Backend:
@@ -28,9 +37,11 @@ class Backend:
     # EXTENDED_SYS_STATE is in no stream group: the facade requests it with SET_MESSAGE_INTERVAL
     requests_landed_interval = False
     # a wrong value or a failed read refuses the first command that needs a configured autopilot
-    required_params: Tuple[RequiredParam, ...] = ()
+    required_params: Tuple[Param, ...] = ()
     # a wrong value or a failed read only turns precision landing off: land() and rtl() land without the target
-    precland_config: Tuple[PreclandParam, ...] = ()
+    precland_config: Tuple[Param, ...] = ()
+    # (first, last) firmware versions tested with the facade; others log a warning
+    tested_versions: Tuple[Version, Version] = ((0, 0), (0, 0))
     # custom_mode and DO_SET_MODE param1..3 of the mode the first landing target of land()/rtl() switches to
     precland_custom_mode: Optional[int] = None
     precland_params: Tuple[float, float, float] = (0, 0, 0)
@@ -97,9 +108,11 @@ class ArduPilotBackend(Backend):
     name = "ArduPilot"
     mission_home_placeholder = True
     requests_landed_interval = True
+    # RTL_ALT_FINAL in cm became RTL_ALT_FINAL_M in m in ArduCopter 4.7
+    required_params = (("RTL_ALT_FINAL", "==", 0, (None, (4, 7))), ("RTL_ALT_FINAL_M", "==", 0, ((4, 7), None)))
     # PLND_TYPE 1: MAVLink LANDING_TARGET
-    required_params = (("RTL_ALT_FINAL", "==", 0),)
-    precland_config = (("PLND_ENABLED", "==", 1, None), ("PLND_TYPE", "==", 1, None))
+    precland_config = (("PLND_ENABLED", "==", 1, ALL_VERSIONS), ("PLND_TYPE", "==", 1, ALL_VERSIONS))
+    tested_versions = ((4, 6), (4, 7))
 
     def decode_mode(self, custom_mode: int) -> FlightMode:
         mode = _ARDU_COMMON.get(custom_mode)
@@ -129,12 +142,14 @@ class PX4Backend(Backend):
     mission_end_loiter = True
     mission_checked_after_upload = True
     # COM_OBL_RC_ACT: 3 Return, 4 Land, 5 Hold; the others need RC sticks or stop the motors.
-    # NAV_ACC_RAD: waypoint acceptance radius, 10 m by default; ArduCopter WPNAV_RADIUS is 2 m
-    required_params = (("COM_OBL_RC_ACT", "in", (3, 4, 5)), ("RTL_LAND_DELAY", ">=", 0),
-                       ("COM_DISARM_LAND", ">", 0), ("NAV_ACC_RAD", "<=", 2))
+    # NAV_ACC_RAD: waypoint acceptance radius, 10 m by default, 2 m on multicopters before 1.18;
+    # ArduCopter WPNAV_RADIUS is 2 m
+    required_params = (("COM_OBL_RC_ACT", "in", (3, 4, 5), ALL_VERSIONS), ("RTL_LAND_DELAY", ">=", 0, ALL_VERSIONS),
+                       ("COM_DISARM_LAND", ">", 0, ALL_VERSIONS), ("NAV_ACC_RAD", "<=", 2, ALL_VERSIONS))
     # VTE_EN=1: the vision target estimator publishes its own landing_target_pose; in PX4 from 1.18
-    precland_config = (("RTL_PLD_MD", "==", 0, None), ("PLD_SRCH_TOUT", "==", 0, None),
-                       ("VTE_EN", "==", 0, (1, 18)))
+    precland_config = (("RTL_PLD_MD", "==", 0, ALL_VERSIONS), ("PLD_SRCH_TOUT", "==", 0, ALL_VERSIONS),
+                       ("VTE_EN", "==", 0, ((1, 18), None)))
+    tested_versions = ((1, 16), (1, 18))
     # AUTO.PRECLAND decodes as LAND; precland takes a target only if one arrives as the mode starts
     precland_custom_mode = 4 << 16 | 9 << 24
     precland_params = (_CUSTOM_MODE_ENABLED, 4, 9)

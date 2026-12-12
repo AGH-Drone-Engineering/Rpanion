@@ -111,15 +111,60 @@ class ConfigTest(FcCase):
         self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
         self.assertEqual(self.fc._precland_off, "PLND_TYPE not read")
 
-    def test_px4_before_1_18_does_not_answer_for_vte(self):
+    def test_px4_before_1_18_skips_vte(self):
         self.begin(PX4)
         self.ap.version = (1, 17, 0)
         self.ap.param_errors = False
         self.trigger()
         self.assertIsNone(self.fc._precland_off)
-        self.assertEqual(self.reads().count("VTE_EN"), 1)
-        self.assertIn(148, [int(m.param1) for m in self.ap.messages("COMMAND_LONG")
-                            if m.command == mavlink.MAV_CMD_REQUEST_MESSAGE])
+        self.assertNotIn("VTE_EN", self.reads())
+
+    def test_ardupilot_4_7_reads_rtl_alt_final_m(self):
+        self.begin()
+        self.ap.version = (4, 7, 3)
+        del self.ap.params["RTL_ALT_FINAL"]
+        self.ap.params["RTL_ALT_FINAL_M"] = (1.5, REAL32)
+        with self.assertRaises(FcError) as cm:
+            self.trigger()
+        self.assertEqual(cm.exception.reason, FcReason.NOT_CONFIGURED)
+        self.assertIn("RTL_ALT_FINAL_M=1.5, needs RTL_ALT_FINAL_M == 0", str(cm.exception))
+        self.ap.params["RTL_ALT_FINAL_M"] = (0.0, REAL32)
+        self.trigger()
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+        self.assertNotIn("RTL_ALT_FINAL", self.reads())
+
+    def test_version_requested_once_and_logged(self):
+        self.begin(PX4)
+        with self.assertLogs("rpanion_drone.fc", "INFO") as logs:
+            self.trigger()
+        self.trigger()
+        self.assertIn("PX4 1.18.0", logs.output[0])
+        self.assertEqual(len(self.ap.version_requests), 1)
+
+    def test_no_version_is_not_configured(self):
+        self.begin()
+        self.ap.version = None
+        with self.assertRaises(FcError) as cm:
+            self.trigger()
+        self.assertEqual(cm.exception.reason, FcReason.NOT_CONFIGURED)
+        self.assertIn("no AUTOPILOT_VERSION", str(cm.exception))
+        self.assertEqual(self.reads(), [])
+        self.assertEqual(self.ap.messages("COMMAND_LONG"), [])
+        self.ap.version = (4, 6, 3)
+        self.trigger()
+        self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+
+    def test_untested_version_warns(self):
+        for version in ((1, 15, 0), (1, 19, 0)):
+            with self.subTest(version=version):
+                self.begin(PX4)
+                self.ap.version = version
+                with self.assertLogs("rpanion_drone.fc", "WARNING") as logs:
+                    self.trigger()
+                self.assertEqual(self.fc.state.mode, FlightMode.EXTERNAL)
+                self.assertIn("PX4 {0}.{1} not tested with the facade".format(*version), logs.output[0])
+                self.fc.close()
+                self.ap.close()
 
     def test_unanswered_vte_on_1_18_turns_precland_off(self):
         self.begin(PX4)

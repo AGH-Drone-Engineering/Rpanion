@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Callable, Iterable, List, Optional, Tuple, Union
 
-from .backends import fill_mission
+from .backends import Versions, fill_mission, in_versions
 from .mavlink_link import DEFAULT_LOCK_PATH, DEFAULT_URL, Link
 from .mission import Land, MissionItem, ReturnToLaunch, Takeoff
 from .setpoints import Setpoint, SetpointLoop
@@ -246,8 +246,8 @@ class FlightController:
         self._params = {}
         # why precision landing is off, None while on
         self._precland_off: Optional[str] = None
-        # (major, minor) from AUTOPILOT_VERSION
-        self._version: Optional[Tuple[int, int]] = None
+        # (major, minor, patch) from AUTOPILOT_VERSION
+        self._version: Optional[Tuple[int, int, int]] = None
         self._clock = ClockSync()
         self._positions = History(_lerp)
         self._attitudes = History(_slerp)
@@ -287,7 +287,7 @@ class FlightController:
                 self._cond.notify_all()
             elif mtype == "AUTOPILOT_VERSION":
                 v = msg.flight_sw_version
-                self._version = (v >> 24 & 0xFF, v >> 16 & 0xFF)
+                self._version = (v >> 24 & 0xFF, v >> 16 & 0xFF, v >> 8 & 0xFF)
                 self._cond.notify_all()
             elif mtype == "GLOBAL_POSITION_INT":
                 self._gps = GeoPoint(msg.lat / 1e7, msg.lon / 1e7, msg.alt / 1000.0, msg.relative_alt / 1000.0)
@@ -466,12 +466,12 @@ class FlightController:
             self._params[name] = value
         return value
 
-    def _optional_param(self, name: str, attempts: Optional[int] = None) -> Optional[float]:
+    def _optional_param(self, name: str) -> Optional[float]:
         """Parameter value, None when the autopilot reports it does not exist; read once per connection."""
         with self._cond:
             if name in self._params:
                 return self._params[name]
-        value = self._link.read_param(name, missing_ok=True, attempts=attempts)
+        value = self._link.read_param(name, missing_ok=True)
         with self._cond:
             self._params[name] = value
         return value
@@ -487,8 +487,8 @@ class FlightController:
                 raise FcError("no HOME_POSITION from the autopilot", FcReason.NO_TELEMETRY)
             return self._home
 
-    def _firmware_version(self) -> Optional[Tuple[int, int]]:
-        """(major, minor) from AUTOPILOT_VERSION, None when it does not arrive."""
+    def _firmware_version(self) -> Optional[Tuple[int, int, int]]:
+        """(major, minor, patch) from AUTOPILOT_VERSION, None when it does not arrive."""
         with self._cond:
             if self._version is not None:
                 return self._version
@@ -503,15 +503,25 @@ class FlightController:
     def _check_config(self) -> None:
         """FcError(NOT_CONFIGURED) listing every required parameter with a wrong value; checked until it passes.
 
-        The precision landing parameters are read with it; a wrong value or a failed read turns precision
-        landing off with a warning."""
+        The firmware version selects the parameters. The precision landing parameters are read with them;
+        a wrong value or a failed read turns precision landing off with a warning."""
         if self._configured:
             return
         self._require()
         backend = self._link.backend
+        version = self._firmware_version()
+        if version is None:
+            raise FcError("no AUTOPILOT_VERSION from the autopilot", FcReason.NOT_CONFIGURED)
+        release = version[:2]
+        first, last = backend.tested_versions
+        log.info("%s %d.%d.%d", backend.name, *version)
+        if not first <= release <= last:
+            log.warning("%s %d.%d not tested with the facade, tested %d.%d to %d.%d",
+                        backend.name, *release, *first, *last)
+        required = [p for p in backend.required_params if in_versions(p[3], release)]
         try:
             wrong = []
-            for name, op, wanted in backend.required_params:
+            for name, op, wanted, _ in required:
                 value = self._param(name)
                 if not _PARAM_OPS[op](value, wanted):
                     wrong.append(_needs(name, value, op, wanted))
@@ -520,10 +530,11 @@ class FlightController:
         except BaseException:
             # read again at the next call, after the user fixed them
             with self._cond:
-                for name, _, _ in backend.required_params:
+                for name, _, _, _ in required:
                     self._params.pop(name, None)
             raise
-        problems = [p for p in (self._precland_problem(*entry) for entry in backend.precland_config) if p]
+        problems = [p for p in (self._precland_problem(*entry) for entry in backend.precland_config
+                                if in_versions(entry[3], release)) if p]
         off = "; ".join(problems) or None
         with self._cond:
             self._precland_off = off
@@ -531,22 +542,15 @@ class FlightController:
             log.warning("precision landing off, land() and rtl() land without the target: %s", off)
         self._configured = True
 
-    def _precland_problem(self, name: str, op: str, wanted, since: Optional[Tuple[int, int]]) -> Optional[str]:
+    def _precland_problem(self, name: str, op: str, wanted, versions: Versions) -> Optional[str]:
         try:
-            # PX4 before 1.18 does not answer a read of a parameter it does not have
-            value = self._optional_param(name, attempts=1 if since else None)
+            value = self._optional_param(name)
         except FcError as e:
             if e.reason is not FcReason.TIMEOUT:
                 raise
-            if since is not None:
-                version = self._firmware_version()
-                if version is not None and version < since:
-                    with self._cond:
-                        self._params[name] = None
-                    return None
             return "{0} not read".format(name)
         if value is None:
-            return None if since is not None else "{0} does not exist".format(name)
+            return None if versions[0] is not None else "{0} does not exist".format(name)
         if not _PARAM_OPS[op](value, wanted):
             return _needs(name, value, op, wanted)
         return None
