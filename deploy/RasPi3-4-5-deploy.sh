@@ -23,8 +23,13 @@ if [ -e "/proc/device-tree/compatible" ]; then
     if grep -q "5-model-bbrcm" "/proc/device-tree/compatible"; then
         echo "dtparam=uart0=on" | sudo tee -a /boot/firmware/config.txt >/dev/null
     else
-        # Enable serial, disable console
-        sudo raspi-config nonint do_serial 2
+        # Enable serial, disable console; newer raspi-config asks in a dialog for do_serial
+        if grep -q '^do_serial_hw()' /usr/bin/raspi-config; then
+            sudo raspi-config nonint do_serial_cons 1
+            sudo raspi-config nonint do_serial_hw 0
+        else
+            sudo raspi-config nonint do_serial 2
+        fi
     fi
 fi
 
