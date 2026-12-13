@@ -2,7 +2,7 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest'
-import NetworkStatus, { groupByNetwork, linkSummary, networkName, visibleLinks } from './NetworkStatus.jsx'
+import NetworkStatus, { groupByNetwork, linkSummary, networkName, rateText, visibleLinks } from './NetworkStatus.jsx'
 
 const link = (over) => ({ iface: 'wlan0', type: 'wifi', state: 'connected', connection: '', mode: '', ssid: '', method: '', addresses: [], ...over })
 
@@ -46,6 +46,12 @@ describe('visibleLinks', () => {
 
   it('shows Ethernet state instead of Wi-Fi when Wi-Fi is off', () => {
     expect(visibleLinks({ wirelessEnabled: false, links: [wifi, ethIdle] })).toEqual([ethIdle])
+  })
+})
+
+describe('rateText', () => {
+  it('is empty without a rate', () => {
+    expect(rateText(undefined)).toBe('')
   })
 })
 
@@ -125,6 +131,19 @@ describe('NetworkStatus card', () => {
     expect(rows).toEqual([
       { name: 'wlan0', dot: 'ok', value: 'Access point rpanionIP: 10.0.2.100' },
       { name: 'zt0', dot: 'ok', value: 'IP: 172.27.13.200' }
+    ])
+    act(() => root.unmount())
+  })
+
+  it('adds the data rate after the addresses once the server has it', async () => {
+    const { root, rows } = await render({
+      wirelessEnabled: true,
+      links: [link({ iface: 'wlan0', mode: 'ap', ssid: 'rpanion', addresses: ['10.0.2.100'] })],
+      rates: { wlan0: { rx: 2048, tx: 100 }, zt0: { rx: 0, tx: 0 } }
+    }, [{ iface: 'wlan0', address: '10.0.2.100' }, { iface: 'zt0', address: '172.27.13.200' }])
+    expect(rows).toEqual([
+      { name: 'wlan0', dot: 'ok', value: 'Access point rpanionIP: 10.0.2.100↓ 2.0 KB/s ↑ 100 B/s' },
+      { name: 'zt0', dot: 'ok', value: 'IP: 172.27.13.200↓ 0 B/s ↑ 0 B/s' }
     ])
     act(() => root.unmount())
   })

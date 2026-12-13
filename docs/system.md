@@ -30,8 +30,8 @@ Change the passwords on first use. If the Web UI is not reachable, the name and 
 | Card | Content | Controls |
 |---|---|---|
 | Flight Controller | connection status, flight mode, battery, packets, data rate | Start Telemetry / Stop Telemetry with the saved settings of the Flight Controller page |
-| Camera | camera status: inactive, streaming, recording, restarting | Start Camera / Stop Camera with the saved settings of the Camera page, else defaults for the first camera |
-| Network | interfaces and IP addresses | |
+| Camera | camera status: inactive, streaming, recording, restarting; while streaming also the protocol: RTSP, RTP or wfb-ng | Start Camera / Stop Camera with the saved settings of the Camera page, else defaults for the first camera |
+| Network | interfaces and IP addresses with the data received and sent per second, updated every 10 s | |
 | NTRIP, PPP, Cloud Upload | status; shown only while the service is not idle | |
 
 System monitor, sampled every 2 s, history of 5 min:

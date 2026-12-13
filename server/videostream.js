@@ -1255,6 +1255,7 @@ class videoStream {
     return {
       // recording stays null until the producer reports it
       active: this.active,
+      transport: videoStream.transportOf(this.videoSettings),
       clients: 0,
       encoder: null,
       recording: null,

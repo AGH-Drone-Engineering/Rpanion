@@ -48,7 +48,9 @@ describe('networkManager operations', function () {
         ['-g ipv4.method', () => 'auto\n'],
         ['radio wifi', () => 'enabled\n']
       ])
-      assert.deepStrictEqual(await networkManager.getLinkStatus(), {
+      const { rates, ...status } = await networkManager.getLinkStatus()
+      assert.strictEqual(typeof rates, 'object')
+      assert.deepStrictEqual(status, {
         wirelessEnabled: true,
         links: [
           { iface: 'wlan0', type: 'wifi', state: 'connected', connection: 'WiFiAP', mode: 'ap', ssid: 'rpanion', method: 'shared', addresses: ['10.0.2.100'] },

@@ -8,6 +8,7 @@ const { execFile } = require('child_process')
 const util = require('util')
 const fs = require('fs')
 const os = require('os')
+const path = require('path')
 const settings = require('settings-store')
 const nmcli = require('./nmcli')
 const ipCommand = require('./ipCommand')
@@ -112,6 +113,39 @@ function getIPv4Addresses (ifaces = os.networkInterfaces()) {
 }
 
 // Wi-Fi and Ethernet devices with their active profile and IPv4 addresses; wfb-ng cards excluded
+// Counters of the previous call per statistics directory: a rate is the average since then
+const lastCounters = new Map()
+
+// { iface: { rx, tx } } in bytes per second, from the second call on
+function interfaceRates (sysClassNet = '/sys/class/net', now = Date.now()) {
+  const rates = {}
+  let names = []
+  try {
+    names = fs.readdirSync(sysClassNet)
+  } catch (e) {
+    return rates
+  }
+  for (const iface of names) {
+    if (iface === 'lo') continue
+    const dir = path.join(sysClassNet, iface, 'statistics')
+    let rx, tx
+    try {
+      rx = Number(fs.readFileSync(path.join(dir, 'rx_bytes'), 'utf8'))
+      tx = Number(fs.readFileSync(path.join(dir, 'tx_bytes'), 'utf8'))
+    } catch (e) {
+      continue
+    }
+    const prev = lastCounters.get(dir)
+    lastCounters.set(dir, { rx, tx, now })
+    // counters restart from 0 when an interface is recreated
+    if (prev && now > prev.now && rx >= prev.rx && tx >= prev.tx) {
+      const seconds = (now - prev.now) / 1000
+      rates[iface] = { rx: (rx - prev.rx) / seconds, tx: (tx - prev.tx) / seconds }
+    }
+  }
+  return rates
+}
+
 async function getLinkStatus (sysClassNet = '/sys/class/net') {
   const out = await nmcli.run(['-t', '-f', 'DEVICE,TYPE,STATE,CONNECTION', 'dev'])
   const addresses = getIPv4Addresses()
@@ -140,7 +174,7 @@ async function getLinkStatus (sysClassNet = '/sys/class/net') {
     }
     links.push(link)
   }
-  return { wirelessEnabled: await getWirelessStatus(), links }
+  return { wirelessEnabled: await getWirelessStatus(), links, rates: interfaceRates(sysClassNet) }
 }
 
 async function getWirelessStatus () {
@@ -590,6 +624,7 @@ module.exports = {
   addConnection,
   getWirelessStatus,
   getLinkStatus,
+  interfaceRates,
   setWirelessStatus,
   getWifiScan,
   getEthernetAliases,

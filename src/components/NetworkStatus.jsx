@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import StatusDot from './ui/StatusDot.jsx'
 import { readToken, useIpAddresses } from './IpAddresses.jsx'
+import { formatByteRate } from './ui/format.js'
 
 const REFRESH_MS = 10000
 const ETH_METHOD = { auto: 'DHCP client', shared: 'DHCP server', manual: 'Static IP' }
@@ -15,6 +16,23 @@ export function linkSummary (link) {
   }
   if (link.state === 'unavailable') return ['off', link.type === 'ethernet' ? 'No cable' : 'Unavailable']
   return ['off', 'Not connected']
+}
+
+// "↓ received ↑ sent" per second, empty until the server has two samples
+export function rateText (rate) {
+  if (!rate) return ''
+  return `↓ ${formatByteRate(rate.rx)} ↑ ${formatByteRate(rate.tx)}`
+}
+
+// the rate moves to the next line as a whole when it does not fit after the addresses
+function IpLine ({ addresses, rate }) {
+  const text = rateText(rate)
+  return (
+    <div className="ip-addr ip-line">
+      <span>IP: {addresses.join(', ')}</span>
+      {text && <span className="net-rate">{text}</span>}
+    </div>
+  )
 }
 
 // short network label for the sidebar: Wi-Fi name, "Ethernet", otherwise the interface
@@ -108,14 +126,14 @@ function NetworkStatus () {
             <dt><StatusDot state={state}>{link.iface}</StatusDot></dt>
             <dd>
               {text}
-              {link.addresses.length > 0 && <div className="ip-addr">IP: {link.addresses.join(', ')}</div>}
+              {link.addresses.length > 0 && <IpLine addresses={link.addresses} rate={status.rates?.[link.iface]} />}
             </dd>
           </React.Fragment>
         )
       })}
       {others.map(a => (
         <React.Fragment key={a.iface + a.address}>
-          <dt><StatusDot state="ok">{a.iface}</StatusDot></dt><dd className="ip-addr">IP: {a.address}</dd>
+          <dt><StatusDot state="ok">{a.iface}</StatusDot></dt><dd><IpLine addresses={[a.address]} rate={status?.rates?.[a.iface]} /></dd>
         </React.Fragment>
       ))}
     </dl>

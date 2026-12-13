@@ -8,7 +8,7 @@ import Section from './components/ui/Section.jsx'
 import StatusDot from './components/ui/StatusDot.jsx'
 import SystemMonitor from './components/SystemMonitor.jsx'
 import NetworkStatus from './components/NetworkStatus.jsx'
-import { cameraState, cloudState, fcState, ntripState, ntripText, pppState } from './components/ui/status.js'
+import { cameraState, cloudState, fcState, ntripState, ntripText, pppState, streamLabel } from './components/ui/status.js'
 import { formatByteRate, formatBattery } from './components/ui/format.js'
 import { canStartTelemetry, telemetryRequest } from './components/overviewControls.js'
 
@@ -26,6 +26,7 @@ class Home extends basePage {
       PPPStatus: '',
       CloudUploadStatus: '',
       VideoStreamStatus: '',
+      streamTransport: '',
       fcDetails: null,
       telemetryActive: false,
       // state requested by a button until the status stream confirms it
@@ -46,6 +47,7 @@ class Home extends basePage {
         ...(known && msg.telemetryActive === state.fcPending && { fcPending: null })
       }
     }))
+    this.socket.on('CameraPipelineStatus', (msg) => this.setState({ streamTransport: msg?.transport || '' }))
     this.socket.on('VideoStreamStatus', (msg) => this.setState(state => ({
       VideoStreamStatus: msg,
       ...(this.cameraActive(msg) === state.cameraPending && { cameraPending: null })
@@ -142,6 +144,7 @@ class Home extends basePage {
     const fc = this.state.FCStatus || {}
     const conStatus = fc.conStatus || 'Not connected'
     const video = (this.state.VideoStreamStatus || '').toString()
+    const label = streamLabel(video, this.state.streamTransport)
     const telemetryOn = this.isTelemetryActive()
     const fcToggle = this.renderToggle(telemetryOn, this.state.fcBusy, !telemetryOn && !canStartTelemetry(this.state.fcDetails),
       this.handleToggleTelemetry, 'Start Telemetry', 'Stop Telemetry')
@@ -164,7 +167,7 @@ class Home extends basePage {
           </Col>
           <Col md={6}>
             <Section title="Camera" actions={cameraToggle}>
-              <StatusDot state={cameraState(video)}>{video || 'No status'}</StatusDot>
+              <StatusDot state={cameraState(video)}>{video || 'No status'}{label && `\u00a0·\u00a0${label}`}</StatusDot>
             </Section>
             <Section title="Network">
               <NetworkStatus />

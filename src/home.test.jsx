@@ -173,6 +173,17 @@ describe('Overview camera button', () => {
     expect(headerButton(div, 'Camera').textContent).toBe('Start Camera')
   })
 
+  test('shows the stream protocol next to the status while streaming', async () => {
+    stubFetch()
+    const { div } = await renderPage()
+    const camera = () => [...div.querySelectorAll('.section')].find(s => s.querySelector('.section-title').textContent === 'Camera')
+    await emit('CameraPipelineStatus', { transport: 'wfb' })
+    await emit('VideoStreamStatus', 'Camera is streaming video')
+    expect(camera().textContent).toContain('Camera is streaming video\u00a0·\u00a0wfb-ng')
+    await emit('VideoStreamStatus', 'Camera is active, stream is off')
+    expect(camera().textContent).not.toContain('·')
+  })
+
   test('shows the error when the camera cannot start', async () => {
     stubFetch({ '/api/camera/startsaved': { status: 500, body: { error: 'No camera found' } } })
     const { div } = await renderPage()

@@ -57,6 +57,27 @@ describe('Network Functions', function () {
     }
   })
 
+  it('#interfaceRates() averages byte counters between calls', function () {
+    const net = fs.mkdtempSync(path.join(os.tmpdir(), 'rpanion-sysnet-'))
+    const counters = (iface, rx, tx) => {
+      fs.mkdirSync(path.join(net, iface, 'statistics'), { recursive: true })
+      fs.writeFileSync(path.join(net, iface, 'statistics', 'rx_bytes'), `${rx}\n`)
+      fs.writeFileSync(path.join(net, iface, 'statistics', 'tx_bytes'), `${tx}\n`)
+    }
+    try {
+      counters('wlan0', 1000, 500)
+      counters('lo', 0, 0)
+      assert.deepStrictEqual(networkManager.interfaceRates(net, 10000), {})
+      counters('wlan0', 21000, 1500)
+      assert.deepStrictEqual(networkManager.interfaceRates(net, 20000), { wlan0: { rx: 2000, tx: 100 } })
+      // recreated interface: counters back at 0
+      counters('wlan0', 10, 10)
+      assert.deepStrictEqual(networkManager.interfaceRates(net, 30000), {})
+    } finally {
+      fs.rmSync(net, { recursive: true, force: true })
+    }
+  })
+
   it('#getIPv4Addresses() skips loopback and IPv6', function () {
     const addresses = networkManager.getIPv4Addresses({
       lo: [{ family: 'IPv4', address: '127.0.0.1', internal: true }],
