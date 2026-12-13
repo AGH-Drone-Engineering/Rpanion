@@ -1,47 +1,178 @@
 # wfb-ng
 
-The **wfb-ng** page runs the air side of a [wfb-ng](https://github.com/svpcom/wfb-ng) radio link on an RTL8812EU / RTL8822EU card in monitor mode. The link carries MAVLink, camera video and an IP tunnel for SSH to a ground station (GS).
+Digital radio link between the drone and one ground station (GS) with [wfb-ng](https://github.com/svpcom/wfb-ng) on RTL8812EU / RTL8822EU cards in monitor mode. The link carries MAVLink, camera video and an IP tunnel for SSH and the drone web UI.
 
-The GS side will live in `ground-station/` of this repository and is not part of this release. Until then set up the GS separately; it must produce the bundle format described below and use the settings in [GS settings to match](#gs-settings-to-match).
+- Drone: the **wfb-ng** page of Rpanion.
+- GS: a Raspberry Pi with the app in [`ground-station/`](../ground-station/), web UI on port 80.
+- Pairing: the GS generates a bundle file `drone1.wfb` with the radio settings and the drone key; the drone takes it on upload.
 
 ## Installation
 
-`deploy/install_wfb.sh` is called by `deploy/install_from_source.sh` and by the Raspberry Pi deploy script. Run it alone with `sudo deploy/install_wfb.sh`; `--force-driver` rebuilds an installed driver. Supported releases: Debian trixie and bookworm, Ubuntu noble, jammy and focal, on amd64, arm64 and armhf.
+### Ground station
 
-It installs:
+Raspberry Pi 4 or 5, Raspberry Pi OS trixie or bookworm, one RTL8812EU card.
 
-- the headers of the running kernel: `linux-headers-<kernel release>`, on Jetson `nvidia-l4t-kernel-headers`;
-- the kernel and headers meta-packages of the installed kernel, for example `linux-image-rpi-2712 linux-headers-rpi-2712` or `linux-image-amd64 linux-headers-amd64`; this upgrades the kernel when a newer one is available. Jetson L4T kernels have no meta-package and are not upgraded;
-- the RTL88x2EU driver built with DKMS for every installed kernel of that flavour, so later kernel upgrades keep the driver;
-- the wfb-ng package from `https://apt.wfb-ng.org/`, held with `apt-mark hold`, and `wfb_tun` built from the package's commit when the package lacks it;
-- `/etc/NetworkManager/conf.d/99-wfb-unmanaged.conf` so NetworkManager ignores the card;
-- `/etc/modprobe.d/10-wfb-rtl88x2eu.conf` with the driver options.
+```
+git clone <repository URL> Rpanion-server
+cd Rpanion-server/ground-station
+sudo ./install.sh
+```
 
-When a newer kernel than the running one is installed, the script writes `/run/reboot-required` and `install_from_source.sh` and `update.sh` end with a reboot notice. The card works after the reboot.
+The script installs:
 
-The driver repository, driver commit, wfb-ng version and apt component are pinned in `deploy/wfb/versions.env`. The wfb-ng service is disabled after the install; Rpanion enables it when a bundle is uploaded.
+- the packages, the driver and wfb-ng, see [Supported systems](#supported-systems);
+- Node.js 24 from NodeSource when the installed Node.js is older than 20.19, is 21.x or 22.x before 22.12, or has no npm;
+- the network profiles `Ethernet-Client`, `Ethernet-Server` and the `WiFiAP` hotspot from [network.md](network.md#profiles-created-by-the-deploy-scripts), with Wi-Fi power save off; the default wired profile of the system is removed when it does not carry the current connection;
+- the web app, its services and the files listed in [GS files](#gs-files);
+- the key pair, on the first run.
+
+It ends with `check.sh`, see [Troubleshooting](#troubleshooting).
+
+Update: `git pull`, then `sudo ./install.sh` again. Keys, settings, users and network profiles are kept.
+
+### Drone
+
+Rpanion installs wfb-ng with `deploy/install_from_source.sh`, so `deploy/update.sh` on an installed drone and the Raspberry Pi deploy script include it. The `.deb` package does not include wfb-ng: run `sudo deploy/install_wfb.sh` from a clone of this repository. `--force-driver` rebuilds an installed driver.
+
+### Supported systems
+
+The drone and the GS install the driver and wfb-ng with `deploy/install_wfb.sh`. Supported: Debian trixie and bookworm, Ubuntu noble, jammy and focal; amd64, arm64 and armhf.
+
+It installs the headers of the running kernel, the kernel and headers meta-packages, the RTL88x2EU driver with DKMS, wfb-ng from `https://apt.wfb-ng.org/` held at the version pinned in `deploy/wfb/versions.env`, and the NetworkManager and driver options files. The meta-packages can upgrade the kernel: the GS installer, `install_from_source.sh` and `update.sh` then end with `Reboot required: sudo reboot`.
 
 ## Setup
 
-1. GS, once: set the number of drones and the channel and `link_domain` of each drone, install, and generate one bundle per drone, `droneN.wfb`.
-2. Drone, once: plug in the card with antennas fitted, open the **wfb-ng** page, choose `droneN.wfb` and press **Upload**. Uploading a bundle turns the link on.
-3. Optional: set **Source** and **TX power** on the **wfb-ng** page.
-4. Camera page: select **Stream Protocol** `wfb-ng`, codec H.264, and a bitrate at or below the shown `wfb-ng link max`.
+1. GS: open `http://<GS name>.local`, log in with `admin` / `admin` and change the password on the **System** page.
+2. GS, **Radio** page: set the channel, modulation, codec and TX power, then **Save**.
+3. GS, **Link** page: **Download bundle**, enter the password again, save `drone1.wfb`.
+4. Drone: plug in the card with antennas fitted. **wfb-ng** page: choose `drone1.wfb`, **Upload**. The upload turns the link on.
+5. Drone, **Camera** page: **Stream Protocol** `wfb-ng`, the codec set on the GS, bitrate at or below the `wfb-ng link max` shown on the GS **Radio** page.
+6. Compare the fingerprint on the drone **wfb-ng** page with the GS **Link** page; equal values mean equal radio settings.
 
-Changed radio parameters or a new key need a new bundle from the GS, uploaded the same way. Upload it on the ground; over the tunnel the session drops. TX power can be changed at any time.
+Upload a bundle on the ground: over the tunnel the session drops when the link restarts.
+
+## Use
+
+Laptop on the GS network: its Wi-Fi network, the `rpanion` hotspot or Ethernet.
+
+| Item | Address |
+| --- | --- |
+| GCS | UDP `<GS>:14551` |
+| Video | `rtsp://<GS>:8554/drone1` |
+| SSH to the drone | `ssh -J pi@<GS> pi@10.5.1.2` |
+| Drone web UI | `ssh -L 3001:10.5.1.2:3001 pi@<GS>`, then `http://localhost:3001` |
+
+The GS **Link** page shows these addresses with **Copy** buttons.
+
+GCS: add `<GS>:14551` as a UDP server address; in QGroundControl a UDP comm link, in Mission Planner `UDPCl`.
+
+### GS pages
+
+| Page | Content |
+| --- | --- |
+| Link | link state, signal, packets received per second including FEC packets, loss, card temperature; GCS, video, SSH and web UI addresses with **Copy**; link domain, fingerprint, key hash, **Download bundle**, **New key** |
+| Radio | [radio parameters](#radio-parameters) |
+| Network | Wi-Fi, hotspot and Ethernet profiles |
+| System | admin password, wfb-ng version, reboot |
+
+### Changing settings
+
+| Change | Needed |
+| --- | --- |
+| Channel, bandwidth, region, MCS, STBC, LDPC, short GI | new bundle on the drone; the GS uses the new values on **Save**, the drone has no link until the upload |
+| **New key** on the GS **Link** page | new bundle on the drone |
+| Codec | new bundle and the same codec on the drone **Camera** page |
+| TX power, power source | nothing; set on each side separately, same limits on the drone **wfb-ng** page |
+
+**Changed since download** on the GS **Link** page marks a bundle that differs from the last download.
+
+## Radio parameters
+
+GS **Radio** page. All values except power source and TX power go into the bundle.
+
+| Parameter | Values | Default | Effect |
+| --- | --- | --- | --- |
+| Channel | 1 to 7125 | 165 | Wi-Fi channel number, 165 = 5825 MHz; must be allowed by the region |
+| Bandwidth | 10, 20 MHz | 20 | 10 MHz halves the rate |
+| Region | two capital letters or digits, for example `BO`, `US`, `00` | `BO` | regulatory domain set on the card; selects the allowed channels |
+| MCS | 0 to 7 | 1 | modulation and coding index of one stream; higher is faster with less range |
+| STBC | 0 to 3 | 1 | space-time block coding streams; needs two antennas on the transmitter |
+| LDPC | Off, On | Off | LDPC error correction instead of BCC |
+| Short GI | off, on | off | 400 ns guard interval: rate × 10/9, less tolerance to reflections |
+| Codec | H264, H265 | H264 | video codec the drone camera must use |
+| Rate | read-only | | `wfb-ng link max`: highest video bitrate the link carries with these values |
+| Power source | USB, External | USB | supply of the card |
+| TX power | USB: 0 to 800 mBm; External: 0 to 3150 mBm | 500 | GS transmit power; 100 mBm = 1 dBm |
+
+## Camera
+
+With **Stream Protocol** `wfb-ng` the camera streams to the link instead of a network address. It then sends no `VIDEO_STREAM_INFORMATION`, so the GCS does not get the video address from the drone: open `rtsp://<GS>:8554/drone1`. **Max Bitrate** goes to the encoder; keep it at or below the `wfb-ng link max`.
+
+## Troubleshooting
+
+`sudo ./check.sh` in `ground-station/` checks the installed GS: one PASS or FAIL line per check and `SUMMARY: N passed, M failed`.
+
+### Card removed
+
+Without a card the drone and the GS stop the wfb-ng service; when the card is back, the service starts again. The GS check reports `FAIL wfb-ng card`.
+
+### GS services
+
+Status: `systemctl status <service>`; log: `journalctl -u <service>`.
+
+| Service | Function |
+| --- | --- |
+| `wifibroadcast@gs1` | radio link and tunnel |
+| `rpanion-gs-rtsp` | RTSP server on port 8554 |
+| `rpanion-gs` | web app on port 80 |
+| `rpanion-wifi-watchdog` | starts the `WiFiAP` hotspot when no Wi-Fi network is connected |
+
+### GS files
+
+`install.sh` keeps these files on update. `/etc/wifibroadcast.cfg` is rewritten on every **Save** on the **Radio** page; changes made by hand are lost.
+
+| Path | Content |
+| --- | --- |
+| `/etc/rpanion-gs/app/` | `gs.json`, `user.json`, `settings.json` |
+| `/etc/rpanion-gs/rtsp.json` | RTSP server settings |
+| `/etc/rpanion-gs/keys/drone1/` | `gs.key`, `drone.key`; root only |
+| `/etc/wifibroadcast.cfg` | wfb-ng configuration |
+| `/usr/local/sbin/rpanion-gs-system`, `/etc/sudoers.d/rpanion-gs` | root helper of the web app and its sudo rule |
+
+### GS Wi-Fi recovery
+
+1. Switch the router off.
+2. After 20 to 30 s the GS starts the `WiFiAP` hotspot, SSID `rpanion`, password `rpanion123`.
+3. Connect and open `http://10.0.2.100`, or `ssh pi@10.0.2.100`.
+4. Correct the Wi-Fi profile on the **Network** page.
+5. Switch the router on. The GS rejoins the saved network when no client is connected to the hotspot.
+
+## Addresses and ports
+
+Endpoints of both sides, for other MAVLink, video and statistics tools.
+
+| Item | Drone | GS |
+| --- | --- | --- |
+| MAVLink | mavlink-router endpoint `wfb`, UDP `127.0.0.1:14543`, while the link is enabled | UDP `<GS>:14551` |
+| Video | RTP to `127.0.0.1:5602`, see [video.md](video.md) `--wfb` | UDP `127.0.0.1:5601`, RTSP `rtsp://<GS>:8554/drone1` |
+| Tunnel | `10.5.1.2/24` | `gs-wfb1`, `10.5.1.1/24` |
+| Link domain | from the bundle | `gs1` |
+| Statistics, API | ports 8002, 8102 | ports 8001, 8101 |
+
+On the drone, 127.0.0.1 ports 14540 to 14543 and port 5602 are reserved: they cannot be used for a UDP output, the UDP server or the UDP input.
 
 ## Bundle format
 
-`droneN.wfb` is a UTF-8 JSON file of at most 16384 bytes:
+For a GS set up without `ground-station/`. `drone1.wfb` is a UTF-8 JSON file of at most 16384 bytes:
 
 ```json
 {
   "format": "rpanion-wfb/1",
-  "drone": 3,
-  "link_domain": "imav3",
+  "drone": 1,
+  "link_domain": "gs1",
   "radio": {"channel": 165, "bandwidth": 20, "region": "BO", "mcs": 1,
             "stbc": 1, "ldpc": 0, "short_gi": false},
-  "tunnel_ifaddr": "10.5.3.2/24",
+  "tunnel_ifaddr": "10.5.1.2/24",
   "wfb_version": "26.8.27.51673",
   "codec": "H264",
   "video_max_kbps": 3466,
@@ -54,35 +185,16 @@ Changed radio parameters or a new key need a new bundle from the GS, uploaded th
 | `format` | exactly `rpanion-wfb/1` |
 | `drone` | integer 1 to 254 |
 | `link_domain` | 1 to 32 characters: letters, digits, `_`, `-` |
-| `radio.channel` | integer 1 to 7125 |
-| `radio.bandwidth` | 10 or 20; 5 and 40 are rejected |
-| `radio.region` | two characters, uppercase letters or digits |
-| `radio.mcs` | integer 0 to 7 |
-| `radio.stbc` | integer 0 to 3 |
-| `radio.ldpc` | 0 or 1 |
-| `radio.short_gi` | `true` or `false` |
-| `tunnel_ifaddr` | IPv4 address with prefix length 8 to 30, for example `10.5.3.2/24` |
-| `wfb_version` | string of at most 64 characters |
+| `radio` | values from [Radio parameters](#radio-parameters); bandwidth 5 and 40 are rejected |
+| `tunnel_ifaddr` | IPv4 address with prefix length 8 to 30 |
+| `wfb_version` | string of at most 64 characters; a different installed version gives a warning |
 | `codec` | `H264` or `H265` |
-| `video_max_kbps` | integer 0 to 100000, or `null` when video is off for this drone |
+| `video_max_kbps` | integer 0 to 100000: the `wfb-ng link max` shown on the drone **Camera** page, not enforced; `null`: the GS takes no video from this drone, **Stream Protocol** `wfb-ng` is then disabled on the drone |
 | `drone_key` | base64 of the 64-byte `drone.key` |
 
-A `wfb_version` that differs from the installed package is shown as a warning and the bundle is accepted. Any other violation rejects the whole bundle with an error message.
+Any other violation rejects the whole bundle. Fingerprint: first 16 hex characters of the sha256 of `WIFI_CHANNEL=<channel>|BANDWIDTH=<bandwidth>|WIFI_REGION=<region>|MCS_INDEX=<mcs>|STBC=<stbc>|LDPC=<ldpc>|SHORT_GI=<True or False>|LINK_DOMAIN=<link_domain>|`. Key hash: first 16 hex characters of the sha256 of the key.
 
-After an upload the page shows drone number, link domain, channel, bandwidth, region, MCS, STBC, LDPC, short GI, tunnel address, a fingerprint and a key hash. The fingerprint is the first 16 hex characters of the sha256 of the string `WIFI_CHANNEL=<channel>|BANDWIDTH=<bandwidth>|WIFI_REGION=<region>|MCS_INDEX=<mcs>|STBC=<stbc>|LDPC=<ldpc>|SHORT_GI=<True or False>|LINK_DOMAIN=<link_domain>|`, the same value the GS installer prints. Compare it with the GS to confirm both ends match. The key hash is the first 16 hex characters of the sha256 of the key.
-
-## GS settings to match
-
-| Setting | Value |
-| --- | --- |
-| Radio: channel, bandwidth, region, MCS, STBC, LDPC, short GI | as in the bundle |
-| `link_domain` | one per drone, as in the bundle |
-| Key pair | the GS holds `gs.key`; the drone's `drone.key` is in the bundle |
-| Tunnel subnet | `10.5.N.0/24` for drone N; the drone is `10.5.N.2` |
-| `VIDEO_CODEC` | `h264` |
-| wfb-ng version | as in `deploy/wfb/versions.env` |
-
-The drone renders these FEC settings into `/etc/wifibroadcast.cfg`; the GS must use the same:
+The GS must use the same key pair (`gs.key` on the GS), the subnet of `tunnel_ifaddr` for the tunnel, wfb-ng version and these streams:
 
 | Stream | FEC k/n | Timeout |
 | --- | --- | --- |
@@ -91,88 +203,3 @@ The drone renders these FEC settings into `/etc/wifibroadcast.cfg`; the GS must 
 | video | 8/12 | none |
 
 The mavlink stream uses `inject_rssi = True` and `mavlink_sys_id = 3`.
-
-## Paths
-
-| Path | Drone | Ground station |
-| --- | --- | --- |
-| MAVLink | mavlink-router endpoint `wfb`, UDP `127.0.0.1:14543`, added while the link is enabled | UDP 14550 |
-| Video | RTP to `127.0.0.1:5602`, payload type 96 for H.264, 97 for H.265, MTU 1400 | UDP 5600, or RTSP on port 8554 |
-| SSH, web UI | tunnel address `10.5.N.2` | through the GS |
-
-Ports 14543 and 5602 are reserved and cannot be used for a UDP output, the UDP server or the UDP input. With transport `wfb-ng` the camera sends no `VIDEO_STREAM_INFORMATION`; open the video on the GS.
-
-## Laptop on the GS hotspot
-
-- QGroundControl: UDP connection to `<GS IP>:<MAVLink port of drone N>`.
-- Video: `rtsp://<GS IP>:8554/<path of drone N>`.
-- SSH: add to `~/.ssh/config` and run `ssh droneN`:
-
-```
-Host droneN
-    HostName 10.5.N.2
-    User pi
-    ProxyJump gs@gs.local
-```
-
-- Web UI: `ssh -L 3001:10.5.N.2:3001 droneN`, then open `http://localhost:3001`.
-
-## Page layout
-
-| Control | Function |
-| --- | --- |
-| **Package** | `Installed <version>` or `Not installed` |
-| **Radio** | detected cards (driver `rtl88x2eu`) or `No card` |
-| **Link** | `Active` or `Inactive` |
-| **Signal** | RSSI and SNR per antenna of packets from the GS, or `No signal` |
-| **Lost (60 s)** | packets from the GS lost on air in the last 60 s, in percent of the packets due, and how many of them FEC recovered; the difference is lost for good |
-| **Video** | camera rate, rate on air with FEC, packets dropped by the transmitter per second |
-| **Card** | RF temperature of the card |
-| Bundle values | read-only values of the uploaded bundle |
-| **Upload** | choose a bundle and upload it |
-| **Enable** | link on or off; unavailable until a bundle is installed |
-| **Source** | `USB` or `External` |
-| **TX power** | mBm (dBm x 100), 0 to 3150 |
-| **Save** | apply source and TX power |
-
-A card plugged in after boot starts the link without a reboot. All detected cards are used.
-
-The statistics come from the wfb-server JSON API on `127.0.0.1:8102` and are shown while the link is active. Quality of the drone to GS direction is visible only on the GS (`wfb-cli gs`, RADIO_STATUS in the GCS). A rising `dropped` count means the video rate is above what the link carries.
-
-## TX power
-
-| Source | Default | Limit shown |
-| --- | --- | --- |
-| USB | 500 | 800 |
-| External | 1500 | 2000 |
-
-On first run the source is `USB` and TX power 500. Source and TX power are saved together with **Save**; changing the source does not change TX power. The limits are labels; any value up to 3150 can be saved. Select `External` only when the card is powered from a supply other than the CM5 USB port.
-
-**Save** rewrites the configuration and restarts the link when it is enabled.
-
-## Camera
-
-The `wfb-ng` option appears under **Stream Protocol** while the link is enabled, or when it is the saved value. It sends the RTP stream to `127.0.0.1:5602` and has no address or port fields. Resolution, frame rate, stream size, codec and rotation work as for RTSP.
-
-The **Max Bitrate** field shows `wfb-ng link max` from `video_max_kbps` in the bundle. A bitrate above it is highlighted, not blocked. With transport wfb-ng the compression follows `codec` from the bundle, and the other codec is not selectable. A bundle with `video_max_kbps` null disables the wfb-ng transport.
-
-With the link disabled and transport `wfb-ng` the camera shows `wfb-ng disabled` and does not stream. It starts when the link is enabled.
-
-## Permissions
-
-`rpanion-system wfb apply|importkey|enable|disable|restart` run as root through sudoers rules from `deploy/configure_system.sh`. The helper validates every argument with the rules above and renders `/etc/wifibroadcast.cfg` itself. The key is installed as `/etc/drone.key`, mode 0600. **Enable** and **Disable** act on `wifibroadcast@drone` and `wifibroadcast.service`; the link starts at boot without Rpanion-server.
-
-Reset settings on the System page disables the link and removes `/etc/wifibroadcast.cfg` and `/etc/drone.key`. Upload the bundle again afterwards.
-
-The card and the tunnel interface are not listed on the Network page.
-
-## Troubleshooting
-
-| Symptom | Check |
-| --- | --- |
-| `Not installed` | `sudo deploy/install_wfb.sh`; `dpkg -l wfb-ng` |
-| `No card` | `lsmod \| grep 8812eu`; `dkms status`; replug the card |
-| `Inactive` after upload | `systemctl status wifibroadcast@drone`; `journalctl -u wifibroadcast@drone` |
-| No link to the GS | compare fingerprint and key hash with the GS |
-| Camera shows `wfb-ng disabled` | press **Enable** on the **wfb-ng** page |
-| Reboots or card drops at high TX power | lower TX power, or power the card externally and set **Source** to `External` |

@@ -1,3 +1,4 @@
+// Imported by ground-station/
 const crypto = require('crypto')
 
 const BUNDLE_MAX_BYTES = 16384
@@ -10,6 +11,18 @@ const POWER = {
 const PHY_KBPS = [6500, 13000, 19500, 26000, 39000, 52000, 58500, 65000]
 
 const isInt = (v, min, max) => Number.isInteger(v) && v >= min && v <= max
+
+function radioError (r) {
+  if (r === null || typeof r !== 'object') return 'Missing radio section'
+  if (!isInt(r.channel, 1, 7125)) return 'Invalid channel'
+  if (r.bandwidth !== 10 && r.bandwidth !== 20) return 'Invalid bandwidth'
+  if (typeof r.region !== 'string' || !/^[A-Z0-9]{2}$/.test(r.region)) return 'Invalid region'
+  if (!isInt(r.mcs, 0, 7)) return 'Invalid mcs'
+  if (!isInt(r.stbc, 0, 3)) return 'Invalid stbc'
+  if (r.ldpc !== 0 && r.ldpc !== 1) return 'Invalid ldpc'
+  if (typeof r.short_gi !== 'boolean') return 'Invalid short_gi'
+  return null
+}
 
 function parseBundle (text) {
   if (typeof text !== 'string' || Buffer.byteLength(text) > BUNDLE_MAX_BYTES) {
@@ -29,15 +42,9 @@ function parseBundle (text) {
   if (typeof o.link_domain !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(o.link_domain)) {
     throw new Error('Invalid link_domain')
   }
+  const rerr = radioError(o.radio)
+  if (rerr) throw new Error(rerr)
   const r = o.radio
-  if (r === null || typeof r !== 'object') throw new Error('Missing radio section')
-  if (!isInt(r.channel, 1, 7125)) throw new Error('Invalid channel')
-  if (r.bandwidth !== 10 && r.bandwidth !== 20) throw new Error('Invalid bandwidth')
-  if (typeof r.region !== 'string' || !/^[A-Z0-9]{2}$/.test(r.region)) throw new Error('Invalid region')
-  if (!isInt(r.mcs, 0, 7)) throw new Error('Invalid mcs')
-  if (!isInt(r.stbc, 0, 3)) throw new Error('Invalid stbc')
-  if (r.ldpc !== 0 && r.ldpc !== 1) throw new Error('Invalid ldpc')
-  if (typeof r.short_gi !== 'boolean') throw new Error('Invalid short_gi')
   const m = typeof o.tunnel_ifaddr === 'string' && /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(o.tunnel_ifaddr)
   if (!m || m.slice(1, 5).some(p => Number(p) > 255) || Number(m[5]) < 8 || Number(m[5]) > 30) {
     throw new Error('Invalid tunnel_ifaddr')
@@ -74,7 +81,7 @@ function parseBundle (text) {
 
 const pyBool = (v) => (v ? 'True' : 'False')
 
-// Same string as the ground station installer's _radio_fingerprint
+// Same value as the fingerprint on the ground station Link page
 function radioFingerprint (bundle) {
   const r = bundle.radio
   const s = `WIFI_CHANNEL=${r.channel}|BANDWIDTH=${r.bandwidth}|WIFI_REGION=${r.region}|MCS_INDEX=${r.mcs}|` +
@@ -114,6 +121,8 @@ function tunnelAddress (bundle) {
 module.exports = {
   BUNDLE_MAX_BYTES,
   POWER,
+  isInt,
+  radioError,
   TXPOWER_MAX,
   parseBundle,
   radioFingerprint,

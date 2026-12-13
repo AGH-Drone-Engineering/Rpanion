@@ -1,3 +1,4 @@
+// Imported by ground-station/
 const BASE_TRANSPORTS = [{ label: 'RTSP', value: 'RTSP' }, { label: 'RTP', value: 'RTP' }]
 
 export const TXPOWER_MAX = 3150

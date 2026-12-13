@@ -1,3 +1,4 @@
+// Imported by ground-station/
 function sendApiError (res, statusCode, err, payload = {}) {
   const message = typeof err === 'string' ? err : (err?.message || 'Internal server error')
   return res.status(statusCode).json({ ...payload, error: message, message })

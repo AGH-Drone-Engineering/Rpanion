@@ -1,4 +1,5 @@
 #!/bin/bash
+# Imported by ground-station/
 set -e
 set -x
 

@@ -126,6 +126,18 @@ run; check "key present: exits 0" "$?" 0
 not_logged "key present: wifibroadcast not disabled" "systemctl disable"
 rm -f "$TMP/root/etc/drone.key"
 
+run --role gs; check "role gs: exits 0" "$?" 0
+logged "role gs: drone link disabled" "systemctl disable --now wifibroadcast@drone"
+not_logged "role gs: aggregate service kept" "wifibroadcast.service"
+
+run --role drone; check "role drone: exits 0" "$?" 0
+logged "role drone: wifibroadcast disabled" "systemctl disable --now wifibroadcast@drone wifibroadcast.service"
+
+run --role x; check "role x: exits 1" "$?" 1
+grep -q usage "$TMP/out" && ok "role x: usage printed" || fail "role x: usage printed"
+run --role; check "role without value: exits 1" "$?" 1
+not_logged "role x: nothing installed" "apt-get install"
+
 touch "$TMP/dkms-installed"
 run; check "second run: exits 0" "$?" 0
 not_logged "second run: no dkms build" "dkms build"

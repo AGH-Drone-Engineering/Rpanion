@@ -1,0 +1,5 @@
+@media (min-width: 992px) {
+  .kv-rows.kv-single {
+    grid-template-columns: 8rem minmax(0, 1fr);
+  }
+}

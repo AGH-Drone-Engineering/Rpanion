@@ -3,7 +3,16 @@
 set -e
 set -x
 
-# this script sets up the wifi access point
+# Usage: wifi_access_point.sh [--no-up]
+# Sets up the wifi access point; --no-up creates the profile without activating it
+# Imported by ground-station/
+
+UP=1
+case "${1:-}" in
+    "") ;;
+    --no-up) UP=0 ;;
+    *) echo "usage: $0 [--no-up]" >&2; exit 1 ;;
+esac
 
 APNAME="WiFiAP"
 SSID="rpanion"
@@ -32,4 +41,4 @@ sudo nmcli connection add type wifi ifname "$IFNAME" con-name "$APNAME" \
     connection.autoconnect no \
     connection.autoconnect-priority 0
 
-sudo nmcli connection up "$APNAME"
+[ "$UP" -eq 0 ] || sudo nmcli connection up "$APNAME"

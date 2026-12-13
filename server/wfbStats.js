@@ -1,3 +1,4 @@
+// Imported by ground-station/
 const net = require('net')
 
 // JSON API of wfb-server, profile drone ([drone] api_port in wfb-ng master.cfg)
@@ -43,12 +44,15 @@ function summarize (entries, intervalMs = 1000, now = Date.now(), history = []) 
   const video = fresh.find(m => m.type === 'tx' && m.id === 'video tx')
   const kbps = (bytes) => Math.round(bytes * 8 * perSec / 1000)
   const temps = fresh.flatMap(m => Object.values(m.rf_temperature || {}))
+  // packets.all: received on air in the last interval, FEC packets included
+  const all = fresh.filter(m => m.type === 'rx').reduce((n, m) => n + ((m.packets.all && m.packets.all[0]) || 0), 0)
   return {
     antennas,
     rx: lossWindow(history, now),
     video: video
       ? { inKbps: kbps(video.packets.incoming_bytes[0]), airKbps: kbps(video.packets.injected_bytes[0]), dropped: Math.round(video.packets.dropped[0] * perSec) }
       : null,
+    pps: Math.round(all * perSec),
     tempC: temps.length > 0 ? Math.max(...temps) : null
   }
 }

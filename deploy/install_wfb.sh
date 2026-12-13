@@ -1,8 +1,10 @@
 #!/bin/bash
-# Usage: sudo deploy/install_wfb.sh [--force-driver]
+# Usage: sudo deploy/install_wfb.sh [--force-driver] [--role drone|gs]
 # Installs the RTL8812EU/RTL8822EU DKMS driver and the pinned wfb-ng package for the wfb-ng radio link.
 # Pins are in deploy/wfb/versions.env. Safe to run again; --force-driver rebuilds an installed driver.
+# --role gs keeps the ground station link enabled; the default role is drone.
 # RPANION_WFB_ROOT and RPANION_OS_RELEASE exist for tests only.
+# Imported by ground-station/
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,11 +14,17 @@ die() { echo "install_wfb: $*" >&2; exit 1; }
 log() { echo "install_wfb: $*"; }
 
 FORCE_DRIVER=0
-case "${1:-}" in
-    "") ;;
-    --force-driver) FORCE_DRIVER=1 ;;
-    *) die "usage: $0 [--force-driver]" ;;
-esac
+ROLE=drone
+usage() { die "usage: $0 [--force-driver] [--role drone|gs]"; }
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --force-driver) FORCE_DRIVER=1 ;;
+        --role) [ $# -ge 2 ] || usage; ROLE="$2"; shift ;;
+        *) usage ;;
+    esac
+    shift
+done
+case "$ROLE" in drone|gs) ;; *) usage ;; esac
 [ -n "$R" ] || [ "$(id -u)" -eq 0 ] || die "run as root"
 
 # shellcheck source=wfb/versions.env
@@ -164,7 +172,11 @@ apt-get install -y --allow-change-held-packages "wfb-ng=$WFB_VERSION" || die "wf
 apt-mark hold wfb-ng
 
 ## Rpanion starts the link itself; a configured link stays enabled
-[ -f "$R/etc/drone.key" ] || systemctl disable --now wifibroadcast@drone wifibroadcast.service || true
+if [ "$ROLE" = gs ]; then
+    systemctl disable --now wifibroadcast@drone || true
+else
+    [ -f "$R/etc/drone.key" ] || systemctl disable --now wifibroadcast@drone wifibroadcast.service || true
+fi
 
 log "done: wfb-ng $WFB_VERSION, driver for $KERNELS"
 if [ "$REBOOT" -eq 1 ]; then

@@ -16,6 +16,7 @@ describe('wfbStats', function () {
       antennas: [{ ant: 0, rssi: -79, snr: 18 }, { ant: 1, rssi: -79, snr: 18 }],
       rx: { lossPct: 60, lost: 3, fecRec: 1, windowS: 60 },
       video: { inKbps: 1050, airKbps: 1580, dropped: 2 },
+      pps: 8,
       tempC: 37
     })
   })
@@ -33,6 +34,7 @@ describe('wfbStats', function () {
   it('#summarize() scales counters to per second', function () {
     const s = summarize(entries(VIDEO_TX, TUNNEL_RX), 2000, 1500)
     assert.deepStrictEqual(s.video, { inKbps: 525, airKbps: 790, dropped: 1 })
+    assert.strictEqual(s.pps, 3)
   })
 
   it('#summarize() no packets from GS: no antennas', function () {
