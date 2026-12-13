@@ -52,6 +52,9 @@ sudo sed -i.bak -e '/^\[main\]/aauth-polkit=false' /etc/NetworkManager/NetworkMa
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 "$SCRIPT_DIR/configure_ethernet.sh"
 
+## Fallback access point WiFiAP, started by the watchdog
+"$SCRIPT_DIR/wifi_access_point.sh" --no-up
+
 ## Configure WiFi power save and AP watchdog
 "$SCRIPT_DIR/configure_wifi.sh"
 
