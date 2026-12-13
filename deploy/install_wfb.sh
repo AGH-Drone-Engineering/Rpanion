@@ -106,7 +106,12 @@ fi
 ## Driver
 dkms_field() { grep -E "^$1=" "$DRIVER_SRC/dkms.conf" | head -1 | sed -E 's/^[A-Z_]+="?([^"]*)"?/\1/' || true; }
 
+# Module options apply on the next load; interface names already assigned stay until a reboot
+OPTIONS_REBOOT=0
 install_driver_conf() {
+    if [ -d "$R/sys/module/8812eu" ] && ! cmp -s "$HERE/wfb/10-wfb-rtl88x2eu.conf" "$R/etc/modprobe.d/10-wfb-rtl88x2eu.conf"; then
+        OPTIONS_REBOOT=1
+    fi
     install -D -m 644 "$HERE/wfb/10-wfb-rtl88x2eu.conf" "$R/etc/modprobe.d/10-wfb-rtl88x2eu.conf"
     install -D -m 644 "$HERE/wfb/99-wfb-unmanaged.conf" "$R/etc/NetworkManager/conf.d/99-wfb-unmanaged.conf"
     systemctl reload NetworkManager 2>/dev/null || true
@@ -179,6 +184,10 @@ else
 fi
 
 log "done: wfb-ng $WFB_VERSION, driver for $KERNELS"
+if [ "$OPTIONS_REBOOT" -eq 1 ]; then
+    echo "*** System restart required ***" > "$R/run/reboot-required"
+    log "reboot required: driver options changed"
+fi
 if [ "$REBOOT" -eq 1 ]; then
     echo "*** System restart required ***" > "$R/run/reboot-required"
     grep -qxF "linux-image-$NEWEST" "$R/run/reboot-required.pkgs" 2>/dev/null || echo "linux-image-$NEWEST" >> "$R/run/reboot-required.pkgs"

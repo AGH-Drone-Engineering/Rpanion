@@ -38,7 +38,7 @@ Rpanion installs wfb-ng with `deploy/install_from_source.sh`, so `deploy/update.
 
 The drone and the GS install the driver and wfb-ng with `deploy/install_wfb.sh`. Supported: Debian trixie and bookworm, Ubuntu noble, jammy and focal; amd64, arm64 and armhf.
 
-It installs the headers of the running kernel, the kernel and headers meta-packages, the RTL88x2EU driver with DKMS, wfb-ng from `https://apt.wfb-ng.org/` held at the version pinned in `deploy/wfb/versions.env`, and the NetworkManager and driver options files. The meta-packages can upgrade the kernel: the GS installer, `install_from_source.sh` and `update.sh` then end with `Reboot required: sudo reboot`.
+It installs the headers of the running kernel, the kernel and headers meta-packages, the RTL88x2EU driver with DKMS, wfb-ng from `https://apt.wfb-ng.org/` held at the version pinned in `deploy/wfb/versions.env`, and the NetworkManager and driver options files. The card is named `wfb0`, so the onboard Wi-Fi is always `wlan0`. The meta-packages can upgrade the kernel; after a kernel upgrade or changed driver options the GS installer, `install_from_source.sh` and `update.sh` end with `Reboot required: sudo reboot`.
 
 ## Setup
 

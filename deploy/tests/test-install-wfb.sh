@@ -115,7 +115,7 @@ not_logged "no dkms-install.sh" "dkms-install"
 check "Makefile i386 off" "$(grep -c '^CONFIG_PLATFORM_I386_PC = n' "$TMP/root/usr/src/wfb-driver-src/Makefile")" 1
 check "Makefile arm64 on" "$(grep -c '^CONFIG_PLATFORM_ARM64_RPI = y' "$TMP/root/usr/src/wfb-driver-src/Makefile")" 1
 check "dkms source tree" "$([ -f "$TMP/root/usr/src/realtek-rtl88x2eu-5.15.0.1~20230815/dkms.conf" ] && echo yes)" yes
-check "modprobe conf" "$(cat "$TMP/root/etc/modprobe.d/10-wfb-rtl88x2eu.conf")" "options 8812eu rtw_regd_src=1 rtw_tx_pwr_by_rate=0 rtw_tx_pwr_lmt_enable=0"
+check "modprobe conf" "$(grep -v "^#" "$TMP/root/etc/modprobe.d/10-wfb-rtl88x2eu.conf")" "options 8812eu rtw_regd_src=1 rtw_tx_pwr_by_rate=0 rtw_tx_pwr_lmt_enable=0 ifname=wfb%d"
 check "NetworkManager conf" "$(cat "$TMP/root/etc/NetworkManager/conf.d/99-wfb-unmanaged.conf")" "$(printf '[keyfile]\nunmanaged-devices=driver:rtl88x2eu')"
 check "no reboot notice" "$([ -e "$TMP/root/run/reboot-required" ] && echo yes)" ""
 not_logged "no legacy headers" "raspberrypi-kernel-headers"
@@ -137,6 +137,16 @@ run --role x; check "role x: exits 1" "$?" 1
 grep -q usage "$TMP/out" && ok "role x: usage printed" || fail "role x: usage printed"
 run --role; check "role without value: exits 1" "$?" 1
 not_logged "role x: nothing installed" "apt-get install"
+
+# driver loaded with older options: names change only after a reboot
+touch "$TMP/dkms-installed"; mkdir -p "$TMP/root/sys/module/8812eu"
+echo "options 8812eu rtw_regd_src=1" > "$TMP/root/etc/modprobe.d/10-wfb-rtl88x2eu.conf"
+run; check "options changed: exits 0" "$?" 0
+check "options changed: reboot-required" "$([ -e "$TMP/root/run/reboot-required" ] && echo yes)" yes
+grep -qF "driver options changed" "$TMP/out" && ok "options changed: message" || fail "options changed: message"
+rm -f "$TMP/root/run/reboot-required"
+run; check "options unchanged: no reboot notice" "$([ -e "$TMP/root/run/reboot-required" ] && echo yes)" ""
+rm -rf "$TMP/root/sys"
 
 touch "$TMP/dkms-installed"
 run; check "second run: exits 0" "$?" 0
