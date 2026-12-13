@@ -31,7 +31,8 @@ npm ci && npm run build
 deploy/install_from_source.sh
 ```
 
-`deploy/install_from_source.sh` installs the package dependencies listed in `package.json`, creates the `rpanion` user,
+`deploy/install_from_source.sh` installs the package dependencies listed in `package.json`, on Raspberry Pi OS also
+the camera plugin `gstreamer1.0-libcamera`, creates the `rpanion` user,
 `python/.venv`, `/etc/rpanion-server`, the wfb-ng driver and package, the sudoers rules and the `rpanion-server` systemd unit, which runs
 `node server/index.js` from the checkout. The web UI is then at `http://<device IP>`; login `admin` / `admin`.
 
