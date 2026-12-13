@@ -23,7 +23,7 @@ Node.js 24 from NodeSource, as for the `.deb`, then:
 ```
 git clone https://github.com/AGH-Drone-Engineering/Rpanion.git ~/Rpanion-server
 cd ~/Rpanion-server/deploy
-./RasPi3-4-5-deploy.sh      # system setup: access point, Ethernet profiles, terminal, memory limits; reboots
+./RasPi3-4-5-deploy.sh      # system setup: access point, Ethernet profiles, terminal, memory limits; reboots, log in again to continue
 cd ~/Rpanion-server/deploy
 ./devExtras.sh              # mavlink-routerd into the checkout root
 cd ~/Rpanion-server
