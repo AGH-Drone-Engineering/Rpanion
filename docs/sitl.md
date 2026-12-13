@@ -1,16 +1,17 @@
 # SITL
 
-ArduCopter 4.6.3 and PX4 v1.18.0 simulated on the Pi, for running facade scripts without a flight controller.
+ArduCopter 4.6.3 and PX4 v1.18.0 simulated on the Pi, for running facade scripts without a flight controller. Files: [`sitl/`](../sitl/); commands run in `sitl/`.
 
 ## Setup
 
 ```sh
+cd sitl
 ./setup.sh          # both
 ./setup.sh --ardu   # ArduCopter only
 ./setup.sh --px4    # PX4 only
 ```
 
-Clones and builds the autopilots into `ardupilot/` and `px4/` in this folder. Both take about 20 minutes on a CM5 and use about 4 GB.
+Clones and builds the autopilots into `sitl/ardupilot/` and `sitl/px4/`. Both take about 20 minutes on a CM5 and use about 4 GB.
 
 ## Run
 
