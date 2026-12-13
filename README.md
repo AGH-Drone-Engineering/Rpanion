@@ -62,9 +62,9 @@ with Drone() as d:
     d.fc.wait_done()
 ```
 
-**[ROS 2](ros/README.md)**: ROS 2 Jazzy with MAVROS in Docker; camera frames from the vision buffer.
+**[ROS 2](docs/ros.md)**: ROS 2 Jazzy with MAVROS in Docker; camera frames from the vision buffer.
 
-**[SITL](sitl/README.md)**: ArduCopter and PX4 simulated on the Pi for facade scripts, with an example mission.
+**[SITL](docs/sitl.md)**: ArduCopter and PX4 simulated on the Pi for facade scripts, with an example mission.
 
 **[Terminal](docs/terminal.md)**
 - Shell as `pi` in the browser, in tabs; programs keep running when the browser is closed or the session is broken (tmux).
