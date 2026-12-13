@@ -10,7 +10,7 @@ Digital radio link between the drone and one ground station (GS) with [wfb-ng](h
 
 ### Ground station
 
-Raspberry Pi 4 or 5, Raspberry Pi OS trixie or bookworm, one RTL8812EU card.
+Raspberry Pi 4 or 5, Raspberry Pi OS trixie or bookworm, one RTL8812EU card. Plug in the card with antennas fitted before running the script; the drone does not have to be on.
 
 ```
 git clone <repository URL> Rpanion-server
@@ -110,7 +110,17 @@ With **Stream Protocol** `wfb-ng` the camera streams to the link instead of a ne
 
 ## Troubleshooting
 
-`sudo ./check.sh` in `ground-station/` checks the installed GS: one PASS or FAIL line per check and `SUMMARY: N passed, M failed`.
+`sudo ./check.sh` in `ground-station/` checks the installed GS: one PASS or FAIL line per check and `SUMMARY: N passed, M failed`. The checks need the card plugged in, not a link to the drone.
+
+| Check | Passes when |
+| --- | --- |
+| `net:wifi` | `wlan0` is connected to a Wi-Fi network or the `WiFiAP` hotspot is on |
+| `service:rpanion-wifi-watchdog` | the Wi-Fi watchdog runs |
+| `wfb-ng card` | a card with the RTL88x2EU driver is plugged in |
+| `net:unmanaged:<card>`, `rfkill:<card>` | NetworkManager does not manage the card and the card is not blocked |
+| `driver:8812eu` | the driver is built for the running kernel |
+| `service:wifibroadcast@gs1`, `net:gs-wfb1` | the link service runs and the tunnel interface has `10.5.1.1` |
+| `listen:udp14551`, `listen:tcp8554`, `web:80` | MAVLink, RTSP and the web app accept connections |
 
 ### Card removed
 
