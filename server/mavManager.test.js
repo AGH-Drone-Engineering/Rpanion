@@ -344,6 +344,57 @@ describe('MAVLink Functions', function () {
     m.close()
   })
 
+  it('#flightModeName() for ArduPilot vehicle types and PX4', function () {
+    const m = new mavManager(2, '127.0.0.1', 17150)
+    try {
+      assert.equal(m.flightModeName(), '')
+      m.statusFWName = 3
+      m.statusVehType = 2
+      m.statusCustomMode = 5
+      assert.equal(m.flightModeName(), 'LOITER')
+      m.statusVehType = 1
+      m.statusCustomMode = 10
+      assert.equal(m.flightModeName(), 'AUTO')
+      m.statusVehType = 10
+      m.statusCustomMode = 4
+      assert.equal(m.flightModeName(), 'HOLD')
+      m.statusVehType = 2
+      m.statusCustomMode = 250
+      assert.equal(m.flightModeName(), 'Mode 250')
+      m.statusFWName = 12
+      m.statusCustomMode = (4 << 16) | (4 << 24)
+      assert.equal(m.flightModeName(), 'MISSION')
+      m.statusCustomMode = 3 << 16
+      assert.equal(m.flightModeName(), 'POSCTL')
+      m.statusFWName = 0
+      assert.equal(m.flightModeName(), '')
+    } finally {
+      m.close()
+    }
+  })
+
+  it('#receiveSysStatus() stores the battery, unreported values as null', function () {
+    const m = new mavManager(2, '127.0.0.1', 15401)
+    try {
+      // heartbeat from 42/150 selects the vehicle
+      m.inStream.write(Buffer.from([0xfd, 0x09, 0x00, 0x00, 0x07, 0x2a, 0x96, 0x00, 0x00, 0x00, 0x44, 0x00, 0x00, 0x00, 0x05, 0x03, 0x2d, 0x0d, 0x02, 0x7e, 0xfd]))
+      const protocol = new MavLinkProtocolV2(42, 150)
+      const sys = (voltage, current, remaining, seq) => {
+        const msg = new common.SysStatus()
+        msg.voltageBattery = voltage
+        msg.currentBattery = current
+        msg.batteryRemaining = remaining
+        return protocol.serialize(msg, seq)
+      }
+      m.inStream.write(sys(12420, 321, 76, 1))
+      assert.deepStrictEqual(m.battery, { voltage: 12.42, current: 3.21, remaining: 76 })
+      m.inStream.write(sys(0xffff, -1, -1, 2))
+      assert.deepStrictEqual(m.battery, { voltage: null, current: null, remaining: null })
+    } finally {
+      m.close()
+    }
+  })
+
   it('#autopilotFromID()', function () {
     const m = new mavManager(2, '127.0.0.1', 17100)
 

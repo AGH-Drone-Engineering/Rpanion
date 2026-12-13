@@ -9,7 +9,7 @@ import StatusDot from './components/ui/StatusDot.jsx'
 import SystemMonitor from './components/SystemMonitor.jsx'
 import NetworkStatus from './components/NetworkStatus.jsx'
 import { cameraState, cloudState, fcState, ntripState, ntripText, pppState } from './components/ui/status.js'
-import { formatByteRate } from './components/ui/format.js'
+import { formatByteRate, formatBattery } from './components/ui/format.js'
 import { canStartTelemetry, telemetryRequest } from './components/overviewControls.js'
 
 class Home extends basePage {
@@ -20,10 +20,7 @@ class Home extends basePage {
       FCStatus: {
         conStatus: 'Not connected',
         numpackets: 0,
-        byteRate: 0,
-        vehType: '',
-        FW: '',
-        fcVersion: ''
+        byteRate: 0
       },
       NTRIPStatus: '',
       PPPStatus: '',
@@ -158,8 +155,8 @@ class Home extends basePage {
             <Section title="Flight Controller" actions={fcToggle}>
               <p><StatusDot state={fcState(conStatus)}>{conStatus}</StatusDot></p>
               <dl className="kv mb-0">
-                <dt>Vehicle</dt><dd>{fc.vehType || '-'}</dd>
-                <dt>Firmware</dt><dd>{[fc.FW, fc.fcVersion].filter(Boolean).join(' ') || '-'}</dd>
+                <dt>Flight mode</dt><dd>{fc.flightMode || '-'}</dd>
+                <dt>Battery</dt><dd>{formatBattery(fc.battery)}</dd>
                 <dt>Packets</dt><dd>{fc.numpackets ?? 0}</dd>
                 <dt>Data rate</dt><dd>{formatByteRate(fc.byteRate ?? 0)}</dd>
               </dl>

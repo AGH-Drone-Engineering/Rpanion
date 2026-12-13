@@ -21,3 +21,13 @@ export function formatByteRate (bytesPerSec) {
   const s = scale(bytesPerSec, 0)
   return s === null ? '-' : `${s}/s`
 }
+
+// SYS_STATUS battery: "12.4 V · 3.2 A · 76%", unreported values omitted
+export function formatBattery (battery) {
+  if (!battery) return '-'
+  const parts = []
+  if (battery.voltage !== null && battery.voltage !== undefined) parts.push(`${battery.voltage.toFixed(1)} V`)
+  if (battery.current !== null && battery.current !== undefined) parts.push(`${battery.current.toFixed(1)} A`)
+  if (battery.remaining !== null && battery.remaining !== undefined) parts.push(`${battery.remaining}%`)
+  return parts.length > 0 ? parts.join(' · ') : '-'
+}

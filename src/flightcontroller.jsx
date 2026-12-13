@@ -6,7 +6,7 @@ import Form from 'react-bootstrap/Form';
 import LockedHint from './components/ui/LockedHint.jsx';
 import HelpTip from './components/ui/HelpTip.jsx';
 import { fcState } from './components/ui/status.js';
-import { formatByteRate } from './components/ui/format.js';
+import { formatByteRate, formatBattery } from './components/ui/format.js';
 
 const LOCKED_TEXT = 'Stop telemetry first to change this';
 
@@ -242,6 +242,7 @@ class FCPage extends basePage {
   renderContent() {
     const locked = this.state.telemetryStatus;
     const fc = this.state.FCStatus;
+    const pos = fc.vehiclePosition && fcState(fc.conStatus) !== 'off' ? fc.vehiclePosition : null;
     const isUART = this.state.selInputType === null || this.state.selInputType === 'UART';
     return (
       <div>
@@ -253,14 +254,14 @@ class FCPage extends basePage {
             {[
               ['Vehicle', fc.vehType || '-'],
               ['Firmware', [fc.FW, fc.fcVersion].filter(Boolean).join(' ') || '-'],
+              ['Flight mode', fc.flightMode || '-'],
+              ['Battery', formatBattery(fc.battery)],
               ['Packets', fc.numpackets ?? 0],
               ['Data rate', formatByteRate(fc.byteRate ?? 0)],
               ['Drone-facade', fc.facadeConnected ? 'Connected (1/192)' : 'Not connected'],
-              ...(fc.vehiclePosition && fcState(fc.conStatus) !== 'off' ? [
-                ['Position', fc.vehiclePosition.lat === 0 && fc.vehiclePosition.lon === 0 ? 'No fix' : `${fc.vehiclePosition.lat.toFixed(7)}, ${fc.vehiclePosition.lon.toFixed(7)}`],
-                ['Altitude', `${fc.vehiclePosition.relAlt.toFixed(2)}m (Rel) / ${fc.vehiclePosition.alt.toFixed(2)}m (MSL)`],
-                ['Heading', `${fc.vehiclePosition.hdg.toFixed(0)}°`]
-              ] : [])
+              ['Position', pos ? (pos.lat === 0 && pos.lon === 0 ? 'No fix' : `${pos.lat.toFixed(7)}, ${pos.lon.toFixed(7)}`) : '-'],
+              ['Altitude', pos ? `${pos.relAlt.toFixed(2)}m (Rel) / ${pos.alt.toFixed(2)}m (MSL)` : '-'],
+              ['Heading', pos ? `${pos.hdg.toFixed(0)}°` : '-']
             ].map(([label, value]) => (
               <React.Fragment key={label}>
                 <dt>{label}</dt>
