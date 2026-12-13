@@ -143,6 +143,16 @@ button.nav-item-link {
   overflow-wrap: anywhere;
 }
 
+.ip-line {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.75em;
+}
+
+.net-rate {
+  white-space: nowrap;
+}
+
 .app-main {
   margin-left: var(--app-sidebar-width);
   padding: 1.25rem 1.5rem 2rem;

@@ -1084,8 +1084,11 @@ io.on('connection', function (socket) {
   if (FCStatusLoop !== null) {
     return
   }
+  // Counters from the previous start would average the rates over the stopped time
+  networkManager.networkRates()
   // send Flight Controller and NTRIP status out 1 per second
   FCStatusLoop = setInterval(function () {
+    io.sockets.emit('NetworkRates', networkManager.networkRates())
     io.sockets.emit('FCStatus', fcManager.getSystemStatus())
     io.sockets.emit('NTRIPStatus', ntripClient.conStatusStr())
     io.sockets.emit('CloudUploadStatus', cloud.conStatusStr())

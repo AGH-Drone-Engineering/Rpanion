@@ -57,6 +57,66 @@ describe('Network Functions', function () {
     }
   })
 
+  it('#interfaceRates() averages byte counters between calls', function () {
+    const net = fs.mkdtempSync(path.join(os.tmpdir(), 'rpanion-sysnet-'))
+    const counters = (iface, rx, tx) => {
+      fs.mkdirSync(path.join(net, iface, 'statistics'), { recursive: true })
+      fs.writeFileSync(path.join(net, iface, 'statistics', 'rx_bytes'), `${rx}\n`)
+      fs.writeFileSync(path.join(net, iface, 'statistics', 'tx_bytes'), `${tx}\n`)
+    }
+    try {
+      counters('wlan0', 1000, 500)
+      counters('lo', 0, 0)
+      assert.deepStrictEqual(networkManager.interfaceRates(net, 10000), {})
+      counters('wlan0', 21000, 1500)
+      assert.deepStrictEqual(networkManager.interfaceRates(net, 20000), { wlan0: { rx: 2000, tx: 100 } })
+      // recreated interface: counters back at 0
+      counters('wlan0', 10, 10)
+      assert.deepStrictEqual(networkManager.interfaceRates(net, 30000), {})
+    } finally {
+      fs.rmSync(net, { recursive: true, force: true })
+    }
+  })
+
+  it('#networkRates() sums the wfb-ng radio cards, not the tunnel', function () {
+    const net = fs.mkdtempSync(path.join(os.tmpdir(), 'rpanion-sysnet-'))
+    const counters = (iface, rx, tx) => {
+      fs.mkdirSync(path.join(net, iface, 'statistics'), { recursive: true })
+      fs.writeFileSync(path.join(net, iface, 'statistics', 'rx_bytes'), `${rx}\n`)
+      fs.writeFileSync(path.join(net, iface, 'statistics', 'tx_bytes'), `${tx}\n`)
+    }
+    const card = (iface, driver) => {
+      fs.mkdirSync(path.join(net, 'drivers', driver), { recursive: true })
+      fs.mkdirSync(path.join(net, iface, 'device'), { recursive: true })
+      fs.symlinkSync(path.join(net, 'drivers', driver), path.join(net, iface, 'device', 'driver'))
+    }
+    try {
+      card('wlan1', 'rtl88x2eu')
+      card('wfb0', 'rtl88xxau')
+      card('wlan0', 'brcmfmac')
+      counters('wlan1', 0, 0)
+      counters('wfb0', 0, 0)
+      counters('wlan0', 0, 0)
+      counters('drone-wfb', 0, 0)
+      assert.deepStrictEqual(networkManager.networkRates(net, 10000), { interfaces: {}, wfb: null })
+      counters('wlan1', 100, 20000)
+      counters('wfb0', 50, 10000)
+      counters('wlan0', 5000, 5000)
+      counters('drone-wfb', 300, 300)
+      assert.deepStrictEqual(networkManager.networkRates(net, 20000), {
+        interfaces: {
+          wlan1: { rx: 10, tx: 2000 },
+          wfb0: { rx: 5, tx: 1000 },
+          wlan0: { rx: 500, tx: 500 },
+          'drone-wfb': { rx: 30, tx: 30 }
+        },
+        wfb: { rx: 15, tx: 3000 }
+      })
+    } finally {
+      fs.rmSync(net, { recursive: true, force: true })
+    }
+  })
+
   it('#getIPv4Addresses() skips loopback and IPv6', function () {
     const addresses = networkManager.getIPv4Addresses({
       lo: [{ family: 'IPv4', address: '127.0.0.1', internal: true }],

@@ -8,6 +8,7 @@ const { execFile } = require('child_process')
 const util = require('util')
 const fs = require('fs')
 const os = require('os')
+const path = require('path')
 const settings = require('settings-store')
 const nmcli = require('./nmcli')
 const ipCommand = require('./ipCommand')
@@ -112,6 +113,56 @@ function getIPv4Addresses (ifaces = os.networkInterfaces()) {
 }
 
 // Wi-Fi and Ethernet devices with their active profile and IPv4 addresses; wfb-ng cards excluded
+// Counters of the previous call per statistics directory: a rate is the average since then
+const lastCounters = new Map()
+
+// { iface: { rx, tx } } in bytes per second, from the second call on
+function interfaceRates (sysClassNet = '/sys/class/net', now = Date.now()) {
+  const rates = {}
+  let names = []
+  try {
+    names = fs.readdirSync(sysClassNet)
+  } catch (e) {
+    return rates
+  }
+  for (const iface of names) {
+    if (iface === 'lo') continue
+    const dir = path.join(sysClassNet, iface, 'statistics')
+    let rx, tx
+    try {
+      rx = Number(fs.readFileSync(path.join(dir, 'rx_bytes'), 'utf8'))
+      tx = Number(fs.readFileSync(path.join(dir, 'tx_bytes'), 'utf8'))
+    } catch (e) {
+      continue
+    }
+    const prev = lastCounters.get(dir)
+    lastCounters.set(dir, { rx, tx, now })
+    // counters restart from 0 when an interface is recreated
+    if (prev && now > prev.now && rx >= prev.rx && tx >= prev.tx) {
+      const seconds = (now - prev.now) / 1000
+      rates[iface] = { rx: (rx - prev.rx) / seconds, tx: (tx - prev.tx) / seconds }
+    }
+  }
+  return rates
+}
+
+// wfb-ng radio cards have a device; the tunnel (drone-wfb, gs-wfb) is a tun interface whose
+// traffic is already counted on the cards
+function isWfbCard (iface, sysClassNet) {
+  return isWfbInterface(iface, sysClassNet) && fs.existsSync(path.join(sysClassNet, iface, 'device'))
+}
+
+// { interfaces: { iface: { rx, tx } }, wfb: { rx, tx } summed over the wfb-ng cards, or null }
+function networkRates (sysClassNet = '/sys/class/net', now = Date.now()) {
+  const interfaces = interfaceRates(sysClassNet, now)
+  let wfb = null
+  for (const [iface, rate] of Object.entries(interfaces)) {
+    if (!isWfbCard(iface, sysClassNet)) continue
+    wfb = { rx: (wfb ? wfb.rx : 0) + rate.rx, tx: (wfb ? wfb.tx : 0) + rate.tx }
+  }
+  return { interfaces, wfb }
+}
+
 async function getLinkStatus (sysClassNet = '/sys/class/net') {
   const out = await nmcli.run(['-t', '-f', 'DEVICE,TYPE,STATE,CONNECTION', 'dev'])
   const addresses = getIPv4Addresses()
@@ -590,6 +641,8 @@ module.exports = {
   addConnection,
   getWirelessStatus,
   getLinkStatus,
+  interfaceRates,
+  networkRates,
   setWirelessStatus,
   getWifiScan,
   getEthernetAliases,
