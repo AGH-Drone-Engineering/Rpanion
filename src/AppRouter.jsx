@@ -12,6 +12,7 @@ import AdhocConfig from './adhocwifi.jsx'
 import CloudConfig from './cloud.jsx'
 import VPN from './vpnconfig.jsx'
 import PPPPage from './ppp.jsx'
+import WfbPage from './wfb.jsx'
 import MorePage from './more.jsx'
 import Login from './login.jsx'
 import AppShell from './components/shell/AppShell.jsx'
@@ -80,6 +81,7 @@ function AppRouter () {
         <Route path="/video" element={<VideoPage />} />
         <Route path="/flightlogs" element={<LogBrowser />} />
         <Route path="/network" element={<NetworkConfig />} />
+        <Route path="/wfb" element={<WfbPage />} />
         <Route path="/terminal" element={<Suspense fallback={null}><TerminalPage /></Suspense>} />
         <Route path="/system" element={<SystemPage />} />
         <Route path="/ntrip" element={<NTRIPPage />} />

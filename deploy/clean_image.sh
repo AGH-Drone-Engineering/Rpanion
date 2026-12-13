@@ -203,6 +203,11 @@ fi
 empty_dir "$ROOT/etc/wireguard"
 rm_f "$ROOT"/etc/systemd/system/multi-user.target.wants/wg-quick@*.service
 
+## wfb-ng: drone key, link config, link autostart
+rm_f "$ROOT/etc/drone.key" "$ROOT/etc/drone.key.prev" "$ROOT/etc/wifibroadcast.cfg" "$ROOT/etc/wifibroadcast.cfg.prev" \
+    "$ROOT/etc/systemd/system/multi-user.target.wants/wifibroadcast.service" \
+    "$ROOT"/etc/systemd/system/wifibroadcast.service.wants/wifibroadcast@*.service
+
 ## NetworkManager: product profiles only
 NM_DIR="$ROOT/etc/NetworkManager/system-connections"
 AP_FOUND=0

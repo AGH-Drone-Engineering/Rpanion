@@ -54,6 +54,8 @@ cat > "$TMP/bin/systemctl" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$STATE/systemctl.log"
 case "$*" in
+    "is-enabled --quiet wifibroadcast@drone") [ "${WFB_WAS_ENABLED:-0}" = 1 ] ;;
+    "enable wifibroadcast@drone") [ "${FAIL_WFB_ENABLE:-}" != 1 ] ;;
     "is-active --quiet avahi-daemon") [ "${AVAHI_ACTIVE:-1}" = 1 ] ;;
     "restart avahi-daemon")
         echo restart >> "$STATE/avahi.log"
@@ -222,6 +224,7 @@ run_reset() {
         RPANION_LOGS_DIR="$STATE/logs" RPANION_WG_DIR="$STATE/wg" RPANION_NM_CON_DIR=/etc/nm \
         RPANION_ETH_ALIAS_FILE="$STATE/eth-alias" RPANION_WIFI_CONFIG="$STATE/wifi" \
         RPANION_WIFI_STATE_DIR="$STATE/wifi-run" RPANION_SSH_HOME="$STATE/home" \
+        RPANION_WFB_CFG="$STATE/wfb.cfg" RPANION_WFB_KEY="$STATE/wfb.key" \
         bash "$HELPER" "$@" >"$STATE/out" 2>&1
 }
 reset_env
@@ -259,5 +262,161 @@ printf 'u1:/etc/nm/home.nmconnection\n' > "$STATE/saved"
 FAIL_NMCLI_ADD=1 run_reset factoryreset-network
 check "failed profile creation: device name still set" "$(cat "$STATE/hostname")" rpanion
 check "failed profile creation: all three attempted" "$(grep -c "not created" "$STATE/out")" 3
+
+# wfb subcommands
+run_wfb() {
+    PATH="$TMP/bin:$PATH" RPANION_LOCK_FILE="$STATE/lock" RPANION_WFB_CFG="$STATE/wfb.cfg" RPANION_WFB_KEY="$STATE/wfb.key" \
+        bash "$HELPER" wfb "$@" >"$STATE/out" 2>&1
+}
+cat > "$TMP/wfb-expected" <<'EOF2'
+[common]
+wifi_channel = 165
+wifi_region = 'BO'
+wifi_txpower = 500
+
+[base]
+bandwidth = 20
+mcs_index = 1
+stbc = 1
+ldpc = 0
+short_gi = False
+
+[mavlink]
+inject_rssi = True
+mavlink_sys_id = 3
+fec_k = 1
+fec_n = 2
+fec_timeout = 30
+
+[tunnel]
+fec_k = 1
+fec_n = 2
+fec_timeout = 20
+
+[video]
+fec_k = 8
+fec_n = 12
+
+[drone]
+link_domain = "imav"
+
+[drone_video]
+peer = 'listen://127.0.0.1:5602'
+
+[drone_mavlink]
+peer = 'listen://127.0.0.1:14543'
+
+[drone_tunnel]
+ifaddr = '10.5.3.2/24'
+EOF2
+setup rpanion none
+run_wfb apply 165 20 BO 1 1 0 False imav 10.5.3.2/24 500; check "wfb apply exits 0" "$?" 0
+cmp -s "$STATE/wfb.cfg" "$TMP/wfb-expected" && ok "wfb apply renders the config" || fail "wfb apply renders the config"
+check "wfb config mode" "$(stat -c %a "$STATE/wfb.cfg")" 644
+check "wfb apply leaves no temp file" "$(ls -A "$STATE" | grep -c 'wfb.cfg.')" 0
+cp "$STATE/wfb.cfg" "$TMP/wfb-before"
+wfb_bad() {
+    run_wfb apply "$@"; local rc=$?
+    if [ "$rc" = 2 ] && cmp -s "$STATE/wfb.cfg" "$TMP/wfb-before"; then ok "wfb apply rejects: $*"; else fail "wfb apply rejects: $* (exit $rc)"; fi
+}
+wfb_bad 165 40 BO 1 1 0 False imav 10.5.3.2/24 500
+wfb_bad 165 20 BO 1 1 0 False 'a"b' 10.5.3.2/24 500
+wfb_bad 165 20 BO 1 1 0 False imav 10.5.3.2 500
+wfb_bad 165 20 BO 1 1 0 False imav 10.5.3.2/24 3151
+wfb_bad 165 20 BO 1 1 0 false imav 10.5.3.2/24 500
+wfb_bad 0 20 BO 1 1 0 False imav 10.5.3.2/24 500
+wfb_bad 7126 20 BO 1 1 0 False imav 10.5.3.2/24 500
+wfb_bad -1 20 BO 1 1 0 False imav 10.5.3.2/24 500
+wfb_bad 165 20 bo 1 1 0 False imav 10.5.3.2/24 500
+wfb_bad 165 20 BOO 1 1 0 False imav 10.5.3.2/24 500
+wfb_bad 165 20 BO 8 1 0 False imav 10.5.3.2/24 500
+wfb_bad 165 20 BO 1 4 0 False imav 10.5.3.2/24 500
+wfb_bad 165 20 BO 1 1 2 False imav 10.5.3.2/24 500
+wfb_bad 165 20 BO 1 1 0 False '' 10.5.3.2/24 500
+wfb_bad 165 20 BO 1 1 0 False "$(printf 'a%.0s' {1..33})" 10.5.3.2/24 500
+wfb_bad 165 20 BO 1 1 0 False imav 10.5.3.256/24 500
+wfb_bad 165 20 BO 1 1 0 False imav 10.5.3.2/7 500
+wfb_bad 165 20 BO 1 1 0 False imav 10.5.3.2/31 500
+wfb_bad 165 20 BO 1 1 0 False imav 10.5.3/24 500
+wfb_bad 165 20 BO 1 1 0 False imav 10.5.3.2/24 ' 5'
+wfb_bad 165 20 BO 1 1 0 False imav 10.5.3.2/24
+wfb_bad 165 20 BO 1 1 0 False imav 10.5.3.2/24 500 extra
+LC_ALL=en_GB.UTF-8 run_wfb apply 165 20 BO 1 1 0 False imé 10.5.3.2/24 500; check "wfb apply rejects non-ASCII link_domain under en_GB.UTF-8" "$?" 2
+LC_ALL=en_GB.UTF-8 run_wfb apply ١٦٥ 20 BO 1 1 0 False imav 10.5.3.2/24 500; check "wfb apply rejects non-ASCII digits under en_GB.UTF-8" "$?" 2
+LC_ALL=en_GB.UTF-8 run_wfb apply 165 20 BÉ 1 1 0 False imav 10.5.3.2/24 500; check "wfb apply rejects non-ASCII region under en_GB.UTF-8" "$?" 2
+cmp -s "$STATE/wfb.cfg" "$TMP/wfb-before" && ok "locale rejects leave the config unchanged" || fail "locale rejects leave the config unchanged"
+run_wfb apply 7125 10 A1 7 3 1 True a_b-9 255.0.0.1/8 3150; check "wfb apply accepts the limits" "$?" 0
+run_wfb apply 1 20 BO 0 0 0 False x 10.5.3.2/30 0; check "wfb apply accepts the lower limits" "$?" 0
+
+ARGS="165 20 BO 1 1 0 False imav 10.5.3.2/24 500"
+rm -f "$STATE/wfb.cfg" "$STATE/wfb.key" "$STATE/systemctl.log"
+# shellcheck disable=SC2086
+head -c 64 /dev/zero | run_wfb install $ARGS; check "wfb install exits 0" "$?" 0
+check "wfb key size" "$(stat -c %s "$STATE/wfb.key")" 64
+check "wfb key mode" "$(stat -c %a "$STATE/wfb.key")" 600
+cmp -s "$STATE/wfb.cfg" "$TMP/wfb-expected" && ok "wfb install renders the config" || fail "wfb install renders the config"
+check "wfb install commands" "$(tr '\n' '|' < "$STATE/systemctl.log")" "is-enabled --quiet wifibroadcast@drone|enable wifibroadcast.service|enable wifibroadcast@drone|restart wifibroadcast@drone|"
+check "wfb install leaves no temp or backup file" "$(ls -A "$STATE" | grep -c 'wfb\.\(cfg\|key\)\.')" 0
+
+head -c 64 /dev/urandom > "$TMP/key1"
+# shellcheck disable=SC2086
+run_wfb install $ARGS < "$TMP/key1"
+cp "$STATE/wfb.key" "$TMP/key-before"; cp "$STATE/wfb.cfg" "$TMP/cfg-before"
+# shellcheck disable=SC2086
+head -c 63 /dev/zero | run_wfb install $ARGS; check "wfb install 63-byte key exits 2" "$?" 2
+# shellcheck disable=SC2086
+head -c 65 /dev/zero | run_wfb install $ARGS; check "wfb install 65-byte key exits 2" "$?" 2
+head -c 64 /dev/zero | run_wfb install 165 20 BO 1 1 0 False imav 10.5.3.2/24 9999; check "wfb install invalid value exits 2" "$?" 2
+run_wfb install 165 20 BO; check "wfb install wrong argument count exits 2" "$?" 2
+cmp -s "$STATE/wfb.key" "$TMP/key-before" && ok "wfb key kept after rejected input" || fail "wfb key kept after rejected input"
+cmp -s "$STATE/wfb.cfg" "$TMP/cfg-before" && ok "wfb config kept after rejected input" || fail "wfb config kept after rejected input"
+check "wfb install leaves no temp file after rejected input" "$(ls -A "$STATE" | grep -c 'wfb\.\(cfg\|key\)\.')" 0
+
+# Enable fails: previous key and config back, link state as before
+rm -f "$STATE/systemctl.log"
+# shellcheck disable=SC2086
+head -c 64 /dev/zero | FAIL_WFB_ENABLE=1 WFB_WAS_ENABLED=1 run_wfb install 36 20 BO 1 1 0 False other 10.5.3.2/24 500
+check "wfb install with failing enable exits 1" "$?" 1
+cmp -s "$STATE/wfb.key" "$TMP/key-before" && ok "failed enable: previous key restored" || fail "failed enable: previous key restored"
+cmp -s "$STATE/wfb.cfg" "$TMP/cfg-before" && ok "failed enable: previous config restored" || fail "failed enable: previous config restored"
+grep -q "^disable" "$STATE/systemctl.log" && fail "failed enable: enabled link not disabled" || ok "failed enable: enabled link not disabled"
+check "failed enable: no backup file left" "$(ls -A "$STATE" | grep -c 'wfb\.\(cfg\|key\)\.')" 0
+
+rm -f "$STATE/wfb.cfg" "$STATE/wfb.key" "$STATE/systemctl.log"
+# shellcheck disable=SC2086
+head -c 64 /dev/zero | FAIL_WFB_ENABLE=1 run_wfb install $ARGS
+check "first install with failing enable exits 1" "$?" 1
+[ -e "$STATE/wfb.cfg" ] || [ -e "$STATE/wfb.key" ] && fail "failed first install: no files left" || ok "failed first install: no files left"
+grep -qx "disable wifibroadcast@drone wifibroadcast.service" "$STATE/systemctl.log" && ok "failed first install: link disabled again" || fail "failed first install: link disabled again"
+
+rm -f "$STATE/systemctl.log"
+run_wfb enable; check "wfb enable exits 0" "$?" 0
+check "wfb enable commands" "$(tr '\n' '|' < "$STATE/systemctl.log")" "enable wifibroadcast.service|enable wifibroadcast@drone|restart wifibroadcast@drone|"
+rm -f "$STATE/systemctl.log"
+run_wfb disable; check "wfb disable exits 0" "$?" 0
+check "wfb disable commands" "$(tr '\n' '|' < "$STATE/systemctl.log")" "disable --now wifibroadcast@drone|disable wifibroadcast.service|"
+rm -f "$STATE/systemctl.log"
+run_wfb restart; check "wfb restart exits 0" "$?" 0
+check "wfb restart commands" "$(tr '\n' '|' < "$STATE/systemctl.log")" "restart wifibroadcast@drone|"
+rm -f "$STATE/systemctl.log"
+run_wfb stop; check "wfb stop exits 0" "$?" 0
+check "wfb stop commands" "$(tr '\n' '|' < "$STATE/systemctl.log")" "stop wifibroadcast@drone|"
+run_wfb bogus; check "wfb unknown subcommand exits 64" "$?" 64
+run_wfb; check "wfb without subcommand exits 64" "$?" 64
+
+# Factory reset removes the wfb files and ignores systemctl failures
+reset_env
+echo cfg > "$STATE/wfb.cfg"; echo key > "$STATE/wfb.key"
+sed -i 's/^echo "\$\*" >> "\$STATE\/systemctl.log"$/&\n[ "${FAIL_SYSTEMCTL:-}" = 1 ] \&\& exit 1/' "$TMP/bin/systemctl"
+FAIL_SYSTEMCTL=1 PATH="$TMP/bin:$PATH" RPANION_HOSTS_FILE="$STATE/hosts" RPANION_LOCK_FILE="$STATE/lock" \
+    RPANION_LOGS_DIR="$STATE/logs" RPANION_WG_DIR="$STATE/wg" RPANION_NM_CON_DIR=/etc/nm \
+    RPANION_ETH_ALIAS_FILE="$STATE/eth-alias" RPANION_WIFI_CONFIG="$STATE/wifi" \
+    RPANION_WIFI_STATE_DIR="$STATE/wifi-run" RPANION_SSH_HOME="$STATE/home" \
+    RPANION_WFB_CFG="$STATE/wfb.cfg" RPANION_WFB_KEY="$STATE/wfb.key" \
+    bash "$HELPER" factoryreset >"$STATE/out" 2>&1
+check "factoryreset with failing systemctl exits 0" "$?" 0
+[ -e "$STATE/wfb.cfg" ] || [ -e "$STATE/wfb.key" ] && fail "factoryreset removes wfb files" || ok "factoryreset removes wfb files"
+grep -q "disable --now wifibroadcast@drone" "$STATE/systemctl.log" && ok "factoryreset disables wifibroadcast@drone" || fail "factoryreset disables wifibroadcast@drone"
+grep -q "disable wifibroadcast.service" "$STATE/systemctl.log" && ok "factoryreset disables wifibroadcast.service" || fail "factoryreset disables wifibroadcast.service"
 
 [ "$FAILS" -eq 0 ] && echo "all passed" || { echo "$FAILS failed"; exit 1; }

@@ -79,6 +79,11 @@ make_tree() {
     echo bssids > "$R/var/lib/NetworkManager/seen-bssids"
     echo AP_AUTO_RECONNECT=false > "$R/etc/default/rpanion-wifi"
     echo '[Interface]' > "$R/etc/wireguard/wg0.conf"
+    mkdir -p "$R"/etc/systemd/system/{multi-user.target.wants,wifibroadcast.service.wants}
+    echo key > "$R/etc/drone.key"
+    echo cfg > "$R/etc/wifibroadcast.cfg"
+    ln -s /lib/systemd/system/wifibroadcast.service "$R/etc/systemd/system/multi-user.target.wants/wifibroadcast.service"
+    ln -s /lib/systemd/system/wifibroadcast@.service "$R/etc/systemd/system/wifibroadcast.service.wants/wifibroadcast@drone.service"
 
     echo '{"cloud":{"binUploadLink":"me@host:/x"}}' > "$R/etc/rpanion-server/config/settings.json"
     echo '[{"username":"me","passwordhash":"x"}]' > "$R/etc/rpanion-server/config/user.json"
@@ -153,6 +158,10 @@ gone "NetworkManager.conf.bak removed" "$R/etc/NetworkManager/NetworkManager.con
 gone "NM secret_key removed" "$R/var/lib/NetworkManager/secret_key"
 check "rpanion-wifi reset" "$(cat "$R/etc/default/rpanion-wifi")" "AP_AUTO_RECONNECT=true"
 gone "wireguard profile removed" "$R/etc/wireguard/wg0.conf"
+gone "wfb-ng drone key removed" "$R/etc/drone.key"
+gone "wfb-ng config removed" "$R/etc/wifibroadcast.cfg"
+gone "wfb-ng autostart removed" "$R/etc/systemd/system/multi-user.target.wants/wifibroadcast.service"
+gone "wfb-ng drone link autostart removed" "$R/etc/systemd/system/wifibroadcast.service.wants/wifibroadcast@drone.service"
 
 check "hostname" "$(cat "$R/etc/hostname")" rpanion
 check "hosts 127.0.1.1" "$(grep '^127.0.1.1' "$R/etc/hosts")" "$(printf '127.0.1.1\trpanion')"

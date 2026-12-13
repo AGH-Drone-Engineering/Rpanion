@@ -1,0 +1,12 @@
+[Unit]
+Description=Rpanion ground station RTSP server
+After=network.target
+
+[Service]
+User=rpanion
+ExecStart=/usr/bin/python3 @REPO@/ground-station/rtsp/gs-rtsp.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

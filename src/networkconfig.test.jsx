@@ -41,11 +41,11 @@ function stubFetch(overrides = {}) {
   return fn
 }
 
-async function renderPage() {
+async function renderPage(props = {}) {
   const div = document.createElement('div')
   document.body.appendChild(div)
   const root = createRoot(div)
-  await act(async () => { root.render(<NetworkConfig />) })
+  await act(async () => { root.render(<NetworkConfig {...props} />) })
   await act(async () => {})
   return { div, root }
 }
@@ -65,6 +65,19 @@ describe('NetworkConfig', () => {
     expect(div.querySelector('.deactivateConnection').disabled).toBe(true)
     act(() => root.unmount())
     div.remove()
+  })
+
+  test('the Wi-Fi interface toggle is shown by default and hidden with showWifiToggle={false}', async () => {
+    stubFetch()
+    const shown = await renderPage()
+    expect(shown.div.querySelector('#wifi-enabled-check')).not.toBeNull()
+    act(() => shown.root.unmount())
+    shown.div.remove()
+    const hidden = await renderPage({ showWifiToggle: false })
+    expect(hidden.div.querySelector('#wifi-enabled-check')).toBeNull()
+    expect(hidden.div.querySelector('#ap-autoreconnect-switch')).not.toBeNull()
+    act(() => hidden.root.unmount())
+    hidden.div.remove()
   })
 
   test('with Wi-Fi off, Activate and Add Connection are disabled with a hint', async () => {

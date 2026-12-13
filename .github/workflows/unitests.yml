@@ -62,6 +62,8 @@ jobs:
     - run: npm run testpython
     - run: rm -f ./config/settings.json
     - run: npm run testfront
+    - name: Shell tests
+      run: bash deploy/tests/test-install-wfb.sh && bash deploy/tests/test-network-setup.sh && bash deploy/tests/test-wifi-watchdog.sh && bash ground-station/tests/test-install.sh
     - run: npm run test-cov
     - run: rm -f ./config/settings.json
     

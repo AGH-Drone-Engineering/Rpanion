@@ -1,0 +1,11 @@
+rpanion ALL=(root) NOPASSWD: /usr/local/sbin/rpanion-gs-system apply *, \
+    /usr/local/sbin/rpanion-gs-system newkey *, \
+    /usr/local/sbin/rpanion-gs-system dronekey *, \
+    /usr/local/sbin/rpanion-gs-system link stop *, \
+    /usr/local/sbin/rpanion-gs-system link restart *, \
+    /usr/bin/nmcli *, \
+    /usr/sbin/iw dev * scan ap-force, \
+    /usr/sbin/ip addr add * dev *, \
+    /usr/sbin/ip addr del * dev *, \
+    /usr/bin/cat /var/lib/NetworkManager/dnsmasq-*, \
+    /usr/sbin/shutdown *

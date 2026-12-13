@@ -5,12 +5,18 @@ const RPANION_ENDPOINT = { IP: '127.0.0.1', port: 14540 }
 const DFLOGGER_ENDPOINT = { IP: '127.0.0.1', port: 14541 }
 const FACADE_ENDPOINT = { IP: '127.0.0.1', port: 14542 }
 
-const RESERVED_PORTS = [RPANION_ENDPOINT.port, DFLOGGER_ENDPOINT.port, FACADE_ENDPOINT.port]
+const WFB_ENDPOINT = { IP: '127.0.0.1', port: 14543 }
+// wfb-ng drone_video peer
+const WFB_VIDEO_ENDPOINT = { IP: '127.0.0.1', port: 5602 }
+
+const RESERVED_ENDPOINTS = [RPANION_ENDPOINT, DFLOGGER_ENDPOINT, FACADE_ENDPOINT, WFB_ENDPOINT, WFB_VIDEO_ENDPOINT]
+const RESERVED_PORTS = RESERVED_ENDPOINTS.map((e) => e.port)
+const RESERVED_TEXT = 'ports 14540-14543 and 5602 are reserved'
 
 function reservedPort (value, what) {
   const port = validPort(value)
   if (RESERVED_PORTS.includes(port)) {
-    throw new Error(what + ' ports 14540-14542 are reserved')
+    throw new Error(what + ' ' + RESERVED_TEXT)
   }
   return port
 }
@@ -46,7 +52,7 @@ function udpSection (name, mode, address, port) {
 }
 
 // Builds the mavlink-router configuration file text.
-// opts: { inputType, serialPath, baud, udpInputPort, outputs, enableTCP, enableUDPB, UDPBPort }
+// opts: { inputType, serialPath, baud, udpInputPort, outputs, enableTCP, enableUDPB, UDPBPort, enableWfb }
 function buildRouterConfig (opts) {
   const sections = []
 
@@ -57,6 +63,10 @@ function buildRouterConfig (opts) {
   // Server mode: the router learns the facade address from its first packet
   sections.push(udpSection('facade', 'Server', FACADE_ENDPOINT.IP, FACADE_ENDPOINT.port))
 
+  if (opts.enableWfb === true) {
+    sections.push(udpSection('wfb', 'Normal', WFB_ENDPOINT.IP, WFB_ENDPOINT.port))
+  }
+
   const outputs = opts.outputs || []
   for (let i = 0; i < outputs.length; i++) {
     const out = outputs[i]
@@ -64,7 +74,7 @@ function buildRouterConfig (opts) {
       throw new Error('Invalid UDP output address ' + out.IP)
     }
     validPort(out.port)
-    if (isReserved(out, FACADE_ENDPOINT)) {
+    if (RESERVED_ENDPOINTS.some((r) => isReserved(out, r))) {
       continue
     }
     sections.push(udpSection('out' + i, 'Normal', out.IP, out.port))
@@ -92,5 +102,8 @@ module.exports = {
   buildRouterConfig,
   RPANION_ENDPOINT,
   DFLOGGER_ENDPOINT,
-  FACADE_ENDPOINT
+  FACADE_ENDPOINT,
+  WFB_VIDEO_ENDPOINT,
+  RESERVED_PORTS,
+  RESERVED_TEXT
 }

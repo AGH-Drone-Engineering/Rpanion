@@ -144,16 +144,35 @@ describe('mavlink-router configuration', function () {
 
     it('rejects the UDP server port on 14540 to 14542 only when the server is enabled', function () {
       for (const port of [14540, 14541, 14542, '14541']) {
-        assert.throws(() => buildRouterConfig({ ...base, UDPBPort: port }), /UDP server ports 14540-14542/, 'port ' + port)
+        assert.throws(() => buildRouterConfig({ ...base, UDPBPort: port }), /UDP server ports 14540-14543/, 'port ' + port)
         assert.doesNotThrow(() => buildRouterConfig({ ...base, enableUDPB: false, UDPBPort: port }))
       }
-      assert.doesNotThrow(() => buildRouterConfig({ ...base, UDPBPort: 14543 }))
+      assert.doesNotThrow(() => buildRouterConfig({ ...base, UDPBPort: 14544 }))
+    })
+
+    it('rejects ports 14543 and 5602 for UDP server and UDP input', function () {
+      for (const port of [14543, 5602]) {
+        assert.throws(() => buildRouterConfig({ ...base, UDPBPort: port }), /14540-14543 and 5602/)
+        assert.throws(() => buildRouterConfig({ ...base, inputType: 'UDP', serialPath: null, udpInputPort: port }), /14540-14543 and 5602/)
+      }
+    })
+
+    it('adds the wfb endpoint only when enabled', function () {
+      assert.ok(buildRouterConfig({ ...base, enableWfb: true }).includes('[UdpEndpoint wfb]\nMode = Normal\nAddress = 127.0.0.1\nPort = 14543'))
+      assert.ok(!buildRouterConfig(base).includes('wfb'))
+    })
+
+    it('skips saved outputs on reserved loopback ports', function () {
+      for (const port of [14540, 14541, 14542, 14543, 5602]) {
+        const conf = buildRouterConfig({ ...base, enableWfb: true, outputs: [{ IP: '127.0.0.1', port }] })
+        assert.ok(!conf.includes('[UdpEndpoint out'), 'port ' + port)
+      }
     })
 
     it('rejects the UDP input port on 14540 to 14542 only for a UDP input', function () {
       const udp = { ...base, inputType: 'UDP', serialPath: null }
       for (const port of [14540, 14541, 14542, '14542']) {
-        assert.throws(() => buildRouterConfig({ ...udp, udpInputPort: port }), /UDP input ports 14540-14542/, 'port ' + port)
+        assert.throws(() => buildRouterConfig({ ...udp, udpInputPort: port }), /UDP input ports 14540-14543/, 'port ' + port)
         assert.doesNotThrow(() => buildRouterConfig({ ...base, udpInputPort: port }))
       }
       assert.doesNotThrow(() => buildRouterConfig({ ...udp, udpInputPort: 14539 }))

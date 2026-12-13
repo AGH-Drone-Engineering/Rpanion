@@ -65,6 +65,7 @@ class StreamSpec(NamedTuple):
     rotation: int = 0
     sink: str = ""
     fallback: bool = False
+    wfb: bool = False
 
 
 class VisionSpec(NamedTuple):
@@ -272,13 +273,16 @@ def stream_description(src: SourceSpec, st: StreamSpec) -> str:
     return " ! ".join(parts + list(st.filters) + encoder)
 
 
-def payloader(codec: str) -> str:
-    return "rtph265pay config-interval=1 pt=96" if codec == "H265" else "rtph264pay config-interval=1 pt=96"
+def payloader(codec: str, wfb: bool = False) -> str:
+    h265 = codec == "H265"
+    pay = "rtph265pay config-interval=1 pt={0}" if h265 else "rtph264pay config-interval=1 pt={0}"
+    pay = pay.format(97 if wfb and h265 else 96)
+    return pay + " mtu=1400" if wfb else pay
 
 
 def stream_out_description(st: StreamSpec) -> str:
     """valve_out: closed by the stream off command."""
-    return " ! ".join([valve("valve_out", drop=False), "queue name=st_out_queue", payloader(st.codec), st.sink])
+    return " ! ".join([valve("valve_out", drop=False), "queue name=st_out_queue", payloader(st.codec, st.wfb), st.sink])
 
 
 def udp_sink(host: str, port: int, multicast: bool = False) -> str:

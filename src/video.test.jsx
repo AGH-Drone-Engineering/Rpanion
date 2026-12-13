@@ -54,12 +54,17 @@ function videoData(over = {}) {
 let startBody = null
 let posts = []
 
+let wfbStatus = { enabled: false, codec: null, videoMaxKbps: null }
+
 function stubFetch(data, failing = {}) {
   vi.stubGlobal('fetch', vi.fn((url, opts) => {
     let body = {}
     if (url === '/api/videodevices') body = data
     else if (url === '/api/approot') body = { appRoot: '/app', mediaRoot: '/media' }
-    else if (url === '/api/camera/start') {
+    else if (url === '/api/wfb') {
+      if (failing[url]) return Promise.reject(new Error('offline'))
+      body = wfbStatus
+    } else if (url === '/api/camera/start') {
       startBody = JSON.parse(opts.body)
       body = { active: true, addresses: [], error: null }
     } else if (url === '/api/camera/stop') body = { active: false, error: null }
@@ -95,6 +100,7 @@ function change(el, value) {
 beforeEach(() => {
   startBody = null
   posts = []
+  wfbStatus = { enabled: false, codec: null, videoMaxKbps: null }
   localStorage.setItem('token', JSON.stringify({ token: 'abc' }))
 })
 
@@ -494,5 +500,93 @@ describe('video page, photos and recording', () => {
     const { div } = await renderPage()
     expect(div.textContent).toContain('rtsp://10.0.0.5:8554/devvideo0')
     expect(div.textContent).toContain('Not recording')
+  })
+
+  test('offers wfb-ng only while it is enabled', async () => {
+    stubFetch(videoData())
+    let { div } = await renderPage()
+    expect(options(streamField(div, 'Stream Protocol'))).toEqual(['RTSP', 'RTP'])
+    document.body.innerHTML = ''
+    wfbStatus = { enabled: true, codec: 'H264', videoMaxKbps: 6000 }
+    stubFetch(videoData())
+    ;({ div } = await renderPage())
+    expect(options(streamField(div, 'Stream Protocol'))).toEqual(['RTSP', 'RTP', 'wfb-ng'])
+  })
+
+  test('treats a failed wfb request as disabled', async () => {
+    stubFetch(videoData(), { '/api/wfb': true })
+    const { div } = await renderPage()
+    expect(options(streamField(div, 'Stream Protocol'))).toEqual(['RTSP', 'RTP'])
+  })
+
+  test('wfb transport hides the destination fields and shows the budget', async () => {
+    wfbStatus = { enabled: true, codec: 'H264', videoMaxKbps: 6000 }
+    stubFetch(videoData({ selectedTransport: 'wfb' }))
+    const { div } = await renderPage()
+    expect(streamField(div, 'Destination IP')).toBeUndefined()
+    expect(streamField(div, 'Destination Port')).toBeUndefined()
+    expect(div.textContent).toContain('wfb-ng link max ~6000 kbps')
+  })
+
+  test('wfb link max is highlighted when the bitrate is above it', async () => {
+    wfbStatus = { enabled: true, codec: 'H264', videoMaxKbps: 1000 }
+    stubFetch(videoData({ selectedTransport: 'wfb' }))
+    const { div } = await renderPage()
+    const hint = [...div.querySelectorAll('.form-text')].find(e => e.textContent.includes('wfb-ng link max'))
+    expect(hint.className).toContain('text-warning')
+  })
+
+  test('wfb transport follows the bundle codec', async () => {
+    wfbStatus = { enabled: true, codec: 'H265', videoMaxKbps: 6000 }
+    stubFetch(videoData({ selectedTransport: 'wfb' }))
+    const { div } = await renderPage()
+    expect(streamField(div, 'Compression').value).toBe('H265')
+    const h264 = [...streamField(div, 'Compression').options].find(o => o.value === 'H264')
+    expect(h264.disabled).toBe(true)
+    expect(h264.textContent).toBe('H.264 (GS expects H.265)')
+  })
+
+  test('wfb link max above the limit is highlighted at 1000 kbps with bitrate 2000', async () => {
+    wfbStatus = { enabled: true, codec: 'H264', videoMaxKbps: 1000 }
+    stubFetch(videoData({ selectedTransport: 'wfb', streamingSelection: { ...videoData().streamingSelection, selectedBitrate: 2000, transport: 'wfb' } }))
+    const { div } = await renderPage()
+    const hint = [...div.querySelectorAll('.form-text')].find(e => e.textContent === 'wfb-ng link max ~1000 kbps')
+    expect(hint.className).toContain('text-warning')
+  })
+
+  test('wfb-ng option is disabled when the bundle has video off', async () => {
+    wfbStatus = { enabled: true, codec: 'H264', videoMaxKbps: null }
+    stubFetch(videoData())
+    const { div } = await renderPage()
+    const opt = [...streamField(div, 'Stream Protocol').options].find(o => o.value === 'wfb')
+    expect(opt.disabled).toBe(true)
+    expect(opt.textContent).toBe('wfb-ng (video off in bundle)')
+  })
+
+  test('wfb-ng stays selectable for a bundle without codec and limit', async () => {
+    wfbStatus = { enabled: true, codec: null, videoMaxKbps: null }
+    stubFetch(videoData())
+    const { div } = await renderPage()
+    const opt = [...streamField(div, 'Stream Protocol').options].find(o => o.value === 'wfb')
+    expect(opt.disabled).toBe(false)
+    expect(opt.textContent).toBe('wfb-ng')
+  })
+
+  test('passthrough source codec differing from the bundle is warned', async () => {
+    wfbStatus = { enabled: true, codec: 'H265', videoMaxKbps: 6000 }
+    const data = videoData({ selectedTransport: 'wfb' })
+    data.streamingSelection.selectedDevice = data.devices[1]
+    data.streamingSelection.selectedCap = data.devices[1].caps[0]
+    stubFetch(data)
+    const { div } = await renderPage()
+    const hint = [...div.querySelectorAll('.form-text')].find(e => e.textContent === 'GS expects H.265')
+    expect(hint.className).toContain('text-warning')
+  })
+
+  test('wfb transport with wfb-ng off reports it in the status', async () => {
+    stubFetch(videoData({ active: true, selectedTransport: 'wfb' }))
+    const { div } = await renderPage()
+    expect(div.textContent).toContain('wfb-ng disabled')
+    expect(streamField(div, 'Stream Protocol').value).toBe('wfb')
   })
 })

@@ -1,3 +1,4 @@
+// Imported by ground-station/
 import Modal from 'react-bootstrap/Modal';
 import Button from 'react-bootstrap/Button';
 import Form from 'react-bootstrap/Form';
@@ -294,14 +295,16 @@ class NetworkConfig extends basePage {
   renderWifiSettings() {
     return (
       <>
-        <Form.Check
-          type="checkbox"
-          id="wifi-enabled-check"
-          label="Wi-Fi interface enabled"
-          className="mb-2"
-          checked={this.state.wirelessEnabled}
-          onChange={this.handleWifiCheckboxChange}
-        />
+        {this.props.showWifiToggle !== false && (
+          <Form.Check
+            type="checkbox"
+            id="wifi-enabled-check"
+            label="Wi-Fi interface enabled"
+            className="mb-2"
+            checked={this.state.wirelessEnabled}
+            onChange={this.handleWifiCheckboxChange}
+          />
+        )}
         <Form.Check
           type="checkbox"
           id="ap-autoreconnect-switch"

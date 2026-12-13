@@ -22,4 +22,4 @@ services:
       ros2 run mavros mavros_node --ros-args
       --params-file /opt/ros/jazzy/share/mavros/launch/apm_pluginlists.yaml
       --params-file /opt/ros/jazzy/share/mavros/launch/apm_config.yaml
-      -p fcu_url:=udp://:14543@ -p component_id:=193
+      -p fcu_url:=udp://:14544@ -p component_id:=193

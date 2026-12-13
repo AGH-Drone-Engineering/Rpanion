@@ -12,15 +12,16 @@ vi.mock('socket.io-client', () => ({
 
 beforeAll(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: false, json: () => Promise.resolve({}) })))
 })
 
-async function render (authEnabled) {
+async function render (authEnabled, props = {}) {
   const div = document.createElement('div')
   const root = createRoot(div)
   await act(async () => {
     root.render(
       <MemoryRouter initialEntries={['/controller']}>
-        <AppShell authEnabled={authEnabled}><p>content</p></AppShell>
+        <AppShell authEnabled={authEnabled} {...props}><p>content</p></AppShell>
       </MemoryRouter>
     )
   })
@@ -43,6 +44,21 @@ describe('AppShell', () => {
   test('no Logout when auth is disabled', async () => {
     const { div, root } = await render(false)
     expect(div.textContent).not.toContain('Logout')
+    root.unmount()
+  })
+
+  test('custom nav renders only its links', async () => {
+    const nav = {
+      main: [{ to: '/', label: 'Links' }, { to: '/drones', label: 'Drones' }],
+      more: [],
+      phone: [{ to: '/', label: 'Links' }, { to: '/drones', label: 'Drones' }]
+    }
+    const { div, root } = await render(true, { nav, serverStatus: false })
+    const links = [...div.querySelectorAll('.app-sidebar .nav-item-link')].map(a => a.textContent)
+    expect(links).toEqual(['Links', 'Drones', 'Logout'])
+    expect(div.textContent).not.toContain('Overview')
+    expect(div.textContent).not.toContain('More')
+    expect(div.textContent).not.toContain('Disconnected')
     root.unmount()
   })
 })

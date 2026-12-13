@@ -1,3 +1,4 @@
+// Imported by ground-station/
 import React, { useEffect, useState } from 'react'
 import PropTypes from 'prop-types'
 import { NavLink, useLocation } from 'react-router-dom'
@@ -18,16 +19,17 @@ function readToken () {
 }
 
 // socket.io connection used only for the server status dot
-function useServerConnected () {
+function useServerConnected (enabled) {
   const [connected, setConnected] = useState(false)
   useEffect(() => {
+    if (!enabled) return undefined
     const socket = io({
       extraHeaders: { authorization: `Bearer ${readToken()}` }
     })
     socket.on('connect', () => setConnected(true))
     socket.on('disconnect', () => setConnected(false))
     return () => socket.disconnect()
-  }, [])
+  }, [enabled])
   return connected
 }
 
@@ -43,10 +45,11 @@ ServerStatus.propTypes = {
   connected: PropTypes.bool.isRequired
 }
 
-const PHONE_DIRECT = PHONE_NAV.filter(n => n.to !== '/more').map(n => n.to)
+const DEFAULT_NAV = { main: MAIN_NAV, more: MORE_NAV, phone: PHONE_NAV }
 
-function AppShell ({ authEnabled, children }) {
-  const connected = useServerConnected()
+function AppShell ({ authEnabled, children, nav = DEFAULT_NAV, serverStatus = true }) {
+  const connected = useServerConnected(serverStatus)
+  const phoneDirect = nav.phone.filter(n => n.to !== '/more').map(n => n.to)
   const { pathname } = useLocation()
   const deviceName = useDeviceName()
 
@@ -58,13 +61,15 @@ function AppShell ({ authEnabled, children }) {
     <div className="app">
       <nav className="app-sidebar" aria-label="Main">
         <div className="app-brand">{deviceName}</div>
-        <div className="nav-group">{MAIN_NAV.map(link)}</div>
-        <div className="nav-group nav-group-more">
-          <div className="nav-group-title">More</div>
-          {MORE_NAV.map(link)}
-        </div>
+        <div className="nav-group">{nav.main.map(link)}</div>
+        {nav.more.length > 0 && (
+          <div className="nav-group nav-group-more">
+            <div className="nav-group-title">More</div>
+            {nav.more.map(link)}
+          </div>
+        )}
         <div className="app-sidebar-footer">
-          <ServerStatus connected={connected} />
+          {serverStatus && <ServerStatus connected={connected} />}
           <NetworkList />
           {authEnabled && (
             <LogoutButton className="nav-item-link" />
@@ -73,14 +78,16 @@ function AppShell ({ authEnabled, children }) {
       </nav>
 
       <header className="app-topbar">
-        <span className="app-topbar-title">{pageName(pathname) || deviceName}</span>
-        <ServerStatus connected={connected} />
+        <span className="app-topbar-title">{pageName(pathname, [...nav.main, ...nav.more]) || deviceName}</span>
+        {serverStatus && <ServerStatus connected={connected} />}
       </header>
 
-      <main className="app-main">{children}</main>
+      <main className="app-main">
+        {children}
+      </main>
 
       <nav className="app-bottombar" aria-label="Phone">
-        {PHONE_NAV.map(item => {
+        {nav.phone.map(item => {
           const isMore = item.to === '/more'
           return (
             <NavLink
@@ -88,7 +95,7 @@ function AppShell ({ authEnabled, children }) {
               to={item.to}
               end
               className={({ isActive }) =>
-                (isActive || (isMore && !PHONE_DIRECT.includes(pathname))) ? 'active' : ''}
+                (isActive || (isMore && !phoneDirect.includes(pathname))) ? 'active' : ''}
             >
               {item.label}
             </NavLink>
@@ -101,7 +108,13 @@ function AppShell ({ authEnabled, children }) {
 
 AppShell.propTypes = {
   authEnabled: PropTypes.bool,
-  children: PropTypes.node
+  children: PropTypes.node,
+  nav: PropTypes.shape({
+    main: PropTypes.array.isRequired,
+    more: PropTypes.array.isRequired,
+    phone: PropTypes.array.isRequired
+  }),
+  serverStatus: PropTypes.bool
 }
 
 export default AppShell

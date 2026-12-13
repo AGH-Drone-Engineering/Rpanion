@@ -103,6 +103,7 @@ There are two ways to make an image. Both copy the system, run `deploy/clean_ima
   remote-tracking refs, stashes, reflogs, the git user name and e-mail
 - Wi-Fi client and other NetworkManager profiles; only `WiFiAP`, `Ethernet-Client` and `Ethernet-Server` stay
 - WireGuard profiles, ZeroTier identity, auth tokens, joined networks in `networks.d` and peers in `peers.d`
+- the wfb-ng drone key `/etc/drone.key`, `/etc/wifibroadcast.cfg` and the link autostart
 - SSH host keys, generated again on first boot; `machine-id`, systemd random seed and credential secret
 - the Rpanion upload key in `config/ssh`, Rpanion settings, which are reset to `{}`, and all Rpanion logs and media
 - cloud-init state, system logs, journal, apt caches and lists, `/tmp`, `/var/tmp`, the swap file

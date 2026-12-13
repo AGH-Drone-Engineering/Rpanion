@@ -4,6 +4,7 @@ export const MAIN_NAV = [
   { to: '/video', label: 'Camera' },
   { to: '/flightlogs', label: 'Logs & Media' },
   { to: '/network', label: 'Network' },
+  { to: '/wfb', label: 'wfb-ng' },
   { to: '/terminal', label: 'Terminal' },
   { to: '/system', label: 'System' }
 ]
@@ -26,7 +27,7 @@ export const PHONE_NAV = [
 
 const EXTRA_TITLES = { '/more': 'More' }
 
-export function pageName (pathname) {
-  const item = [...MAIN_NAV, ...MORE_NAV].find(n => n.to === pathname)
+export function pageName (pathname, items = [...MAIN_NAV, ...MORE_NAV]) {
+  const item = items.find(n => n.to === pathname)
   return item ? item.label : (EXTRA_TITLES[pathname] || '')
 }

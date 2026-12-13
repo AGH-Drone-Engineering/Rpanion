@@ -1,5 +1,6 @@
 // Keyboard behaviour of the terminal as in Linux terminal emulators. Used with
 // xterm's attachCustomKeyEventHandler: returning false keeps xterm from handling the key.
+// Imported by ground-station/
 
 function execCopy(doc, text) {
   const area = doc.createElement('textarea');

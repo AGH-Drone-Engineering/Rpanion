@@ -1,7 +1,7 @@
 # Rpanion-server
 
 Companion-computer software for MAVLink drones. It runs on the drone's onboard computer and is configured
-from a web UI: flight controller telemetry, networking, camera streaming and recording, logs, a web terminal
+from a web UI: flight controller telemetry, networking, a wfb-ng radio link, camera streaming and recording, logs, a web terminal
 and Python scripting of the drone.
 
 Fork of [stephendade/Rpanion-server](https://github.com/stephendade/Rpanion-server).
@@ -29,6 +29,11 @@ Fork of [stephendade/Rpanion-server](https://github.com/stephendade/Rpanion-serv
 - Ethernet: DHCP client to a router; without an answer within 5 s, DHCP server at 10.0.3.1 for a direct laptop cable.
 - Static IP aliases on Ethernet for payloads; list of access point clients.
 - Ad-hoc Wi-Fi page: not tested in this fork, Enable currently fails.
+
+**[wfb-ng](docs/wfb-ng.md)**
+- Radio link to one ground station on RTL8812EU / RTL8822EU cards: MAVLink, camera video and an IP tunnel for SSH and the web UI.
+- Ground station: Raspberry Pi app in `ground-station/` with link status, radio settings, RTSP video and the GCS address.
+- Pairing: bundle file downloaded on the ground station and uploaded on the **wfb-ng** page.
 
 **[Camera and video](docs/video.md)**
 - One CSI, USB or RTSP camera, one pipeline split into outputs:
@@ -83,6 +88,7 @@ with Drone() as d:
 ## Install, build, release
 
 - Installing, supported boards: [docs/installing.md](docs/installing.md).
+- Ground station for the wfb-ng link: [docs/wfb-ng.md](docs/wfb-ng.md#ground-station).
 - Updating a device: `deploy/update.sh` in `/home/pi/Rpanion-server` updates the system packages and Rpanion-server,
   installs missing packages, restarts the service and runs the system check,
   see [docs/installing.md](docs/installing.md#updating).

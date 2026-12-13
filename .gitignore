@@ -47,3 +47,5 @@ __pycache__/
 /sitl/ardupilot
 /sitl/px4
 /sitl/run
+/ground-station/build
+/ground-station/dev-config

@@ -20,7 +20,7 @@ Contents:
 
 | Branch | What it does | Runs when |
 |---|---|---|
-| Stream | RTSP server on port 8554 or RTP/UDP push to one address; H.264 or H.265 | camera started and Stream on; RTSP encodes only while a client is connected |
+| Stream | RTSP server on port 8554, RTP/UDP push to one address, or the [wfb-ng](wfb-ng.md) radio link; H.264 or H.265 | camera started and Stream on; RTSP encodes only while a client is connected |
 | Recording | MP4 file of the encoded stream with the same resolution, frame rate, bitrate and codec | Start Recording, Record on Start, MAVLink `VIDEO_START_CAPTURE`, or a script |
 | Onboard vision buffer | raw frames in `/dev/shm/rpanion-vision`, read by scripts through `rpanion_drone` `d.camera` or `rpanion_vision` `VisionReader` | Onboard Vision Output enabled; frames are produced only while a reader is connected |
 | Photos | JPEG at the camera resolution, geotagged from the flight controller position | Take Photo, or MAVLink `IMAGE_START_CAPTURE` / `DO_DIGICAM_CONTROL` |
@@ -48,13 +48,13 @@ Settings are locked while the camera runs.
 | Setting | Values | Default |
 |---|---|---|
 | Stream | on/off; off = nothing is sent, camera runs for buffer, photos, recording | on |
-| Stream Protocol | RTSP server that clients connect to, or RTP push to one address | RTSP |
+| Stream Protocol | RTSP server that clients connect to, RTP push to one address, or wfb-ng to `127.0.0.1:5602`, see [wfb-ng](wfb-ng.md#camera); wfb-ng is offered while the link is enabled | RTSP |
 | Resolution | "Same as camera" or a smaller size with the same aspect ratio | Same as camera |
 | Framerate | divisors of the camera rate, for 30: 30, 15, 10, 6, 5, 3, 2, 1 | camera rate |
 | Compression | H.264, H.265; shown as "H.265 (not available)" when no encoder exists | H.264 |
 | Max Bitrate | 50–50000 kbps | 1100 |
 | Timestamp | clock overlay in stream and recordings | off |
-| Destination IP, Destination Port | RTP only; unicast or multicast 224–239.x.x.x | 127.0.0.1, 5600 |
+| Destination IP, Destination Port | RTP only, hidden for wfb-ng; unicast or multicast 224–239.x.x.x | 127.0.0.1, 5600 |
 | Media Destination | subdirectory of `/etc/rpanion-server/logs/media/` | empty, the media root |
 | Record on Start | start recording when the camera starts | off |
 
@@ -286,7 +286,7 @@ Header field `data_type`, a u32 at offset 48 of the global header, names the kin
 
 ### MAVLink camera
 
-With "Enable camera heartbeats" on, Node sends camera heartbeats as component 100, `MAV_COMP_ID_CAMERA`, and answers the MAVLink camera protocol: `CAMERA_INFORMATION`, `CAMERA_SETTINGS` and `VIDEO_STREAM_INFORMATION`, sent at camera start and on request; storage and capture status; `MAV_CMD_IMAGE_START_CAPTURE`, `MAV_CMD_VIDEO_START_CAPTURE`, `MAV_CMD_VIDEO_STOP_CAPTURE`, `MAV_CMD_VIDEO_START_STREAMING`, `MAV_CMD_VIDEO_STOP_STREAMING`, `MAV_CMD_SET_CAMERA_MODE` and `MAV_CMD_DO_DIGICAM_CONTROL`. With transport `off` no `VIDEO_STREAM_INFORMATION` is sent.
+With "Enable camera heartbeats" on, Node sends camera heartbeats as component 100, `MAV_COMP_ID_CAMERA`, and answers the MAVLink camera protocol: `CAMERA_INFORMATION`, `CAMERA_SETTINGS` and `VIDEO_STREAM_INFORMATION`, sent at camera start and on request; storage and capture status; `MAV_CMD_IMAGE_START_CAPTURE`, `MAV_CMD_VIDEO_START_CAPTURE`, `MAV_CMD_VIDEO_STOP_CAPTURE`, `MAV_CMD_VIDEO_START_STREAMING`, `MAV_CMD_VIDEO_STOP_STREAMING`, `MAV_CMD_SET_CAMERA_MODE` and `MAV_CMD_DO_DIGICAM_CONTROL`. With transport `off` or `wfb` no `VIDEO_STREAM_INFORMATION` is sent.
 
 - `CAMERA_INFORMATION.flags` carry `CAPTURE_IMAGE`, `CAPTURE_VIDEO`, `HAS_VIDEO_STREAM`, `HAS_MODES`, `CAN_CAPTURE_IMAGE_IN_VIDEO_MODE` and `CAN_CAPTURE_VIDEO_IN_IMAGE_MODE`. `resolutionH` and `resolutionV` are the camera mode.
 - `SET_CAMERA_MODE` stores the reported mode, image or video, in `camera.mavMode` and acknowledges. `CAMERA_SETTINGS` reports that stored mode, not the recording state, otherwise QGroundControl would undo the user's choice.
@@ -303,6 +303,7 @@ With "Enable camera heartbeats" on, Node sends camera heartbeats as component 10
 | Argument | Values | Default | Meaning |
 |---|---|---|---|
 | `--transport` | `off`, `RTSP`, `RTP` | `RTSP` | `off`: no stream is sent; the encoder runs only while recording |
+| `--wfb` | flag | off | RTP payloader for the wfb-ng link: payload type 96 for H.264, 97 for H.265, MTU 1400; used with `--transport RTP` and the target `127.0.0.1:5602`, see [wfb-ng](wfb-ng.md) |
 | `--stream-width`, `--stream-height` | int, given together | camera mode | stream resolution |
 | `--stream-fps` | int, divisor of `--fps` | `--fps` | stream frame rate |
 | `--vision` | flag | off | enables the Onboard Vision Output |
@@ -375,7 +376,7 @@ Protocol version 1.1. Additions raise the minor version; the minor went from 0 t
 - `camera.visionBuffer`: `{ "enabled": false, "width": 640, "height": 360, "fps": 15, "pixelFormat": "NV12" }`. A disabled buffer creates no branch and no files in `/dev/shm`. With rotation by 90 or 270 degrees, width and height are swapped.
 - `camera.mavMode`: `"image"` or `"video"`, the mode reported over MAVLink.
 - `camera.useHeartbeat`: "Enable camera heartbeats".
-- `camera.videoSettings` includes `streamWidth` and `streamHeight`, `null` for the camera mode; `streamFps`, `null` for the camera rate; and `transport`: `"off"`, `"RTSP"` or `"RTP"`. Saved settings with `useUDP` read as `"RTP"` when true and `"RTSP"` when false. `recordLocally` is Record on Start. `mediaDestination` is stored relative to the media directory; `..` is refused.
+- `camera.videoSettings` includes `streamWidth` and `streamHeight`, `null` for the camera mode; `streamFps`, `null` for the camera rate; and `transport`: `"off"`, `"RTSP"`, `"RTP"` or `"wfb"`. Saved settings with `useUDP` read as `"RTP"` when true and `"RTSP"` when false. `recordLocally` is Record on Start. `mediaDestination` is stored relative to the media directory; `..` is refused.
 
 #### API and socket.io
 

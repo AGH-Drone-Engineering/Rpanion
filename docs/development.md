@@ -35,15 +35,32 @@ in this mode.
 ## Tests and lint
 
 ```
-npm run testback     # server (mocha, coverage)
-npm run testfront    # frontend (vitest)
-npm run testpython   # python/tests (unittest)
+npm run testback     # server and ground-station/server (mocha, coverage)
+npm run testfront    # frontend and ground-station/src (vitest)
+npm run testpython   # python/tests and ground-station/tests (unittest)
 npm run lint
-for t in deploy/tests/*.sh; do bash "$t"; done
+for t in deploy/tests/*.sh ground-station/tests/*.sh; do bash "$t"; done
 ```
 
 On a device where the `rpanion-server` service runs, `server/index.test.js` reaches the live service on port 3001
 and fails with 401.
+
+## Ground station
+
+```
+npm run dev:gs
+```
+
+Starts the GS server on port 3002 and the GS frontend at `http://<device IP>:3000`. Settings are in `ground-station/dev-config/`, created on the first run. Login checks are skipped. Radio, key and link changes run the installed `/usr/local/sbin/rpanion-gs-system` through sudo, so they work only on a device with the GS installed.
+
+The app in `ground-station/` imports these Rpanion files; a change to them also changes the GS. Each code file carries the header comment `Imported by ground-station/`.
+
+| Area | Files |
+| --- | --- |
+| Server | `server/auth.js`, `server/routes/network.js`, `server/networkManager.js`, `server/networkClients.js`, `server/wfbLink.js`, `server/wfbStats.js`, `server/wfbCards.js`, `server/apiResponses.js` |
+| UI | `src/login.jsx`, `src/networkconfig.jsx`, `src/components/shell/AppShell.jsx`, `src/components/DeviceName.jsx`, `src/components/ui/Section.jsx`, `src/components/ui/StatusDot.jsx`, `src/components/wfb/wfbModel.js`, `src/terminalKeys.js`, `src/css/theme.css` |
+| Deploy | `deploy/install_wfb.sh`, `deploy/configure_wifi.sh`, `deploy/wifi_access_point.sh`, `deploy/configure_ethernet.sh`, `deploy/rpanion-wifi-watchdog.sh` |
+| Config | `config/user.json`, copied by `install.sh` as the first users file |
 
 ## Releasing
 

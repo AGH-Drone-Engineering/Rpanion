@@ -1,0 +1,14 @@
+[Unit]
+Description=Rpanion ground station
+After=network.target NetworkManager.service
+
+[Service]
+User=rpanion
+Group=rpanion
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Environment=PORT=80 NODE_ENV=production
+ExecStart=/usr/bin/node @REPO@/ground-station/server/index.js
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

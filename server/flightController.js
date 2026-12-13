@@ -11,7 +11,7 @@ const mavManager = require('./mavManager.js')
 const logpaths = require('./paths.js')
 const serialDetection = require('./serialDetection.js')
 const { isModemManagerInstalled, isPi } = serialDetection
-const { buildRouterConfig, RPANION_ENDPOINT, DFLOGGER_ENDPOINT, FACADE_ENDPOINT } = require('./routerConfig.js')
+const { buildRouterConfig, RPANION_ENDPOINT, RESERVED_PORTS, RESERVED_TEXT } = require('./routerConfig.js')
 
 // The drone facade identifies itself as 1/192 (MAV_COMP_ID_ONBOARD_COMPUTER2)
 const FACADE_SYSID = 1
@@ -19,7 +19,6 @@ const FACADE_COMPID = 192
 // Heartbeats are sent at 1 Hz
 const FACADE_HEARTBEAT_TIMEOUT_MS = 3500
 // UDP input ports that collide with the fixed loopback endpoints
-const RESERVED_INPUT_PORTS = [RPANION_ENDPOINT.port, DFLOGGER_ENDPOINT.port, FACADE_ENDPOINT.port]
 const DESC_MAX_LENGTH = 64
 
 class FCDetails {
@@ -73,6 +72,7 @@ class FCDetails {
 
     // Use UDP Broadcast?
     this.enableUDPB = true
+    this.enableWfb = false
     this.UDPBPort = 14550
 
     // Send TIMESYNC messages to flight controller?
@@ -204,7 +204,23 @@ class FCDetails {
   }
 
   isFixedOutput (ip, port) {
-    return ip === RPANION_ENDPOINT.IP && (port === RPANION_ENDPOINT.port || port === FACADE_ENDPOINT.port)
+    return ip === RPANION_ENDPOINT.IP && RESERVED_PORTS.includes(port)
+  }
+
+  setWfbEnabled (enabled) {
+    if (this.enableWfb === enabled) {
+      return
+    }
+    this.enableWfb = enabled
+    if (this.m) {
+      this.closeLink(() => {
+        this.startLink((err) => {
+          if (err) {
+            console.log(err)
+          }
+        })
+      })
+    }
   }
 
   addUDPOutput (newIP, newPort, desc) {
@@ -559,7 +575,8 @@ class FCDetails {
         outputs: this.UDPoutputs,
         enableTCP: this.enableTCP,
         enableUDPB: this.enableUDPB,
-        UDPBPort: this.UDPBPort
+        UDPBPort: this.UDPBPort,
+        enableWfb: this.enableWfb === true
       })
       console.log(config)
       confPath = this.writeRouterConfig(config)
@@ -772,8 +789,8 @@ class FCDetails {
     // user wants to start or stop telemetry
     // callback is (err, isSuccessful)
 
-    if (!this.active && enableUDPB === true && RESERVED_INPUT_PORTS.includes(Number(UDPBPort))) {
-      return callback(new Error('UDP server ports 14540-14542 are reserved'), false)
+    if (!this.active && enableUDPB === true && RESERVED_PORTS.includes(Number(UDPBPort))) {
+      return callback(new Error('UDP server ' + RESERVED_TEXT), false)
     }
 
     this.enableHeartbeat = enableHeartbeat
@@ -832,8 +849,8 @@ class FCDetails {
         this.activeDevice.baud = null
         this.activeDevice.mavversion = mavversion
         this.activeDevice.udpInputPort = udpInputPort
-        if (RESERVED_INPUT_PORTS.includes(Number(udpInputPort))) {
-          return fail(new Error('UDP input ports 14540-14542 are reserved'))
+        if (RESERVED_PORTS.includes(Number(udpInputPort))) {
+          return fail(new Error('UDP input ' + RESERVED_TEXT))
         }
       } else {
         return fail(new Error('Unknown input type'))

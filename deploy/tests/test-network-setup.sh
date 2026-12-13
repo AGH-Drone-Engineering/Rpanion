@@ -64,4 +64,13 @@ EXISTING="" bash "$DIR/../wifi_access_point.sh" > "$TMP/out" 2>&1
 check "AP script creates the profile with one add" test "$(grep -c 'sudo nmcli connection add' "$CALLS")" -eq 1
 check "AP profile is WPA2-only and not autoconnecting" grep -q "802-11-wireless-security.proto rsn.*connection.autoconnect no" "$CALLS"
 
+: > "$CALLS"
+EXISTING="" bash "$DIR/../wifi_access_point.sh" --no-up > "$TMP/out" 2>&1
+check "AP --no-up adds the profile" test "$(grep -c 'sudo nmcli connection add' "$CALLS")" -eq 1
+check "AP --no-up does not activate it" bash -c "! grep -q 'connection up' '$CALLS'"
+
+: > "$CALLS"
+EXISTING="" bash "$DIR/../wifi_access_point.sh" > "$TMP/out" 2>&1
+check "AP default activates the profile" grep -q 'connection up WiFiAP' "$CALLS"
+
 [ "$FAILS" -eq 0 ] && echo "all passed" || { echo "$FAILS failed"; exit 1; }

@@ -13,6 +13,7 @@ import basePage from './basePage.jsx';
 import Section from './components/ui/Section.jsx';
 import StatusDot from './components/ui/StatusDot.jsx';
 import LockedHint from './components/ui/LockedHint.jsx';
+import { transportOptions } from './components/wfb/wfbModel.js';
 
 
 const DEFAULT_COMPRESSION_OPTIONS = [{ value: 'H264', label: 'H.264' }, { value: 'H265', label: 'H.265' }];
@@ -61,7 +62,9 @@ class VideoPage extends basePage {
       rotSelected: 0,
       bitrate: 1000,
       transportSelected: "RTSP",
-      transportOptions: [{ label: "RTSP", value: "RTSP" }, { label: "RTP", value: "RTP" }],
+      wfbEnabled: false,
+      wfbCodec: null,
+      wfbVideoMaxKbps: null,
       lastTransport: "RTSP",
       copiedLabel: '',
       useUDPIP: "127.0.0.1",
@@ -137,6 +140,26 @@ class VideoPage extends basePage {
       : { pipelineStatus: status, active: status.active }
   ));
 
+  fetchWfb = () => {
+    fetch('/api/wfb', { headers: { Authorization: `Bearer ${this.state.token}` } })
+      .then((res) => { if (!res.ok) throw new Error('wfb status unavailable'); return res.json(); })
+      .then((data) => {
+        const wfbCodec = data.enabled === true ? (data.codec ?? null) : null;
+        this.setState((s) => ({
+          wfbEnabled: data.enabled === true,
+          wfbCodec,
+          wfbVideoMaxKbps: data.videoMaxKbps ?? null,
+          ...(s.transportSelected === 'wfb' && wfbCodec ? { compression: wfbCodec, compressionReplaced: false } : {})
+        }));
+      })
+      .catch(() => this.setState({ wfbEnabled: false, wfbCodec: null, wfbVideoMaxKbps: null }));
+  };
+
+  handleTransportChange = (event) => {
+    this.setState({ transportSelected: event.target.value });
+    this.fetchWfb();
+  };
+
   componentDidMount() {
     this.socket.on('VisionBufferStatus', this.handleVisionStatus);
     this.socket.on('CameraPipelineStatus', this.handlePipelineStatus);
@@ -153,6 +176,8 @@ class VideoPage extends basePage {
         });
       })
       .catch(err => console.error('Failed to fetch app root:', err));
+
+    this.fetchWfb();
 
     fetch(`/api/videodevices`, { headers: { Authorization: `Bearer ${this.state.token}` } })
       .then((videoRes) => videoRes.json())
@@ -220,6 +245,9 @@ class VideoPage extends basePage {
           mediaDestination: activeResolved.mediaDestination,
           customRTSPSource: videoData.customRTSPSource || '',
           recordLocally: activeResolved.recordLocally
+        }, () => {
+          const { transportSelected, wfbCodec } = this.state;
+          if (transportSelected === 'wfb' && wfbCodec) this.setState({ compression: wfbCodec, compressionReplaced: false });
         });
 
         if (videoData.selectedUseUDPIP) this.isMulticastUpdateIP(videoData.selectedUseUDPIP);
@@ -671,6 +699,9 @@ componentWillUnmount() {
             <Form.Select disabled={active} onChange={this.handleVideoDeviceChange} value={this.state.vidDeviceSelected}>
               {videoDevices.map((d, idx) => <option key={idx} value={d.value}>{d.label}</option>)}
             </Form.Select>
+            {model.isIP && this.state.transportSelected === 'wfb' && this.state.wfbCodec && (this.state.vidDeviceSelected === 'rtspsourceh265' ? 'H265' : 'H264') !== this.state.wfbCodec && (
+              <div className="form-text text-warning">GS expects {this.state.wfbCodec === 'H265' ? 'H.265' : 'H.264'}</div>
+            )}
           </Row>
           {model.isIP ? (
             <Row label="RTSP Source URL" locked={active}>
@@ -731,6 +762,8 @@ componentWillUnmount() {
   renderStreamSection(model) {
     const { active, transportSelected } = this.state;
     const codec = this.state.vidDeviceSelected === 'rtspsourceh265' ? 'H.265' : 'H.264';
+    const { wfbCodec } = this.state;
+    const gsCodec = wfbCodec === 'H265' ? 'H.265' : 'H.264';
     return (
       <Section title="Stream, Recording and Photos">
           <Row label="Stream" locked={active} inline>
@@ -738,8 +771,8 @@ componentWillUnmount() {
           </Row>
           {transportSelected !== 'off' && (
             <Row label="Stream Protocol" locked={active}>
-              <Form.Select disabled={active} value={transportSelected} onChange={(e) => this.setState({ transportSelected: e.target.value })}>
-                {this.state.transportOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+              <Form.Select disabled={active} value={transportSelected} onChange={this.handleTransportChange}>
+                {transportOptions(this.state.wfbEnabled, transportSelected, this.state.wfbEnabled && this.state.wfbCodec !== null && this.state.wfbVideoMaxKbps === null).map((opt) => <option key={opt.value} value={opt.value} disabled={!!opt.disabled}>{opt.label}</option>)}
               </Form.Select>
             </Row>
           )}
@@ -762,7 +795,10 @@ componentWillUnmount() {
               </Row>
               <Row label="Compression" locked={active}>
                 <Form.Select disabled={active} value={this.state.compression} onChange={(e) => this.setState({ compression: e.target.value, compressionReplaced: false })}>
-                  {this.state.compressionOptions.map((o) => <option key={o.value} value={o.value} disabled={!!o.disabled}>{compressionLabel(o)}</option>)}
+                  {this.state.compressionOptions.map((o) => {
+                    const other = transportSelected === 'wfb' && wfbCodec && o.value !== wfbCodec;
+                    return <option key={o.value} value={o.value} disabled={!!o.disabled || other}>{compressionLabel(o)}{other ? ` (GS expects ${gsCodec})` : ''}</option>;
+                  })}
                 </Form.Select>
               </Row>
               <Row label="Max Bitrate" locked={active}>
@@ -770,6 +806,11 @@ componentWillUnmount() {
                   <Form.Control disabled={active} type="number" min="50" max="50000" step="100" onChange={this.handleBitrateChange} value={this.state.bitrate} />
                   <InputGroup.Text>kbps</InputGroup.Text>
                 </InputGroup>
+                {transportSelected === 'wfb' && this.state.wfbVideoMaxKbps !== null && (
+                  <div className={'form-text' + (Number(this.state.bitrate) > this.state.wfbVideoMaxKbps ? ' text-warning' : '')}>
+                    wfb-ng link max ~{this.state.wfbVideoMaxKbps} kbps
+                  </div>
+                )}
               </Row>
               <Row label="Timestamp" locked={active} inline>
                 <Form.Check type="checkbox" disabled={active} onChange={this.handleTimestampChange} checked={this.state.timestamp} />
@@ -872,6 +913,8 @@ componentWillUnmount() {
     // streaming: false after MAVLink VIDEO_STOP_STREAMING
     const streamDesc = transportSelected === 'off' ? 'Stream off'
       : pipeline.streaming === false ? `Stream: ${transportSelected}, stopped`
+      : transportSelected === 'wfb'
+        ? (this.state.wfbEnabled ? 'Stream: wfb-ng' : 'Stream: wfb-ng disabled')
       : transportSelected === 'RTSP'
         ? `Stream: RTSP, ${clients} ${clients === 1 ? 'client' : 'clients'}, ${model.passthrough ? 'source passthrough' : `${effStream} @ ${model.streamRate} fps, ${this.state.compression === 'H265' ? 'H.265' : 'H.264'}`}`
         : `Stream: RTP to ${this.state.useUDPIP}:${this.state.useUDPPort}`;

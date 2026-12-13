@@ -28,7 +28,16 @@ else
     echo "ok   - rpanion-system limited to explicit subcommands"
 fi
 
-for rule in '/usr/sbin/ip addr add \* dev \*' '/usr/sbin/ip addr del \* dev \*' '/usr/bin/nmcli \*' '/usr/sbin/pppd \*' '/usr/local/sbin/rpanion-system hostname \*' '/usr/local/sbin/rpanion-system sshpassword' '/usr/local/sbin/rpanion-system factoryreset' '/usr/bin/systemctl start rpanion-terminal' '/usr/bin/systemctl stop --no-block rpanion-terminal' '/usr/bin/systemctl restart --no-block rpanion-server' '\(#1000\) NOPASSWD: /usr/bin/tmux -N -S /run/rpanion-terminal/tmux.sock \*$'; do
+for f in "$TMP/sudoers" "$TMP/sudoers-configure"; do
+    [ -f "$f" ] || sed -n "/<<'SUDOERS'/,/^SUDOERS\$/p" "$DIR/../configure_system.sh" | sed '1d;$d' > "$f"
+    if grep -Eq 'rpanion-system wfb \*' "$f"; then
+        echo "FAIL - $(basename "$f"): bare wfb wildcard rule present"; FAILS=$((FAILS + 1))
+    else
+        echo "ok   - $(basename "$f"): no bare wfb wildcard rule"
+    fi
+done
+
+for rule in '/usr/sbin/ip addr add \* dev \*' '/usr/sbin/ip addr del \* dev \*' '/usr/bin/nmcli \*' '/usr/sbin/pppd \*' '/usr/local/sbin/rpanion-system hostname \*' '/usr/local/sbin/rpanion-system sshpassword' '/usr/local/sbin/rpanion-system factoryreset' '/usr/local/sbin/rpanion-system wfb apply \*' '/usr/local/sbin/rpanion-system wfb install \*' '/usr/local/sbin/rpanion-system wfb enable' '/usr/local/sbin/rpanion-system wfb disable' '/usr/local/sbin/rpanion-system wfb restart' '/usr/local/sbin/rpanion-system wfb stop' '/usr/bin/systemctl start rpanion-terminal' '/usr/bin/systemctl stop --no-block rpanion-terminal' '/usr/bin/systemctl restart --no-block rpanion-server' '\(#1000\) NOPASSWD: /usr/bin/tmux -N -S /run/rpanion-terminal/tmux.sock \*$'; do
     if grep -Eq "$rule" "$TMP/sudoers"; then
         echo "ok   - rule present: $rule"
     else
@@ -74,7 +83,7 @@ if sudo visudo -cf "$TMP/sudoers-configure" >/dev/null; then
 else
     echo "FAIL - configure_system.sh sudoers syntax invalid"; FAILS=$((FAILS + 1))
 fi
-for rule in 'systemctl start rpanion-terminal' 'systemctl stop --no-block rpanion-terminal' 'systemctl restart --no-block rpanion-server' '\(#1000\) NOPASSWD: /usr/bin/tmux -N -S /run/rpanion-terminal/tmux.sock \*$'; do
+for rule in 'rpanion-system wfb apply \*' 'rpanion-system wfb install \*' 'rpanion-system wfb enable' 'rpanion-system wfb disable' 'rpanion-system wfb restart' 'rpanion-system wfb stop' 'systemctl start rpanion-terminal' 'systemctl stop --no-block rpanion-terminal' 'systemctl restart --no-block rpanion-server' '\(#1000\) NOPASSWD: /usr/bin/tmux -N -S /run/rpanion-terminal/tmux.sock \*$'; do
     if grep -Eq "$rule" "$TMP/sudoers-configure"; then
         echo "ok   - configure_system.sh rule present: $rule"
     else

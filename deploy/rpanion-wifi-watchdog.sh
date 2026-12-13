@@ -7,6 +7,7 @@
 #   started the AP manually: manual-hold flag written by rpanion-server).
 # State dir is writable by the rpanion group, so files are replaced via
 # mktemp+mv (never written through an existing path) and parsed as numbers.
+# Imported by ground-station/
 
 IFACE="wlan0"
 AP_CON="WiFiAP"

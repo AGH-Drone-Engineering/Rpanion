@@ -100,6 +100,7 @@ Returns the device to the image defaults:
 | Networks | saved NetworkManager profiles deleted; `Ethernet-Client`, `Ethernet-Server` and the access point `rpanion` / `rpanion123` created as on a new image; AP auto reconnect on |
 | VPN | ZeroTier networks left, WireGuard profiles removed |
 | Logs and media | deleted |
+| wfb-ng | link disabled; bundle removed: `/etc/wifibroadcast.cfg` and `/etc/drone.key` |
 
 Rpanion-server restarts at once, the network 3 s later through `rpanion-system factoryreset`. The connection to the page drops: connect to the access point `rpanion` or to Ethernet. Without the sudoers rules only the Rpanion settings and Web UI users are reset and the page shows the error.
 

@@ -4,8 +4,8 @@ const bcrypt = require('bcryptjs');
 const logpaths = require('./paths.js')
 
 class userLogin {
-  constructor () {
-    this.usersFile = logpaths.usersFile
+  constructor (usersFile = logpaths.usersFile) {
+    this.usersFile = usersFile
   }
 
   /**

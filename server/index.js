@@ -1,7 +1,6 @@
 const express = require('express')
 const compression = require('compression')
 const process = require('process')
-const jwt = require('jsonwebtoken');
 const { common } = require('node-mavlink')
 
 const networkManager = require('./networkManager')
@@ -16,7 +15,6 @@ const Adhoc = require('./adhocManager.js')
 const cloudManager = require('./cloudUpload.js')
 const VPNManager = require('./vpn')
 const logConversionManager = require('./logConverter.js')
-const userLogin = require('./userLogin.js')
 const logpaths = require('./paths.js')
 
 const settings = require('settings-store')
@@ -39,16 +37,18 @@ const MEDIA_ROOT = logpaths.mediaDir; // absolute path to the media folder
 // then detaches its tmux client
 const io = require('socket.io')(http, { cookie: false, pingInterval: 5000, pingTimeout: 5000 })
 const { body, check, validationResult } = require('express-validator')
-const crypto = require('crypto');
 
 // set up rate limiter: 120 requests per minute with JSON response
 const RateLimit = require('express-rate-limit')
 const pppConnection = require('./pppConnection.js')
 const ResourceGuard = require('./resourceGuard.js')
 const { createSettingsReset } = require('./settingsReset.js')
+const { createAuth } = require('./auth.js')
 const createNetworkRouter = require('./routes/network.js')
 const createSystemRouter = require('./routes/system.js')
 const createVpnRouter = require('./routes/vpn.js')
+const WfbManager = require('./wfbManager.js')
+const createWfbRouter = require('./routes/wfb.js')
 const { createSystemIdentity } = require('./systemIdentity.js')
 const createTerminalRouter = require('./routes/terminal.js')
 const { createTerminalSystem } = require('./terminalSystem.js')
@@ -61,13 +61,6 @@ const limiter = RateLimit({
   max: 120,
   message: { error: 'Too many requests, please try again later.' }
 })
-
-// Generate a new key if not provided
-function generateSecretKey() {
-  return crypto.randomBytes(64).toString('hex');
-}
-const RPANION_SECRET_KEY = process.env.RPANION_SECRET_KEY || generateSecretKey();
-let tokenBlacklist = [];
 
 // Helper functions for consistent API responses
 
@@ -86,6 +79,15 @@ const fcManager = new fcManagerClass(settings)
 const logManager = new flightLogger()
 const ntripClient = new ntrip(settings)
 const cloud = new cloudManager(settings, fcManager)
+const wfbManager = new WfbManager({ settings })
+fcManager.setWfbEnabled(wfbManager.isEnabled())
+vManager.setWfbEnabled(wfbManager.isEnabled(), { start: false })
+wfbManager.on('enabled', (enabled) => {
+  fcManager.setWfbEnabled(enabled)
+  vManager.setWfbEnabled(enabled)
+})
+wfbManager.startCardWatch()
+wfbManager.stats.start()
 
 // Pass the fcManager instance to the videoStream,
 // so it can access position data for geotagging photos
@@ -93,7 +95,13 @@ vManager.setFlightControllerManager(fcManager)
 
 const logConversion = new logConversionManager(settings)
 const adhocManager = new Adhoc(settings)
-const userMgmt = new userLogin()
+const auth = createAuth({
+  secret: process.env.RPANION_SECRET_KEY,
+  usersFile: logpaths.usersFile,
+  onLogout: (token) => terminal.closeToken(token)
+})
+const { authenticateToken, authenticateFileRequest } = auth
+const userMgmt = auth.users
 const pppConnectionManager = new pppConnection(settings)
 
 // Must be wired synchronously after construction: PPP autostart runs after
@@ -163,6 +171,8 @@ async function gracefulShutdown(signal, exitCode = 0) {
     }
 
     oomWatch.stop()
+    wfbManager.stopCardWatch()
+    wfbManager.stats.stop()
     pppConnectionManager.quitting()
     cloud.quitting()
     logConversion.quitting()
@@ -427,32 +437,7 @@ app.use(express.json())
 // Serve the static files from the React app
 app.use(express.static(path.join(__dirname, '..', '/build')))
 
-// User login
-app.post('/api/login', [check('username').escape().isLength({ min: 2, max:20 }), check('password').escape().isLength({ min: 2, max:20 })], async (req, res) => {
-  const errors = validationResult(req)
-  if (!errors.isEmpty()) {
-    console.log('Bad POST vars in /api/login', { message: JSON.stringify(errors.array()) })
-    return res.status(422).json({ error: JSON.stringify(errors.array()) })
-  }
-  // Capture the input fields
-  let username = req.body.username
-  let password = req.body.password
-
-  userMgmt.checkLoginDetails(username, password).then((match) => {
-    if (match) {
-      // Generate a token with user information
-      const token = jwt.sign({ username: username }, RPANION_SECRET_KEY, {
-        expiresIn: '1h', // Token expires in 1 hour
-      })
-      setAuthCookie(req, res, token, jwt.decode(token).exp)
-      res.send({
-        token: token
-      })
-    } else {
-      res.status(401).send(JSON.stringify({error: 'Invalid username or password'}))
-    }
-  })
-})
+app.use(auth.router)
 
 // List all users
 app.get('/api/users', authenticateToken, (req, res) => {
@@ -530,115 +515,6 @@ app.post('/api/deleteUser', authenticateToken, [check('username').escape().isLen
     }
   })
 })
-
-// User logout
-app.post('/api/logout', authenticateToken, async (req, res) => {
-  const authHeader = req.headers['authorization']
-  const token = authHeader && authHeader.split(' ')[1]
-
-  // Add token to the blacklist
-  tokenBlacklist.push(token)
-  terminal.closeToken(token)
-  const cookieToken = getCookieToken(req)
-  if (cookieToken && cookieToken !== token) {
-    tokenBlacklist.push(cookieToken)
-  }
-  res.clearCookie(AUTH_COOKIE, authCookieOptions(req))
-
-  res.send({
-    token: token
-  })
-})
-
-// Simple token authentication call
-app.post('/api/auth', authenticateToken, async (req, res) => {
-  const authEnabled = !(process.env.NODE_ENV === 'development' || process.env.DISABLE_AUTH === '1')
-
-  // Refresh the download cookie
-  if (authEnabled) {
-    setAuthCookie(req, res, getBearerToken(req), req.user.exp)
-  }
-
-  res.setHeader('Content-Type', 'application/json')
-  res.send(JSON.stringify({
-    authEnabled
-  }))
-})
-
-const AUTH_COOKIE = 'rpanion_token'
-
-function authCookieOptions(req) {
-  return { httpOnly: true, sameSite: 'strict', path: '/', secure: req.secure }
-}
-
-function setAuthCookie(req, res, token, exp) {
-  res.cookie(AUTH_COOKIE, token, { ...authCookieOptions(req), expires: new Date(exp * 1000) })
-}
-
-function getBearerToken(req) {
-  const authHeader = req.headers['authorization']
-  return typeof authHeader === 'string' ? authHeader.split(' ')[1] : undefined
-}
-
-function getCookieToken(req) {
-  const cookieHeader = req.headers['cookie']
-  if (typeof cookieHeader !== 'string') {
-    return undefined
-  }
-  for (const part of cookieHeader.split(';')) {
-    const sep = part.indexOf('=')
-    if (sep > 0 && part.slice(0, sep).trim() === AUTH_COOKIE) {
-      return part.slice(sep + 1).trim()
-    }
-  }
-  return undefined
-}
-
-// Middleware to check if the request has a valid token
-function authenticateToken(req, res, next) {
-  return verifyRequestToken(getBearerToken(req), req, res, next)
-}
-
-// Log and media downloads: Authorization header or login cookie
-function authenticateFileRequest(req, res, next) {
-  return verifyRequestToken(getBearerToken(req) || getCookieToken(req), req, res, next)
-}
-
-function verifyRequestToken(token, req, res, next) {
-  // Skip authentication in development mode
-  if (process.env.NODE_ENV === 'development' || process.env.DISABLE_AUTH === '1') {
-    return next();
-  }
-
-  // Determine if this is a Socket.IO request
-  const isSocketIO = typeof res.status !== 'function'
-  
-  // Helper function to send error responses
-  const sendError = (statusCode, message) => {
-    if (isSocketIO) {
-      return next(new Error(message))
-    }
-    return res.status(statusCode).json({ error: message, message })
-  }
-
-  if (!token) {
-    return sendError(401, 'Access denied. No token provided.')
-  }
-
-  // Check if the token is blacklisted
-  if (tokenBlacklist.includes(token)) {
-    return sendError(401, 'Invalid token')
-  }
-
-  // Verify token
-  jwt.verify(token, RPANION_SECRET_KEY, (err, user) => {
-    if (err) {
-      return sendError(403, 'Invalid token')
-    }
-    req.user = user
-    next()
-  })
-}
 
 //pppConnectionManager url endpoints
 app.get('/api/pppconfig', authenticateToken, (req, res) => {
@@ -1145,6 +1021,10 @@ app.post('/api/addudpoutput', authenticateToken, [check('newoutputIP').isIP(), c
     return res.status(422).json({ error: JSON.stringify(errors.array()) })
   }
 
+  if (fcManager.isFixedOutput(req.body.newoutputIP, parseInt(req.body.newoutputPort))) {
+    return res.status(400).json({ error: req.body.newoutputIP + ':' + parseInt(req.body.newoutputPort) + ' is reserved' })
+  }
+
   const newOutput = fcManager.addUDPOutput(req.body.newoutputIP, parseInt(req.body.newoutputPort), req.body.desc)
 
   res.setHeader('Content-Type', 'application/json')
@@ -1382,6 +1262,7 @@ app.post('/api/camera/stop', authenticateToken, (req, res) => {
 app.use(createNetworkRouter({ networkManager, authenticateToken }))
 app.use(createSystemRouter({ systemIdentity: createSystemIdentity(), authenticateToken }))
 app.use(createVpnRouter({ vpnManager: VPNManager, authenticateToken }))
+app.use(createWfbRouter({ wfbManager, authenticateToken }))
 app.use(createTerminalRouter({ terminalSystem, authenticateToken, terminalLogs: createTerminalLogs({ listPanes: () => terminalSystem.listPanes() }) }))
 
 // Pass GUI requests to the React app only in production mode
@@ -1389,7 +1270,7 @@ if (process.env.NODE_ENV !== 'development')
 {
   app.get(['/', '/controller', '/about', '/network',
           '/video', '/vpn', '/ntrip', '/cloud', '/flightlogs',
-          '/apclients', '/adhoc', '/logoutconfirm', '/users', '/device', '/ppp', '/terminal'], (req, res) => {
+          '/apclients', '/adhoc', '/logoutconfirm', '/users', '/device', '/ppp', '/terminal', '/wfb'], (req, res) => {
     res.sendFile(path.join(__dirname, '..', '/build/index.html'))
   })
 }

@@ -20,6 +20,43 @@ describe('Network Functions', function () {
     assert.ok(Array.isArray(adapters))
   })
 
+  it('#getAdapters() hides wfb-ng card and tunnel', async function () {
+    const net = fs.mkdtempSync(path.join(os.tmpdir(), 'rpanion-sysnet-'))
+    fs.mkdirSync(path.join(net, 'drivers', 'rtl88x2eu'), { recursive: true })
+    fs.mkdirSync(path.join(net, 'wlan1', 'device'), { recursive: true })
+    fs.symlinkSync(path.join(net, 'drivers', 'rtl88x2eu'), path.join(net, 'wlan1', 'device', 'driver'))
+    const stub = sinon.stub(nmcli, 'run').callsFake(async (args) => {
+      if (args.includes('DEVICE,TYPE,STATE')) return 'wlan0:wifi:connected\nwlan1:wifi:unmanaged\ndrone-wfb:tun:unmanaged\n'
+      return ''
+    })
+    try {
+      const adapters = await networkManager.getAdapters(net)
+      assert.deepStrictEqual(adapters.map(a => a.value), ['wlan0'])
+    } finally {
+      stub.restore()
+      fs.rmSync(net, { recursive: true, force: true })
+    }
+  })
+
+  it('#getLinkStatus() hides wfb-ng card', async function () {
+    const net = fs.mkdtempSync(path.join(os.tmpdir(), 'rpanion-sysnet-'))
+    fs.mkdirSync(path.join(net, 'drivers', 'rtl88x2eu'), { recursive: true })
+    fs.mkdirSync(path.join(net, 'wlan1', 'device'), { recursive: true })
+    fs.symlinkSync(path.join(net, 'drivers', 'rtl88x2eu'), path.join(net, 'wlan1', 'device', 'driver'))
+    const stub = sinon.stub(nmcli, 'run').callsFake(async (args) => {
+      if (args.includes('DEVICE,TYPE,STATE,CONNECTION')) return 'wlan0:wifi:disconnected:\nwlan1:wifi:unmanaged:\n'
+      if (args.includes('radio')) return 'enabled\n'
+      return ''
+    })
+    try {
+      const status = await networkManager.getLinkStatus(net)
+      assert.deepStrictEqual(status.links.map(l => l.iface), ['wlan0'])
+    } finally {
+      stub.restore()
+      fs.rmSync(net, { recursive: true, force: true })
+    }
+  })
+
   it('#getIPv4Addresses() skips loopback and IPv6', function () {
     const addresses = networkManager.getIPv4Addresses({
       lo: [{ family: 'IPv4', address: '127.0.0.1', internal: true }],
