@@ -26,12 +26,19 @@ describe('applyConfig', function () {
   })
   afterEach(function () { fs.rmSync(dir, { recursive: true, force: true }) })
 
+  const manager = (cards) => new GsManager({ configPath: path.join(dir, 'gs.json'), run, helper: '/h', detectCards: () => cards })
+
   it('creates keys only for drones without one, then applies once', async function () {
     keys.add('2')
-    await applyConfig(new GsManager({ configPath: path.join(dir, 'gs.json'), run, helper: '/h' }))
+    await applyConfig(manager(['wfb0']))
     assert.deepStrictEqual(calls.filter(c => c.startsWith('newkey')), ['newkey 1', 'newkey 3'])
     assert.strictEqual(calls.filter(c => c.startsWith('apply')).length, 1)
     assert.strictEqual(calls[calls.length - 1].split(' ')[0], 'apply')
+  })
+
+  it('stops the link after apply without a card', async function () {
+    await applyConfig(manager([]))
+    assert.deepStrictEqual(calls.slice(-2), ['apply 165', 'link stop'])
   })
 
   it('stops on a helper failure other than a missing key', async function () {
