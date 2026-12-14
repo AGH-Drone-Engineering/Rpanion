@@ -480,7 +480,8 @@ class EncodedSourceTest(ProducerCase):
     @unittest.skipUnless(h.has_elements("avdec_h264"), "avdec_h264 missing")
     def test_corrupted_bytes_h264_software(self):
         """The decoder survives damaged data; avdec_h264 does not pass garbage frames."""
-        diffs, hits, name = self.run_corrupted(codec="H264")
+        diffs, hits, name = self.run_corrupted(skip=["v4l2slh264dec", "v4l2h264dec", "nvv4l2decoder", "vah264dec"],
+                                               codec="H264")
         self.assertEqual(name, "avdec_h264")
         self.assertLess(max(diffs), 10.0)
 
