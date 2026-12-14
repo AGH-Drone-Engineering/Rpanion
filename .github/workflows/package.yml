@@ -72,8 +72,11 @@ jobs:
             npm install -g "node-deb@${NODE_DEB_VERSION}"
             npm prune --production
 
+        # node-gyp leaves native addons 0755; lintian requires 0644 for shared libraries
         - name: Build package
-          run: npm run package
+          run: |
+            find node_modules -name '*.node' -type f -exec chmod 0644 {} +
+            npm run package
 
         - name: Repackage using xz for earlier Debian versions
           run: |
