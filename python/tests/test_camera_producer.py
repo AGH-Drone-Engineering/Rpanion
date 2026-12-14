@@ -433,7 +433,7 @@ class EncodedSourceTest(ProducerCase):
         self.assertFalse(st["active"])
 
     def run_corrupted(self, skip=(), codec="H265"):
-        """Damages every 11th delta frame of a static H.265 stream; returns (frame diffs, damaged count)."""
+        """Damages every 11th delta frame of a static stream; returns (frame diffs, damaged count, decoder)."""
         hits = []
         count = [0]
 
@@ -458,8 +458,7 @@ class EncodedSourceTest(ProducerCase):
         c = self.client(r, codec)
         rd = self.reader()
         frames = []
-        seconds = 6
-        end = time.monotonic() + seconds
+        end = time.monotonic() + 6
         while time.monotonic() < end:
             f = rd.read(timeout=1)
             if f is not None:
@@ -470,26 +469,36 @@ class EncodedSourceTest(ProducerCase):
         self.assertGreater(len(frames), 30)
         import numpy
         ref = numpy.median(numpy.stack(frames), axis=0)
-        return [float(abs(fr - ref).mean()) for fr in frames], len(hits), r.producer.decoder.name, seconds
+        return [float(abs(fr - ref).mean()) for fr in frames], len(hits), r.producer.decoder.name
 
     def test_corrupted_bytes_h265_software(self):
         """The decoder survives damaged data; avdec_h265 conceals it, no garbage frames."""
-        diffs, hits, name, seconds = self.run_corrupted(skip=["nvv4l2decoder", "vah265dec"])
+        diffs, hits, name = self.run_corrupted(skip=["nvv4l2decoder", "vah265dec"])
         self.assertEqual(name, "avdec_h265")
         self.assertLess(max(diffs), 10.0)
 
     @unittest.skipUnless(h.has_elements("avdec_h264"), "avdec_h264 missing")
-    def test_corrupted_bytes_h264_gaps_not_garbage(self):
-        """avdec_h264 drops frames it cannot decode: gaps, no garbage."""
-        diffs, hits, name, seconds = self.run_corrupted(codec="H264")
+    def test_corrupted_bytes_h264_software(self):
+        """The decoder survives damaged data; avdec_h264 does not pass garbage frames."""
+        diffs, hits, name = self.run_corrupted(skip=["v4l2slh264dec", "v4l2h264dec", "nvv4l2decoder", "vah264dec"],
+                                               codec="H264")
         self.assertEqual(name, "avdec_h264")
         self.assertLess(max(diffs), 10.0)
-        self.assertLess(len(diffs), 0.95 * seconds * FPS)
+
+    def test_corrupted_flag_drops_until_keyframe(self):
+        r = self.start(self.ip_config(encoded_source()))
+        bad, good = h.Gst.Buffer.new(), h.Gst.Buffer.new()
+        bad.set_flags(h.Gst.BufferFlags.CORRUPTED)
+        with mock.patch.object(r.producer, "_on_vision_overrun") as overrun:
+            self.assertEqual(r.producer._on_decoded(None, mock.Mock(get_buffer=lambda: good)), h.Gst.PadProbeReturn.OK)
+            overrun.assert_not_called()
+            self.assertEqual(r.producer._on_decoded(None, mock.Mock(get_buffer=lambda: bad)), h.Gst.PadProbeReturn.DROP)
+            overrun.assert_called_once()
 
     @unittest.skipUnless(h.has_elements("v4l2slh265dec"), "no V4L2 stateless H.265 decoder")
     def test_corrupted_bytes_hardware_decoder(self):
         """The Pi 5 decoder neither drops nor flags damaged frames: at most those frames differ."""
-        diffs, hits, name, _ = self.run_corrupted(skip=["nvv4l2decoder", "vah265dec", "avdec_h265"])
+        diffs, hits, name = self.run_corrupted(skip=["nvv4l2decoder", "vah265dec", "avdec_h265"])
         self.assertEqual(name, "v4l2slh265dec")
         self.assertLessEqual(sum(d >= 10.0 for d in diffs), hits)
 
