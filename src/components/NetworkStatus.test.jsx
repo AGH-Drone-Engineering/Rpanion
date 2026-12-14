@@ -2,7 +2,7 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest'
-import NetworkStatus, { groupByNetwork, linkSummary, networkName, visibleLinks } from './NetworkStatus.jsx'
+import NetworkStatus, { groupByNetwork, linkSummary, networkName, rateText, visibleLinks } from './NetworkStatus.jsx'
 
 const link = (over) => ({ iface: 'wlan0', type: 'wifi', state: 'connected', connection: '', mode: '', ssid: '', method: '', addresses: [], ...over })
 
@@ -46,6 +46,12 @@ describe('visibleLinks', () => {
 
   it('shows Ethernet state instead of Wi-Fi when Wi-Fi is off', () => {
     expect(visibleLinks({ wirelessEnabled: false, links: [wifi, ethIdle] })).toEqual([ethIdle])
+  })
+})
+
+describe('rateText', () => {
+  it('is empty without a rate', () => {
+    expect(rateText(undefined)).toBe('')
   })
 })
 
@@ -96,7 +102,7 @@ describe('NetworkStatus card', () => {
     document.body.innerHTML = ''
   })
 
-  async function render (status, addresses) {
+  async function render (status, addresses, rates) {
     vi.stubGlobal('fetch', vi.fn((url) => Promise.resolve({
       ok: status !== null || url !== '/api/networkstatus',
       json: () => Promise.resolve(url === '/api/networkstatus' ? status : { addresses })
@@ -104,7 +110,7 @@ describe('NetworkStatus card', () => {
     const div = document.createElement('div')
     document.body.appendChild(div)
     const root = createRoot(div)
-    await act(async () => { root.render(<NetworkStatus />) })
+    await act(async () => { root.render(<NetworkStatus rates={rates} />) })
     await act(async () => {})
     const rows = [...div.querySelectorAll('dt')].map(dt => ({
       name: dt.textContent,
@@ -125,6 +131,38 @@ describe('NetworkStatus card', () => {
     expect(rows).toEqual([
       { name: 'wlan0', dot: 'ok', value: 'Access point rpanionIP: 10.0.2.100' },
       { name: 'zt0', dot: 'ok', value: 'IP: 172.27.13.200' }
+    ])
+    act(() => root.unmount())
+  })
+
+  it('adds the data rate after the addresses once the server has it', async () => {
+    const { root, rows } = await render({
+      wirelessEnabled: true,
+      links: [link({ iface: 'wlan0', mode: 'ap', ssid: 'rpanion', addresses: ['10.0.2.100'] })]
+    }, [{ iface: 'wlan0', address: '10.0.2.100' }, { iface: 'zt0', address: '172.27.13.200' }],
+    { interfaces: { wlan0: { rx: 2048, tx: 100 }, zt0: { rx: 0, tx: 0 } }, wfb: null })
+    expect(rows).toEqual([
+      { name: 'wlan0', dot: 'ok', value: 'Access point rpanionIP: 10.0.2.100↓ 2.0 KB/s ↑ 100 B/s' },
+      { name: 'zt0', dot: 'ok', value: 'IP: 172.27.13.200↓ 0 B/s ↑ 0 B/s' }
+    ])
+    act(() => root.unmount())
+  })
+
+  it('shows one wfb-ng row with the tunnel address and the radio cards total', async () => {
+    const { root, rows } = await render({ wirelessEnabled: true, links: [] },
+      [{ iface: 'drone-wfb', address: '10.5.1.2' }],
+      { interfaces: { 'drone-wfb': { rx: 0, tx: 0 }, wlan1: { rx: 0, tx: 24576 } }, wfb: { rx: 0, tx: 24576 } })
+    expect(rows).toEqual([
+      { name: 'wfb-ng', dot: 'ok', value: 'IP: 10.5.1.2↓ 0 B/s ↑ 24.0 KB/s' }
+    ])
+    act(() => root.unmount())
+  })
+
+  it('shows the wfb-ng row without a tunnel', async () => {
+    const { root, rows } = await render({ wirelessEnabled: true, links: [] }, [],
+      { interfaces: { wlan1: { rx: 0, tx: 1024 } }, wfb: { rx: 0, tx: 1024 } })
+    expect(rows).toEqual([
+      { name: 'wfb-ng', dot: 'ok', value: '↓ 0 B/s ↑ 1.0 KB/s' }
     ])
     act(() => root.unmount())
   })

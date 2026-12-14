@@ -385,7 +385,7 @@ Protocol version 1.1. Additions raise the minor version; the minor went from 0 t
 - `POST /api/camera/stream` takes `{"on": boolean}` and sends `stream on` or `stream off`; the camera keeps running. It returns 400 when the camera is not running, the transport is `off` or `on` is not a boolean, and 500 when the command cannot be written. The state is `streaming` in `CameraPipelineStatus`.
 - `POST /api/capturestillphoto` and `POST /api/togglevideorecording` write `photo` and `record start|stop` to the process; 400 when the camera is not running.
 - `GET /api/videodevices` adds `visionSettings`, an extended `streamingSelection` and `encoders: {"H264": "hardware"|"software"|null, "H265": ...}`.
-- socket.io every second: `VisionBufferStatus` is the `VISION` object plus `enabled`; `CameraPipelineStatus` is the `STREAM` object plus `restarts`, `lastError`, `restarting`, `restartInMs`; `VideoStreamStatus` is text for the Overview page. `camera:filesaved` and `camera:failure` carry file and failure events.
+- socket.io every second: `VisionBufferStatus` is the `VISION` object plus `enabled`; `CameraPipelineStatus` is the `STREAM` object plus `transport` (`off`, `RTSP`, `RTP` or `wfb`), `restarts`, `lastError`, `restarting`, `restartInMs`; `VideoStreamStatus` is text for the Overview page. `camera:filesaved` and `camera:failure` carry file and failure events.
 
 #### Process lifecycle
 

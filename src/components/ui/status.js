@@ -16,6 +16,14 @@ export function cameraState (status) {
   return 'ok'
 }
 
+const STREAM_LABELS = { RTSP: 'RTSP', RTP: 'RTP', wfb: 'wfb-ng' }
+
+// transport from CameraPipelineStatus, shown while getStreamingStatus reports streaming
+export function streamLabel (status, transport) {
+  if (!(status || '').includes('streaming')) return ''
+  return STREAM_LABELS[transport] || ''
+}
+
 // server/logConverter.js conStatusLogStr
 export function logConversionState (status) {
   const s = status || ''
