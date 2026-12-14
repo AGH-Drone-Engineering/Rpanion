@@ -83,6 +83,8 @@ log "node-deb $NODE_DEB_VERSION"
 npm install --prefix "$WORK/tools" --no-save --no-audit --no-fund "node-deb@$NODE_DEB_VERSION"
 
 npm prune --omit=dev --no-audit --no-fund
+# node-gyp leaves native addons 0755; lintian requires 0644 for shared libraries
+find node_modules -name '*.node' -type f -exec chmod 0644 {} +
 
 log "npm run package"
 PATH="$WORK/tools/node_modules/.bin:$PATH" npm run package
