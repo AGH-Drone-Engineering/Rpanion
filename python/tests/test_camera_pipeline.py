@@ -199,7 +199,8 @@ class Pi4DescriptionTest(DescriptionCase):
                     "video/x-h264,profile=high,level=(string)4 ! h264parse")
         self.assertTrue(st.endswith("video/x-raw,format=I420 ! " + expected), st)
         old = self.vs.getPipeline(CSI, 720, 1280, 2000, "video/x-raw", 180, 30, False, "H264")
-        self.assertIn("format=I420,framerate=30/1 ! queue max-size-buffers=3 leaky=downstream ! " + expected, old)
+        self.assertIn("format=I420 ! videorate drop-only=true max-rate=30 ! video/x-raw,framerate=30/1 ! "
+                      "queue max-size-buffers=3 leaky=downstream ! " + expected, old)
         self.assertEqual(cfg.stream.encoder_kind, "hardware")
         self.assertEqual(cfg.stream.input_format, "I420")
 

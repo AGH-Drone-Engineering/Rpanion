@@ -126,7 +126,11 @@ def getSource(device, height, width, bitrate, format, rotation, framerate, times
         else:
             format = "I420"  # https://forums.raspberrypi.com/viewtopic.php?t=93560
         pipeline.append("libcamerasrc camera-name={0}".format(device))
-        pipeline.append("capsfilter caps=video/x-raw,width={0},height={1},format={3}{2}".format(width, height, framestr, format))
+        pipeline.append("capsfilter caps=video/x-raw,width={0},height={1},format={2}".format(width, height, format))
+        if framerate != -1:
+            # Sensors without frame duration control (fr_imx900) deliver only their mode rate
+            pipeline.append("videorate drop-only=true max-rate={0}".format(framerate))
+            pipeline.append("video/x-raw{0}".format(framestr))
         pipeline.append("queue max-size-buffers=3 leaky=downstream")
     elif format == "video/x-raw":
         # Use io-mode=2 (mmap) for better performance
